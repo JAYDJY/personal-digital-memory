@@ -89,6 +89,7 @@ KNOWN_SUBCOMMANDS: frozenset[str] = frozenset(
         "save_cloud_archive_config",
         "test_cloud_remote",
         "enqueue_cloud_archive",
+        "enqueue_whitelisted_versions",
         "process_cloud_archive_queue",
         "list_cloud_archives",
         "verify_cloud_archive",
@@ -96,6 +97,8 @@ KNOWN_SUBCOMMANDS: frozenset[str] = frozenset(
         "retrieve_cloud_version",
         "rehydrate_cloud_version",
         "warmup_cloud_proxy",
+        "get_baidu_oauth_status",
+        "authorize_baidu_netdisk",
         "get_power_status",
         "get_storage_tier_summary",
         "search_tiered_versions",
@@ -1519,6 +1522,18 @@ def run_action(
         )
         return {"command": "enqueue_cloud_archive", "action": "enqueue_cloud_archive", **res}
 
+    if act == "enqueue_whitelisted_versions":
+        pmset_mock = body.get("pmset_output") if isinstance(body.get("pmset_output"), str) else None
+        pwr_mock = body.get("power_status") if isinstance(body.get("power_status"), dict) else None
+        online_flag = body.get("online") if "online" in body else None
+        res = cloud_archive.enqueue_whitelisted_versions(
+            db_path,
+            power_status=pwr_mock,
+            pmset_output=pmset_mock,
+            online=bool(online_flag) if online_flag is not None else None,
+        )
+        return {"command": "enqueue_whitelisted_versions", "action": "enqueue_whitelisted_versions", **res}
+
     if act == "process_cloud_archive_queue":
         lim = int(body.get("limit", limit) or 20)
         pmset_mock = body.get("pmset_output") if isinstance(body.get("pmset_output"), str) else None
@@ -1598,6 +1613,21 @@ def run_action(
             rclone_bin=body.get("rclone_bin") if isinstance(body.get("rclone_bin"), str) else None,
         )
         return {"command": "warmup_cloud_proxy", "action": "warmup_cloud_proxy", **res}
+
+    if act == "get_baidu_oauth_status":
+        res = cloud_archive.get_baidu_oauth_status(db_path)
+        return {"command": "get_baidu_oauth_status", "action": "get_baidu_oauth_status", **res}
+
+    if act == "authorize_baidu_netdisk":
+        res = cloud_archive.authorize_baidu_netdisk(
+            db_path,
+            app_key=body.get("app_key") if isinstance(body.get("app_key"), str) else None,
+            secret_key=body.get("secret_key") if isinstance(body.get("secret_key"), str) else None,
+            redirect_uri=body.get("redirect_uri") if isinstance(body.get("redirect_uri"), str) else None,
+            timeout_seconds=int(body.get("timeout_seconds", 180) or 180),
+            open_browser=bool(body.get("open_browser", True)),
+        )
+        return {"command": "authorize_baidu_netdisk", "action": "authorize_baidu_netdisk", **res}
 
     if act == "get_power_status":
         pmset_mock = body.get("pmset_output") if isinstance(body.get("pmset_output"), str) else None
@@ -1766,6 +1796,7 @@ def _build_legacy_and_action_parser() -> argparse.ArgumentParser:
             "save_cloud_archive_config",
             "test_cloud_remote",
             "enqueue_cloud_archive",
+            "enqueue_whitelisted_versions",
             "process_cloud_archive_queue",
             "list_cloud_archives",
             "verify_cloud_archive",
@@ -1773,6 +1804,8 @@ def _build_legacy_and_action_parser() -> argparse.ArgumentParser:
             "retrieve_cloud_version",
             "rehydrate_cloud_version",
             "warmup_cloud_proxy",
+            "get_baidu_oauth_status",
+            "authorize_baidu_netdisk",
             "get_power_status",
             "get_storage_tier_summary",
             "search_tiered_versions",

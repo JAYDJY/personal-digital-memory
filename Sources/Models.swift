@@ -2437,12 +2437,62 @@ public struct CloudAdapterInfo: Codable, Sendable, Equatable {
             ),
             CloudAdapterInfo(
                 id: "baidu",
-                name: "百度网盘（预留适配器）",
-                supported: false,
-                status: "reserved",
-                note: "架构已预留插件接口，后续阶段开放接入"
+                name: "百度网盘（开放平台 · 国内直连）",
+                supported: true,
+                status: "ready",
+                note: "通过百度网盘官方开放平台 OAuth 2.0 + 本机 Restic REST 代理加密归档至 /apps/个人数字记忆"
             )
         ]
+    }
+}
+
+public struct BaiduOAuthActionResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let message: String
+    public let reason: String?
+    public let error: String?
+    public let hasAppCredentials: Bool
+    public let authorized: Bool
+    public let baiduName: String
+    public let appKeyPreview: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, message, reason, error, authorized
+        case hasAppCredentials = "has_app_credentials"
+        case baiduName = "baidu_name"
+        case appKeyPreview = "app_key_preview"
+    }
+
+    public init(
+        ok: Bool,
+        message: String = "",
+        reason: String? = nil,
+        error: String? = nil,
+        hasAppCredentials: Bool = false,
+        authorized: Bool = false,
+        baiduName: String = "",
+        appKeyPreview: String = ""
+    ) {
+        self.ok = ok
+        self.message = message
+        self.reason = reason
+        self.error = error
+        self.hasAppCredentials = hasAppCredentials
+        self.authorized = authorized
+        self.baiduName = baiduName
+        self.appKeyPreview = appKeyPreview
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        self.error = try c.decodeIfPresent(String.self, forKey: .error)
+        self.hasAppCredentials = try c.decodeIfPresent(Bool.self, forKey: .hasAppCredentials) ?? false
+        self.authorized = try c.decodeIfPresent(Bool.self, forKey: .authorized) ?? false
+        self.baiduName = try c.decodeIfPresent(String.self, forKey: .baiduName) ?? ""
+        self.appKeyPreview = try c.decodeIfPresent(String.self, forKey: .appKeyPreview) ?? ""
     }
 }
 
@@ -2456,6 +2506,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
     public var onlyOnACPower: Bool
     public var pauseOnLowBattery: Bool
     public var lowBatteryThreshold: Int
+    public var syncTargets: [String]
 
     enum CodingKeys: String, CodingKey {
         case enabled
@@ -2468,6 +2519,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         case onlyOnACPower = "only_on_ac_power"
         case pauseOnLowBattery = "pause_on_low_battery"
         case lowBatteryThreshold = "low_battery_threshold"
+        case syncTargets = "sync_targets"
     }
 
     public init(
@@ -2479,7 +2531,8 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         allowedUploadDirs: [String] = [],
         onlyOnACPower: Bool = true,
         pauseOnLowBattery: Bool = true,
-        lowBatteryThreshold: Int = 20
+        lowBatteryThreshold: Int = 20,
+        syncTargets: [String] = []
     ) {
         self.enabled = enabled
         self.provider = provider
@@ -2490,6 +2543,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         self.onlyOnACPower = onlyOnACPower
         self.pauseOnLowBattery = pauseOnLowBattery
         self.lowBatteryThreshold = lowBatteryThreshold
+        self.syncTargets = syncTargets
     }
 
     public init(from decoder: Decoder) throws {
@@ -2505,6 +2559,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         self.onlyOnACPower = try c.decodeIfPresent(Bool.self, forKey: .onlyOnACPower) ?? true
         self.pauseOnLowBattery = try c.decodeIfPresent(Bool.self, forKey: .pauseOnLowBattery) ?? true
         self.lowBatteryThreshold = try c.decodeIfPresent(Int.self, forKey: .lowBatteryThreshold) ?? 20
+        self.syncTargets = try c.decodeIfPresent([String].self, forKey: .syncTargets) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -2518,6 +2573,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         try c.encode(onlyOnACPower, forKey: .onlyOnACPower)
         try c.encode(pauseOnLowBattery, forKey: .pauseOnLowBattery)
         try c.encode(lowBatteryThreshold, forKey: .lowBatteryThreshold)
+        try c.encode(syncTargets, forKey: .syncTargets)
     }
 }
 
@@ -2905,6 +2961,7 @@ public struct CloudArchiveItem: Codable, Sendable, Equatable {
     public let storageTier: String
     public let cloudSnapshotId: String?
     public let remoteProvider: String
+    public let remoteProviders: [String]
     public let verified: Bool
     public let verifiedAt: String?
     public let sha256: String
@@ -2928,6 +2985,7 @@ public struct CloudArchiveItem: Codable, Sendable, Equatable {
         case cloudSnapshotId = "cloud_snapshot_id"
         case snapshotId = "snapshot_id"
         case remoteProvider = "remote_provider"
+        case remoteProviders = "remote_providers"
         case provider
         case verified
         case isVerified = "is_verified"
@@ -2950,6 +3008,7 @@ public struct CloudArchiveItem: Codable, Sendable, Equatable {
         storageTier: String = "hot_local",
         cloudSnapshotId: String? = nil,
         remoteProvider: String = "gdrive_rclone",
+        remoteProviders: [String]? = nil,
         verified: Bool = false,
         verifiedAt: String? = nil,
         sha256: String = "",
@@ -2965,6 +3024,7 @@ public struct CloudArchiveItem: Codable, Sendable, Equatable {
         self.storageTier = storageTier
         self.cloudSnapshotId = cloudSnapshotId
         self.remoteProvider = remoteProvider
+        self.remoteProviders = (remoteProviders?.isEmpty == false) ? remoteProviders! : [remoteProvider]
         self.verified = verified
         self.verifiedAt = verifiedAt
         self.sha256 = sha256
@@ -3006,9 +3066,12 @@ public struct CloudArchiveItem: Codable, Sendable, Equatable {
         self.storageTier = resolvedTier
         self.cloudSnapshotId = try c.decodeIfPresent(String.self, forKey: .cloudSnapshotId)
             ?? (try c.decodeIfPresent(String.self, forKey: .snapshotId))
-        self.remoteProvider = try c.decodeIfPresent(String.self, forKey: .remoteProvider)
+        let resolvedProv = try c.decodeIfPresent(String.self, forKey: .remoteProvider)
             ?? (try c.decodeIfPresent(String.self, forKey: .provider))
             ?? "gdrive_rclone"
+        self.remoteProvider = resolvedProv
+        let decodedProvs = try c.decodeIfPresent([String].self, forKey: .remoteProviders) ?? []
+        self.remoteProviders = decodedProvs.isEmpty ? [resolvedProv] : decodedProvs
         let rawVerifiedAt = try c.decodeIfPresent(String.self, forKey: .verifiedAt)
         self.verifiedAt = rawVerifiedAt
         self.verified = try c.decodeIfPresent(Bool.self, forKey: .verified)
@@ -3594,6 +3657,7 @@ public struct TieredSearchItem: Codable, Sendable, Equatable {
         case cloudSnapshotId = "cloud_snapshot_id"
         case snapshotId = "snapshot_id"
         case remoteProvider = "remote_provider"
+        case remoteProviders = "remote_providers"
         case provider
         case needsCloudRetrieve = "needs_cloud_retrieve"
         case hint

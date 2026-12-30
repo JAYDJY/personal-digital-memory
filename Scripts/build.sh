@@ -59,9 +59,9 @@ swiftc \
   "$ROOT_DIR/Sources/main.swift" \
   -o "$MACOS_DIR/$EXEC_NAME"
 
-echo "==> 写入 Info.plist 并打包全部 18 个真实后端模块与 Chrome 扩展（无模拟桩、无 __pycache__）..."
+echo "==> 写入 Info.plist 并打包全部 19 个真实后端模块与 Chrome 扩展（无模拟桩、无 __pycache__）..."
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
-for pyfile in bridge.py offline.py build_demo.py collector.py source_plugins.py project_timeline.py smart_search.py model_budget.py smart_review.py mcp_server.py version_store.py version_diff.py cloud_archive.py cloud_proxy.py tier_search.py bundled_tools.py activity_store.py workflow_timeline.py; do
+for pyfile in bridge.py offline.py build_demo.py collector.py source_plugins.py project_timeline.py smart_search.py model_budget.py smart_review.py mcp_server.py version_store.py version_diff.py cloud_archive.py cloud_proxy.py baidu_netdisk.py tier_search.py bundled_tools.py activity_store.py workflow_timeline.py; do
   if [ ! -f "$ROOT_DIR/Backend/$pyfile" ]; then
     echo "错误：缺少必要后端文件 Backend/$pyfile" >&2
     exit 1
@@ -95,13 +95,13 @@ mkdir -p "$STAGE"
 mv "$APP_BUNDLE" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp "$ROOT_DIR/Docs/INSTALL.md" "$STAGE/安装说明.txt"
-hdiutil create -volname "个人数字记忆" -srcfolder "$STAGE" -format UDZO -ov "$DIST_DIR/个人数字记忆-M7-3-arm64.dmg"
+hdiutil create -volname "个人数字记忆" -srcfolder "$STAGE" -format UDZO -ov "$DIST_DIR/个人数字记忆-M7-4-arm64.dmg"
 rm -rf "$STAGE"
 
-echo "==> 打包完整 M7-3 源码压缩包（Swift 原生前端 + 18 个完整真实后端模块 + Chrome 扩展 + 全量测试 + 构建脚本）..."
+echo "==> 打包完整 M7-4 源码压缩包（Swift 原生前端 + 19 个完整真实后端模块 + Chrome 扩展 + 全量测试 + 构建脚本）..."
 (
   cd "$ROOT_DIR/.."
-  zip -r -q "$DIST_DIR/PersonalDigitalMemory-M7-3-src.zip" \
+  zip -r -q "$DIST_DIR/PersonalDigitalMemory-M7-4-src.zip" \
     PersonalDigitalMemory/Sources \
     PersonalDigitalMemory/Backend \
     PersonalDigitalMemory/ChromeExtension \

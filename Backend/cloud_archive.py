@@ -33,15 +33,18 @@ import json
 from bundled_tools import tool_candidates
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from typing import Any, Callable
 import uuid
 
+import baidu_netdisk
 import version_store
 
 DEFAULT_RESTIC_CANDIDATES: tuple[str, ...] = (
@@ -169,14 +172,20 @@ def _init_cloud_db(conn: sqlite3.Connection) -> None:
             only_on_ac_power INTEGER NOT NULL DEFAULT 1,
             pause_on_low_battery INTEGER NOT NULL DEFAULT 1,
             low_battery_threshold INTEGER NOT NULL DEFAULT 20,
+            sync_targets TEXT NOT NULL DEFAULT '[]',
             updated_at TEXT NOT NULL
         )
         """
     )
+    # 兼容 M5/M7-3 旧库：平滑补齐 sync_targets 列
+    cfg_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cloud_archive_config)").fetchall()}
+    if "sync_targets" not in cfg_cols:
+        conn.execute("ALTER TABLE cloud_archive_config ADD COLUMN sync_targets TEXT NOT NULL DEFAULT '[]'")
+
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS cloud_archives (
-            version_id TEXT PRIMARY KEY,
+            version_id TEXT NOT NULL,
             file_path TEXT NOT NULL,
             file_name TEXT NOT NULL,
             local_snapshot_id TEXT,
@@ -193,10 +202,55 @@ def _init_cloud_db(conn: sqlite3.Connection) -> None:
             uploaded_at TEXT NOT NULL,
             released_at TEXT,
             local_released INTEGER NOT NULL DEFAULT 0,
-            last_error TEXT
+            last_error TEXT,
+            PRIMARY KEY (version_id, remote_provider)
         )
         """
     )
+    # 兼容旧库单主键 cloud_archives(version_id) -> 无损迁移为复合主键 (version_id, remote_provider) 支持多云冗余
+    arch_info = conn.execute("PRAGMA table_info(cloud_archives)").fetchall()
+    pk_cols = [str(r[1]) for r in arch_info if int(r[5] or 0) > 0]
+    if pk_cols == ["version_id"]:
+        conn.execute("DROP TABLE IF EXISTS cloud_archives_v2")
+        conn.execute(
+            """
+            CREATE TABLE cloud_archives_v2 (
+                version_id TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                local_snapshot_id TEXT,
+                local_backend TEXT,
+                cloud_snapshot_id TEXT NOT NULL,
+                remote_provider TEXT NOT NULL,
+                remote_repo TEXT NOT NULL,
+                storage_tier TEXT NOT NULL DEFAULT 'synced_both',
+                verified INTEGER NOT NULL DEFAULT 0,
+                verified_at TEXT,
+                sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                staged_rel_path TEXT,
+                uploaded_at TEXT NOT NULL,
+                released_at TEXT,
+                local_released INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                PRIMARY KEY (version_id, remote_provider)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO cloud_archives_v2
+            SELECT version_id, file_path, file_name, local_snapshot_id, local_backend,
+                   cloud_snapshot_id, remote_provider, remote_repo, storage_tier,
+                   verified, verified_at, sha256, size_bytes, staged_rel_path,
+                   uploaded_at, released_at, local_released, last_error
+            FROM cloud_archives
+            """
+        )
+        conn.execute("DROP TABLE cloud_archives")
+        conn.execute("ALTER TABLE cloud_archives_v2 RENAME TO cloud_archives")
+        conn.commit()
+
     conn.execute(
         """
         CREATE INDEX IF NOT EXISTS idx_cloud_archives_tier
@@ -210,6 +264,7 @@ def _init_cloud_db(conn: sqlite3.Connection) -> None:
             version_id TEXT NOT NULL,
             file_path TEXT NOT NULL,
             project TEXT,
+            target_provider TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'queued',
             reason TEXT,
             attempts INTEGER NOT NULL DEFAULT 0,
@@ -220,6 +275,9 @@ def _init_cloud_db(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    q_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cloud_archive_queue)").fetchall()}
+    if "target_provider" not in q_cols:
+        conn.execute("ALTER TABLE cloud_archive_queue ADD COLUMN target_provider TEXT NOT NULL DEFAULT ''")
     conn.execute(
         """
         CREATE INDEX IF NOT EXISTS idx_cloud_archive_queue_status
@@ -374,6 +432,20 @@ class GDriveRcloneAdapter(CloudStorageAdapter):
         if not remote_path:
             remote_path = DEFAULT_REMOTE_PATH
         return f"rclone:{remote_name}:{remote_path}"
+
+    def build_rclone_env(self, config: dict[str, Any], base_env: dict[str, str], repo_root: Path) -> dict[str, str]:
+        env = dict(base_env)
+        if not env.get("RCLONE_CONFIG"):
+            home_cfg = Path.home() / ".config" / "rclone" / "rclone.conf"
+            if not home_cfg.is_file():
+                try:
+                    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+                    real_cfg = real_home / ".config" / "rclone" / "rclone.conf"
+                    if real_cfg.is_file():
+                        env["RCLONE_CONFIG"] = str(real_cfg)
+                except Exception:
+                    pass
+        return env
 
     def test_remote(
         self,
@@ -571,14 +643,103 @@ class QuarkCloudAdapter(CloudStorageAdapter):
 
 
 class BaiduCloudAdapter(CloudStorageAdapter):
-    """百度网盘适配器骨架（M5 后置预留）。"""
+    """百度网盘适配器（M7-4 官方开放平台 OpenAPI + 本机 Restic REST 适配代理）。"""
 
     provider_key = "baidu"
-    display_name = "百度网盘（预留适配器）"
-    status = "planned"
-    supported = False
+    display_name = "百度网盘（开放平台 · 国内直连）"
+    status = "active"
+    supported = True
     requires_network = True
-    description = "百度网盘适配器已按统一插件契约预留（M5 后置项），待后续接入官方开放平台 OAuth 驱动后启用，当前版本不会执行实际上传或保存账号凭据。"
+    description = (
+        "通过百度网盘官方开放平台 OAuth 2.0 + 本机 127.0.0.1 Restic REST 适配代理，"
+        "将客户端加密快照归档至 /apps/个人数字记忆 专属目录；凭据仅保存在运行期 0600 独立文件，绝不写入 SQLite。"
+    )
+
+    def resolve_remote_path(self, config: dict[str, Any], repo_root: Path) -> str:
+        oauth_path = baidu_netdisk.resolve_oauth_file(repo_root=repo_root)
+        creds = baidu_netdisk.load_oauth_credentials(oauth_path)
+        app_name = str(creds.get("app_name") or baidu_netdisk.DEFAULT_APP_NAME)
+        return baidu_netdisk.normalize_baidu_remote_path(config.get("remote_path"), app_name=app_name)
+
+    def resolve_remote_uri(self, config: dict[str, Any], repo_root: Path) -> str:
+        norm_path = self.resolve_remote_path(config, repo_root)
+        return f"baidu://{norm_path}"
+
+    def test_remote(
+        self,
+        config: dict[str, Any],
+        tools: dict[str, Any],
+        repo_root: Path,
+    ) -> dict[str, Any]:
+        if not tools.get("restic_available"):
+            return {
+                "ok": False,
+                "provider": self.provider_key,
+                "display_name": self.display_name,
+                "status": self.status,
+                "supported": True,
+                "reason": "tools_missing",
+                "message": "本机未检测到可用的 restic 可执行文件。",
+                "tools": tools,
+            }
+
+        oauth_path = baidu_netdisk.resolve_oauth_file(repo_root=repo_root)
+        status = baidu_netdisk.public_oauth_status(oauth_path)
+        remote_path = self.resolve_remote_path(config, repo_root)
+        remote_uri = f"baidu://{remote_path}"
+
+        if not status.get("authorized"):
+            hint = (
+                "请先点击「一键授权百度网盘」完成扫码登录。"
+                if status.get("has_app_credentials")
+                else "请先点击「一键授权百度网盘」填入开放平台 AppKey/SecretKey 并完成扫码授权。"
+            )
+            return {
+                "ok": False,
+                "provider": self.provider_key,
+                "remote_uri": remote_uri,
+                "remote_path": remote_path,
+                "oauth_status": status,
+                "reason": "baidu_not_authorized",
+                "message": f"百度网盘尚未完成授权：{hint}",
+            }
+
+        client = baidu_netdisk.BaiduNetdiskClient(oauth_path)
+        try:
+            uinfo = client.get_user_info()
+            quota = client.get_quota()
+            user_name = str(uinfo.get("baidu_name") or uinfo.get("netdisk_name") or "已登录账号")
+            vip_type = int(uinfo.get("vip_type") or 0)
+            vip_label = {0: "普通账号", 1: "普通会员", 2: "超级会员"}.get(vip_type, f"VIP({vip_type})")
+            free_gb = float(quota.get("free") or 0) / (1024 ** 3)
+            total_gb = float(quota.get("total") or 0) / (1024 ** 3)
+            baidu_netdisk.save_oauth_credentials(
+                oauth_path,
+                {"baidu_name": user_name, "vip_type": vip_type},
+            )
+            return {
+                "ok": True,
+                "provider": self.provider_key,
+                "remote_uri": remote_uri,
+                "remote_path": remote_path,
+                "baidu_name": user_name,
+                "vip_type": vip_type,
+                "free_gb": round(free_gb, 2),
+                "total_gb": round(total_gb, 2),
+                "message": (
+                    f"百度网盘连通性校验通过（账号：{user_name} · {vip_label} · "
+                    f"可用 {free_gb:.1f} GB / {total_gb:.1f} GB · 目录 {remote_path}）。"
+                ),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider": self.provider_key,
+                "remote_uri": remote_uri,
+                "remote_path": remote_path,
+                "reason": "baidu_remote_unreachable",
+                "message": f"百度网盘连接失败：{_sanitize_error_text(str(exc))}",
+            }
 
 
 _ADAPTER_REGISTRY: dict[str, CloudStorageAdapter] = {
@@ -620,8 +781,40 @@ def default_cloud_archive_config() -> dict[str, Any]:
         "only_on_ac_power": True,
         "pause_on_low_battery": True,
         "low_battery_threshold": DEFAULT_LOW_BATTERY_THRESHOLD,
+        "sync_targets": [],
         "updated_at": None,
     }
+
+
+def _clean_sync_targets(raw_targets: Any) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    if isinstance(raw_targets, (list, tuple)):
+        for item in raw_targets:
+            k = str(item or "").strip().lower()
+            if k in _ADAPTER_REGISTRY and _ADAPTER_REGISTRY[k].supported and k not in seen:
+                seen.add(k)
+                cleaned.append(k)
+    return cleaned
+
+
+def _effective_config_for_provider(base_cfg: dict[str, Any], target_provider: str) -> dict[str, Any]:
+    """为多云同步队列生成指定目标网盘的有效配置。"""
+    tp = str(target_provider or base_cfg.get("provider") or DEFAULT_PROVIDER).strip().lower()
+    if tp == str(base_cfg.get("provider") or "").strip().lower():
+        return dict(base_cfg)
+    eff = dict(base_cfg)
+    eff["provider"] = tp
+    if tp == "baidu":
+        eff["remote_name"] = "baidu"
+        eff["remote_path"] = "/apps/个人数字记忆/restic_repo"
+    elif tp == "gdrive_rclone":
+        eff["remote_name"] = DEFAULT_REMOTE_NAME
+        eff["remote_path"] = DEFAULT_REMOTE_PATH
+    elif tp == "local_rclone":
+        eff["remote_name"] = "local_archive"
+        eff["remote_path"] = DEFAULT_REMOTE_PATH
+    return eff
 
 
 def normalize_cloud_archive_config(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -665,6 +858,7 @@ def normalize_cloud_archive_config(raw: dict[str, Any] | None) -> dict[str, Any]
         "only_on_ac_power": bool(payload.get("only_on_ac_power", True)),
         "pause_on_low_battery": bool(payload.get("pause_on_low_battery", True)),
         "low_battery_threshold": threshold,
+        "sync_targets": _clean_sync_targets(payload.get("sync_targets")),
         "updated_at": payload.get("updated_at"),
     }
 
@@ -676,16 +870,29 @@ def load_cloud_archive_config(db_path: str | os.PathLike[str]) -> dict[str, Any]
         return default_cloud_archive_config()
     try:
         with closing(sqlite3.connect(db_file)) as conn:
-            row = conn.execute(
-                """
-                SELECT enabled, provider, remote_name, remote_path,
-                       allowed_upload_projects, allowed_upload_dirs,
-                       only_on_ac_power, pause_on_low_battery,
-                       low_battery_threshold, updated_at
-                FROM cloud_archive_config
-                WHERE id = 1
-                """
-            ).fetchone()
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cloud_archive_config)").fetchall()}
+            if "sync_targets" in cols:
+                row = conn.execute(
+                    """
+                    SELECT enabled, provider, remote_name, remote_path,
+                           allowed_upload_projects, allowed_upload_dirs,
+                           only_on_ac_power, pause_on_low_battery,
+                           low_battery_threshold, updated_at, sync_targets
+                    FROM cloud_archive_config
+                    WHERE id = 1
+                    """
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT enabled, provider, remote_name, remote_path,
+                           allowed_upload_projects, allowed_upload_dirs,
+                           only_on_ac_power, pause_on_low_battery,
+                           low_battery_threshold, updated_at
+                    FROM cloud_archive_config
+                    WHERE id = 1
+                    """
+                ).fetchone()
     except sqlite3.OperationalError:
         return default_cloud_archive_config()
 
@@ -700,6 +907,10 @@ def load_cloud_archive_config(db_path: str | os.PathLike[str]) -> dict[str, Any]
         dirs = json.loads(row[5]) if isinstance(row[5], str) else []
     except json.JSONDecodeError:
         dirs = []
+    try:
+        sync_targets = json.loads(row[10]) if len(row) > 10 and isinstance(row[10], str) else []
+    except json.JSONDecodeError:
+        sync_targets = []
 
     return normalize_cloud_archive_config(
         {
@@ -712,6 +923,7 @@ def load_cloud_archive_config(db_path: str | os.PathLike[str]) -> dict[str, Any]
             "only_on_ac_power": bool(row[6]),
             "pause_on_low_battery": bool(row[7]),
             "low_battery_threshold": row[8],
+            "sync_targets": sync_targets,
             "updated_at": row[9],
         }
     )
@@ -751,6 +963,7 @@ def save_cloud_archive_config(
             "only_on_ac_power",
             "pause_on_low_battery",
             "low_battery_threshold",
+            "sync_targets",
         ):
             if k in safe_incoming:
                 merged[k] = safe_incoming[k]
@@ -769,9 +982,9 @@ def save_cloud_archive_config(
                 id, enabled, provider, remote_name, remote_path,
                 allowed_upload_projects, allowed_upload_dirs,
                 only_on_ac_power, pause_on_low_battery,
-                low_battery_threshold, updated_at
+                low_battery_threshold, sync_targets, updated_at
             )
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 enabled = excluded.enabled,
                 provider = excluded.provider,
@@ -782,6 +995,7 @@ def save_cloud_archive_config(
                 only_on_ac_power = excluded.only_on_ac_power,
                 pause_on_low_battery = excluded.pause_on_low_battery,
                 low_battery_threshold = excluded.low_battery_threshold,
+                sync_targets = excluded.sync_targets,
                 updated_at = excluded.updated_at
             """,
             (
@@ -794,6 +1008,7 @@ def save_cloud_archive_config(
                 1 if normalized["only_on_ac_power"] else 0,
                 1 if normalized["pause_on_low_battery"] else 0,
                 int(normalized["low_battery_threshold"]),
+                json.dumps(normalized["sync_targets"], ensure_ascii=False),
                 now,
             ),
         )
@@ -1002,6 +1217,13 @@ def _ensure_cloud_repo_password(repo_root: Path) -> str:
     return pw
 
 
+def _wrap_efficiency_cmd(cmd: list[str]) -> list[str]:
+    """在 macOS 上通过 taskpolicy -b + nice -n 15 锁定能效核运行后台重任务。"""
+    if sys.platform == "darwin" and Path("/usr/sbin/taskpolicy").is_file() and Path("/usr/bin/nice").is_file():
+        return ["/usr/sbin/taskpolicy", "-b", "/usr/bin/nice", "-n", "15", *cmd]
+    return cmd
+
+
 def _run_cloud_restic(
     tools: dict[str, Any],
     adapter: CloudStorageAdapter,
@@ -1015,8 +1237,6 @@ def _run_cloud_restic(
 ) -> subprocess.CompletedProcess[str]:
     if not tools.get("restic_available") or not tools.get("restic_bin"):
         raise RuntimeError("未检测到可用的 restic 可执行文件")
-    if not tools.get("rclone_available") or not tools.get("rclone_bin"):
-        raise RuntimeError("未检测到可用的 rclone 可执行文件")
 
     remote_uri = adapter.resolve_remote_uri(config, repo_root)
     cloud_cache = repo_root / "cloud_restic_cache"
@@ -1024,13 +1244,41 @@ def _run_cloud_restic(
     cloud_pw = _ensure_cloud_repo_password(repo_root)
 
     env = adapter.build_rclone_env(config, dict(os.environ), repo_root)
+    env["RESTIC_PASSWORD"] = cloud_pw
+    env["RESTIC_CACHE_DIR"] = str(cloud_cache)
+    env.setdefault("GOMAXPROCS", "4")
+    if extra_env:
+        env.update(extra_env)
+
+    # M7-4 百度网盘：纯 Python OpenAPI + 本机 127.0.0.1 Restic REST 适配代理（无需 Rclone）
+    if isinstance(adapter, BaiduCloudAdapter):
+        oauth_path = baidu_netdisk.resolve_oauth_file(repo_root=repo_root)
+        remote_path = adapter.resolve_remote_path(config, repo_root)
+        proxy_repo = baidu_netdisk.ensure_baidu_proxy(oauth_path, remote_path, repo_root)
+        if not proxy_repo:
+            raise RuntimeError("无法启动本机百度网盘 Restic REST 适配代理")
+        restic_env = {
+            k: v
+            for k, v in env.items()
+            if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
+        }
+        restic_env["RESTIC_REPOSITORY"] = proxy_repo
+        cmd = _wrap_efficiency_cmd([str(tools["restic_bin"]), *args])
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd is not None else str(repo_root),
+            env=restic_env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+
+    if not tools.get("rclone_available") or not tools.get("rclone_bin"):
+        raise RuntimeError("未检测到可用的 rclone 可执行文件")
+
     # 确保 rclone 所在目录在 PATH 中，同时通过 -o rclone.program 精确指定本机 rclone
     rclone_dir = str(Path(str(tools["rclone_bin"])).resolve().parent)
     env["PATH"] = f"{rclone_dir}{os.pathsep}{env.get('PATH', '')}"
-    env["RESTIC_PASSWORD"] = cloud_pw
-    env["RESTIC_CACHE_DIR"] = str(cloud_cache)
-    if extra_env:
-        env.update(extra_env)
 
     # 性能优化：真实 Google Drive 远端优先走本机常驻元数据缓存代理（cloud_proxy.py），
     # 复用 HTTP/2 连接与 /config /keys /index /snapshots 内存缓存，将单次取回/同步从 ~10s 压到 ~1.5s。
@@ -1060,7 +1308,7 @@ def _run_cloud_restic(
             if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
         }
         restic_env["RESTIC_REPOSITORY"] = proxy_repo
-        cmd = [str(tools["restic_bin"]), *args]
+        cmd = _wrap_efficiency_cmd([str(tools["restic_bin"]), *args])
         return subprocess.run(
             cmd,
             cwd=str(cwd) if cwd is not None else str(repo_root),
@@ -1074,14 +1322,14 @@ def _run_cloud_restic(
     rclone_args = "serve restic --stdio --fast-list"
     if isinstance(adapter, GDriveRcloneAdapter):
         rclone_args = "serve restic --stdio --fast-list --drive-use-trash=false --drive-chunk-size 16M"
-    cmd = [
+    cmd = _wrap_efficiency_cmd([
         str(tools["restic_bin"]),
         "-o",
         f"rclone.program={tools['rclone_bin']}",
         "-o",
         f"rclone.args={rclone_args}",
         *args,
-    ]
+    ])
     return subprocess.run(
         cmd,
         cwd=str(cwd) if cwd is not None else str(repo_root),
@@ -1196,7 +1444,7 @@ def _upload_version_to_cloud_repo(
             adapter,
             config,
             repo_root,
-            ["copy", local_snapshot_id],
+            ["--retry-lock", "30s", "copy", local_snapshot_id],
             extra_env={
                 "RESTIC_FROM_REPOSITORY": str(local_restic_repo),
                 "RESTIC_FROM_PASSWORD": local_pw,
@@ -1236,16 +1484,34 @@ def _upload_version_to_cloud_repo(
             if _looks_like_network_error(err_txt):
                 raise ConnectionError(f"远端网络中断：{err_txt}")
 
-    # 策略 2：local_cas 或 restic copy 未返回独立 snapshot_id -> 隔离提取并校验 SHA-256 后独立 backup 到远端
+    # 策略 2：local_cas 或 restic copy 未返回独立 snapshot_id -> 隔离提取（若本地热副本已释放，则自动跨云从已有云端副本拉取）并校验 SHA-256 后独立 backup 到远端
+    source_was_cold = False
     if not cloud_snapshot_id:
         with tempfile.TemporaryDirectory(prefix="pdm_cloud_stage_") as tmp_str:
             tmp_dir = Path(tmp_str)
-            extracted = version_store._extract_version_to_temp(
-                version_row,
-                repo_root=repo_root,
-                tmp_dir=tmp_dir,
-                restic_bin=restic_bin or tools.get("restic_bin"),
-            )
+            try:
+                extracted = version_store._extract_version_to_temp(
+                    version_row,
+                    repo_root=repo_root,
+                    tmp_dir=tmp_dir,
+                    restic_bin=restic_bin or tools.get("restic_bin"),
+                )
+            except Exception as local_exc:
+                # 跨云直传补齐：本地热副本已释放为 cold_cloud 时，自动从另一朵已归档云盘拉取原文并补传至当前目标云
+                other_copies = conn.execute(
+                    "SELECT * FROM cloud_archives WHERE version_id = ? AND remote_provider != ? ORDER BY verified DESC, uploaded_at DESC",
+                    (version_id, adapter.provider_key),
+                ).fetchall()
+                if not other_copies:
+                    raise local_exc
+                source_was_cold = all(int(r["local_released"] or 0) == 1 for r in other_copies)
+                extracted, _ = _extract_with_failover(
+                    other_copies,
+                    config=config,
+                    tools=tools,
+                    repo_root=repo_root,
+                    tmp_dir=tmp_dir / "cross_cloud_src",
+                )
             actual_sha, actual_size = _sha256_file(extracted)
             if actual_sha != expected_sha256 or actual_size != expected_size:
                 raise ValueError(
@@ -1302,6 +1568,8 @@ def _upload_version_to_cloud_repo(
         raise RuntimeError("云端 Restic 上传完成但未获取到有效的 cloud_snapshot_id")
 
     uploaded_at = _now_iso()
+    init_tier = "cold_cloud" if source_was_cold else "synced_both"
+    init_released = 1 if source_was_cold else 0
     conn.execute(
         """
         INSERT INTO cloud_archives (
@@ -1309,13 +1577,13 @@ def _upload_version_to_cloud_repo(
             cloud_snapshot_id, remote_provider, remote_repo, storage_tier,
             verified, verified_at, sha256, size_bytes, staged_rel_path,
             uploaded_at, released_at, local_released, last_error
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'synced_both', 0, NULL, ?, ?, ?, ?, NULL, 0, NULL)
-        ON CONFLICT(version_id) DO UPDATE SET
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, NULL, ?, NULL)
+        ON CONFLICT(version_id, remote_provider) DO UPDATE SET
             cloud_snapshot_id = excluded.cloud_snapshot_id,
             remote_provider = excluded.remote_provider,
             remote_repo = excluded.remote_repo,
             storage_tier = CASE
-                WHEN cloud_archives.local_released = 1 THEN 'cold_cloud'
+                WHEN cloud_archives.local_released = 1 OR excluded.local_released = 1 THEN 'cold_cloud'
                 ELSE 'synced_both'
             END,
             verified = 0,
@@ -1333,10 +1601,12 @@ def _upload_version_to_cloud_repo(
             cloud_snapshot_id,
             adapter.provider_key,
             remote_uri,
+            init_tier,
             expected_sha256,
             expected_size,
             remote_rel_path,
             uploaded_at,
+            init_released,
         ),
     )
 
@@ -1528,6 +1798,120 @@ def enqueue_cloud_archive(
     }
 
 
+def enqueue_whitelisted_versions(
+    db_path: str | os.PathLike[str],
+    *,
+    power_status: dict[str, Any] | None = None,
+    pmset_output: str | None = None,
+    online: bool | None = None,
+    network_checker: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """单次 SQL 事务批量筛选白名单内尚未归档的版本并入队（替代前端逐文件拉起数千子进程，毫秒级完成）。"""
+    db_file = Path(os.path.expanduser(os.fspath(db_path)))
+    cfg = load_cloud_archive_config(db_file)
+    if not cfg.get("enabled", False):
+        return {
+            "ok": True,
+            "enqueued_count": 0,
+            "queued_count": 0,
+            "reason": "cloud_archive_disabled",
+            "message": "云归档当前处于关闭状态，未入队。",
+        }
+
+    adapter = get_cloud_adapter(cfg.get("provider"))
+    if not adapter.supported:
+        return {
+            "ok": False,
+            "enqueued_count": 0,
+            "queued_count": 0,
+            "reason": "adapter_not_yet_enabled",
+            "message": adapter.description,
+        }
+
+    if not cfg.get("allowed_upload_dirs") and not cfg.get("allowed_upload_projects"):
+        return {
+            "ok": True,
+            "enqueued_count": 0,
+            "queued_count": 0,
+            "reason": "empty_allowlist",
+            "message": "上传白名单为空，未入队。",
+        }
+
+    pwr = power_status if isinstance(power_status, dict) else get_power_status(pmset_output=pmset_output)
+    cond = evaluate_upload_conditions(
+        cfg,
+        power_status=pwr,
+        online=online,
+        network_checker=network_checker,
+    )
+    defer_reason = cond["reason"] if not cond["can_upload"] else "queued_for_upload"
+    now = _now_iso()
+
+    targets = list(cfg.get("sync_targets") or [])
+    if not targets:
+        targets = [str(cfg.get("provider") or DEFAULT_PROVIDER)]
+
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        _init_cloud_db(conn)
+        all_versions = conn.execute(
+            "SELECT version_id, file_path FROM file_versions ORDER BY captured_at DESC"
+        ).fetchall()
+        existing_pairs = {
+            (str(r[0]), str(r[1]))
+            for r in conn.execute(
+                "SELECT version_id, remote_provider FROM cloud_archives WHERE storage_tier IN ('synced_both', 'cold_cloud')"
+            ).fetchall()
+        }
+        queued_pairs = {
+            (str(r[0]), str(r[1]) or str(cfg.get("provider") or DEFAULT_PROVIDER))
+            for r in conn.execute(
+                "SELECT version_id, target_provider FROM cloud_archive_queue WHERE status IN ('queued', 'uploading')"
+            ).fetchall()
+        }
+
+        to_insert: list[tuple[str, str, str, None, str, str, str, str]] = []
+        for r in all_versions:
+            vid = str(r["version_id"])
+            fpath = str(r["file_path"])
+            allowed, _ = _is_version_upload_allowed(cfg, fpath, project=None)
+            if not allowed:
+                continue
+            for tp in targets:
+                if (vid, tp) in existing_pairs or (vid, tp) in queued_pairs:
+                    continue
+                to_insert.append(
+                    (f"caq_{uuid.uuid4().hex[:12]}", vid, fpath, None, tp, defer_reason, now, now)
+                )
+
+        if to_insert:
+            conn.executemany(
+                """
+                INSERT INTO cloud_archive_queue (
+                    queue_id, version_id, file_path, project, target_provider, status, reason,
+                    attempts, last_error, created_at, updated_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, 'queued', ?, 0, NULL, ?, ?, NULL)
+                """,
+                to_insert,
+            )
+            conn.commit()
+
+        q_total = conn.execute(
+            "SELECT COUNT(*) FROM cloud_archive_queue WHERE status = 'queued'"
+        ).fetchone()[0]
+
+    return {
+        "ok": True,
+        "enqueued_count": len(to_insert),
+        "queued_count": int(q_total),
+        "remaining_queued": int(q_total),
+        "sync_targets": targets,
+        "can_upload_now": cond["can_upload"],
+        "reason": defer_reason,
+        "message": f"已完成白名单快速筛选（目标：{', '.join(targets)}）：新增入队 {len(to_insert)} 项，当前待上传 {int(q_total)} 项。",
+    }
+
+
 def process_archive_queue(
     db_path: str | os.PathLike[str],
     *,
@@ -1637,12 +2021,17 @@ def process_archive_queue(
         }
 
     tools = detect_cloud_tools(restic_bin=restic_bin, rclone_bin=rclone_bin)
-    if not tools.get("ready"):
+    tools_ok = bool(tools.get("restic_available")) if isinstance(adapter, BaiduCloudAdapter) else bool(tools.get("ready"))
+    if not tools_ok:
         return {
             "ok": False,
             "paused": True,
             "reason": "tools_missing",
-            "message": "本机未同时检测到可用的 restic 与 rclone，任务已保留在队列中。",
+            "message": (
+                "本机未检测到可用的 restic，任务已保留在队列中。"
+                if isinstance(adapter, BaiduCloudAdapter)
+                else "本机未同时检测到可用的 restic 与 rclone，任务已保留在队列中。"
+            ),
             "tools": tools,
             "power_status": pwr,
             "uploaded_count": 0,
@@ -1725,11 +2114,17 @@ def process_archive_queue(
                 conn.commit()
 
             try:
+                row_target_provider = ""
+                try:
+                    row_target_provider = str(qrow["target_provider"] or "").strip().lower()
+                except (KeyError, IndexError):
+                    row_target_provider = ""
+                eff_cfg = _effective_config_for_provider(current_cfg, row_target_provider or str(current_cfg.get("provider") or DEFAULT_PROVIDER))
                 with conn:
                     item = _upload_version_to_cloud_repo(
                         conn,
                         ver_row,
-                        config=current_cfg,
+                        config=eff_cfg,
                         tools=tools,
                         repo_root=repo_root,
                         restic_bin=restic_bin,
@@ -1852,35 +2247,53 @@ def list_cloud_archives(
             """
         ).fetchall()
 
-    archives = [
-        {
-            "version_id": str(r["version_id"]),
-            "file_path": str(r["file_path"]),
-            "file_name": str(r["file_name"]),
-            "version_num": int(r["version_num"]) if r["version_num"] is not None else None,
-            "captured_at": r["captured_at"],
-            "local_snapshot_id": r["local_snapshot_id"],
-            "local_backend": r["local_backend"],
-            "cloud_snapshot_id": str(r["cloud_snapshot_id"]),
-            "remote_provider": str(r["remote_provider"]),
-            "remote_repo": str(r["remote_repo"]),
-            "storage_tier": str(r["storage_tier"]),
-            "verified": bool(r["verified"]),
-            "verified_at": r["verified_at"],
-            "sha256": str(r["sha256"]),
-            "size_bytes": int(r["size_bytes"]),
-            "uploaded_at": str(r["uploaded_at"]),
-            "released_at": r["released_at"],
-            "local_released": bool(r["local_released"]),
-            "last_error": r["last_error"],
-        }
-        for r in rows
-    ]
+    # 按 version_id 聚合多云冗余副本（同一版本同时存在于百度网盘和 Google Drive 时合并展示为 1 行并附带 remote_providers 列表）
+    grouped: dict[str, dict[str, Any]] = {}
+    order_ids: list[str] = []
+    for r in rows:
+        vid = str(r["version_id"])
+        prov = str(r["remote_provider"])
+        if vid not in grouped:
+            order_ids.append(vid)
+            grouped[vid] = {
+                "version_id": vid,
+                "file_path": str(r["file_path"]),
+                "file_name": str(r["file_name"]),
+                "version_num": int(r["version_num"]) if r["version_num"] is not None else None,
+                "captured_at": r["captured_at"],
+                "local_snapshot_id": r["local_snapshot_id"],
+                "local_backend": r["local_backend"],
+                "cloud_snapshot_id": str(r["cloud_snapshot_id"]),
+                "remote_provider": prov,
+                "remote_providers": [prov],
+                "remote_repo": str(r["remote_repo"]),
+                "storage_tier": str(r["storage_tier"]),
+                "verified": bool(r["verified"]),
+                "verified_at": r["verified_at"],
+                "sha256": str(r["sha256"]),
+                "size_bytes": int(r["size_bytes"]),
+                "uploaded_at": str(r["uploaded_at"]),
+                "released_at": r["released_at"],
+                "local_released": bool(r["local_released"]),
+                "last_error": r["last_error"],
+            }
+        else:
+            entry = grouped[vid]
+            if prov not in entry["remote_providers"]:
+                entry["remote_providers"].append(prov)
+            if bool(r["verified"]) and not entry["verified"]:
+                entry["verified"] = True
+                entry["verified_at"] = r["verified_at"]
+            if str(r["storage_tier"]) == "synced_both":
+                entry["storage_tier"] = "synced_both"
+                entry["local_released"] = False
+
+    archives = [grouped[vid] for vid in order_ids]
     queue = [dict(r) for r in q_rows]
     queued_count = sum(1 for item in queue if item.get("status") == "queued")
     return {
         "ok": True,
-        "total": total,
+        "total": len(archives),
         "archives": archives,
         "queue": queue,
         "queued_count": queued_count,
@@ -1895,12 +2308,30 @@ def _extract_cloud_snapshot_to_temp(
     repo_root: Path,
     tmp_dir: Path,
 ) -> Path:
-    """从独立远端 Restic+Rclone 仓库恢复指定云端快照到临时目录。"""
-    adapter = get_cloud_adapter(str(archive_row["remote_provider"]))
+    """从独立远端仓库恢复指定云端快照到临时目录（严格按该快照自身记录的 remote_provider 与 remote_repo 寻址）。"""
+    row_provider = str(archive_row["remote_provider"])
+    adapter = get_cloud_adapter(row_provider)
     cloud_snapshot_id = str(archive_row["cloud_snapshot_id"])
     staged_rel = archive_row["staged_rel_path"]
     file_name = str(archive_row["file_name"])
     cloud_pw = _ensure_cloud_repo_password(repo_root)
+
+    # 关键修复：切换当前网盘后（如从 Google Drive 切到百度网盘），历史快照仍按其归档时的 remote_repo 准确取回
+    effective_cfg = dict(config)
+    effective_cfg["provider"] = row_provider
+    saved_repo = str(archive_row["remote_repo"] or "").strip()
+    if saved_repo.startswith("rclone:"):
+        rest = saved_repo[len("rclone:"):]
+        if ":" in rest:
+            rname, rpath = rest.split(":", 1)
+            if rname.strip():
+                effective_cfg["remote_name"] = rname.strip()
+            if rpath.strip():
+                effective_cfg["remote_path"] = rpath.strip()
+    elif saved_repo.startswith("baidu://"):
+        bpath = saved_repo[len("baidu://"):].strip()
+        if bpath:
+            effective_cfg["remote_path"] = bpath
 
     restore_root = tmp_dir / "cloud_restore_out"
     restore_root.mkdir(parents=True, exist_ok=True)
@@ -1911,7 +2342,7 @@ def _extract_cloud_snapshot_to_temp(
     proc = _run_cloud_restic(
         tools,
         adapter,
-        config,
+        effective_cfg,
         repo_root,
         ["--no-lock", "restore", cloud_snapshot_id, "--target", str(restore_root)],
     )
@@ -2134,6 +2565,7 @@ def release_local_hot_copy(
                 local_restic = restic_bin or tools.get("restic_bin")
                 if not local_restic:
                     raise RuntimeError("释放本地 Restic 热副本需要本机 restic 可执行文件")
+                # 快速释放策略：先无等待直接 forget（正常 < 0.3s）；若命中过期死锁立即 unlock 后再短暂等锁重试，避免白等 10s
                 forget_proc = version_store._run_restic(
                     str(local_restic),
                     repo_root,
@@ -2142,6 +2574,28 @@ def release_local_hot_copy(
                 )
                 if forget_proc.returncode != 0:
                     err = _sanitize_error_text(forget_proc.stderr or forget_proc.stdout)
+                    if "already locked" in err.lower() or "unable to create lock" in err.lower():
+                        version_store._run_restic(
+                            str(local_restic),
+                            repo_root,
+                            ["unlock"],
+                            cwd=repo_root,
+                        )
+                        forget_proc = version_store._run_restic(
+                            str(local_restic),
+                            repo_root,
+                            ["--retry-lock", "5s", "forget", local_snapshot_id],
+                            cwd=repo_root,
+                        )
+                        err = _sanitize_error_text(forget_proc.stderr or forget_proc.stdout)
+                if forget_proc.returncode != 0:
+                    if "already locked" in err.lower() or "unable to create lock" in err.lower():
+                        return {
+                            "ok": False,
+                            "version_id": vid,
+                            "reason": "local_repo_busy",
+                            "message": "后台队列正在同步本地版本仓，请等待几秒后再点「安全释放本地热副本」。",
+                        }
                     raise RuntimeError(f"释放本地 Restic 快照 {local_snapshot_id} 失败：{err}")
                 freed_detail = f"restic_forget_prune:{local_snapshot_id}"
 
@@ -2174,6 +2628,7 @@ def release_local_hot_copy(
             )
             conn.commit()
 
+    freed_bytes = int(arch["size_bytes"] or 0)
     return {
         "ok": True,
         "released": True,
@@ -2184,6 +2639,8 @@ def release_local_hot_copy(
         "verified_at": arch["verified_at"],
         "released_at": released_at,
         "local_index_preserved": True,
+        "freed_bytes": freed_bytes,
+        "released_bytes": freed_bytes,
         "freed_detail": freed_detail,
     }
 
@@ -2198,6 +2655,51 @@ def _default_cloud_retrieve_target(orig_path: Path, version_num: int, version_id
         )
         idx += 1
     return candidate
+
+
+def _extract_with_failover(
+    arch_rows: list[sqlite3.Row],
+    *,
+    config: dict[str, Any],
+    tools: dict[str, Any],
+    repo_root: Path,
+    tmp_dir: Path,
+) -> tuple[Path, sqlite3.Row]:
+    """多云智能择优与容灾取回：小文件(<512KB)优先国内直连百度网盘，大文件优先不限速云盘，任一失败自动切备用云。"""
+    if not arch_rows:
+        raise ValueError("缺少云端归档副本记录")
+    size_bytes = int(arch_rows[0]["size_bytes"] or 0)
+    prefer_baidu = size_bytes < (512 * 1024)
+
+    def _priority(row: sqlite3.Row) -> tuple[int, int]:
+        prov = str(row["remote_provider"])
+        ver_rank = 0 if bool(row["verified"]) else 1
+        if prefer_baidu:
+            prov_rank = 0 if prov == "baidu" else (1 if prov == "gdrive_rclone" else 2)
+        else:
+            prov_rank = 0 if prov == "gdrive_rclone" else (1 if prov == "baidu" else 2)
+        return (ver_rank, prov_rank)
+
+    ordered = sorted(arch_rows, key=_priority)
+    last_exc: Exception | None = None
+    for idx, row in enumerate(ordered):
+        sub_tmp = tmp_dir / f"try_{idx}_{row['remote_provider']}"
+        sub_tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            extracted = _extract_cloud_snapshot_to_temp(
+                row,
+                config=config,
+                tools=tools,
+                repo_root=repo_root,
+                tmp_dir=sub_tmp,
+            )
+            return extracted, row
+        except Exception as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("所有云端副本均取回失败")
 
 
 def retrieve_from_cloud(
@@ -2229,12 +2731,13 @@ def retrieve_from_cloud(
     with closing(sqlite3.connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
-        arch = conn.execute(
-            "SELECT * FROM cloud_archives WHERE version_id = ?",
+        arch_rows = conn.execute(
+            "SELECT * FROM cloud_archives WHERE version_id = ? ORDER BY verified DESC, uploaded_at DESC",
             (vid,),
-        ).fetchone()
-        if arch is None:
+        ).fetchall()
+        if not arch_rows:
             raise ValueError(f"版本 {vid} 尚未归档至云端")
+        arch = arch_rows[0]
 
         ver_row = conn.execute(
             "SELECT version_num, file_path FROM file_versions WHERE version_id = ?",
@@ -2260,8 +2763,8 @@ def retrieve_from_cloud(
 
     pre_restore_backup: dict[str, Any] | None = None
     with tempfile.TemporaryDirectory(prefix="pdm_cloud_retrieve_") as tmp_str:
-        extracted = _extract_cloud_snapshot_to_temp(
-            arch,
+        extracted, arch = _extract_with_failover(
+            arch_rows,
             config=cfg,
             tools=tools,
             repo_root=repo_root,
@@ -2366,12 +2869,13 @@ def rehydrate_to_local(
     with closing(sqlite3.connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
-        arch = conn.execute(
-            "SELECT * FROM cloud_archives WHERE version_id = ?",
+        arch_rows = conn.execute(
+            "SELECT * FROM cloud_archives WHERE version_id = ? ORDER BY verified DESC, uploaded_at DESC",
             (vid,),
-        ).fetchone()
-        if arch is None:
+        ).fetchall()
+        if not arch_rows:
             raise ValueError(f"版本 {vid} 尚未归档至云端")
+        arch = arch_rows[0]
 
         if str(arch["storage_tier"]) != "cold_cloud" and int(arch["local_released"] or 0) == 0:
             return {
@@ -2387,8 +2891,8 @@ def rehydrate_to_local(
         file_name = str(arch["file_name"])
 
         with tempfile.TemporaryDirectory(prefix="pdm_cloud_rehydrate_") as tmp_str:
-            extracted = _extract_cloud_snapshot_to_temp(
-                arch,
+            extracted, arch = _extract_with_failover(
+                arch_rows,
                 config=cfg,
                 tools=tools,
                 repo_root=repo_root,
@@ -2461,29 +2965,91 @@ def rehydrate_to_local(
     }
 
 
+def get_baidu_oauth_status(db_path: str | os.PathLike[str]) -> dict[str, Any]:
+    """返回本机百度网盘 OAuth 脱敏授权状态（绝不返回 SecretKey/Token）。"""
+    db_file = Path(os.path.expanduser(os.fspath(db_path)))
+    watch_cfg = version_store.load_watch_config(db_file)
+    repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
+    oauth_path = baidu_netdisk.resolve_oauth_file(repo_root=repo_root, db_path=db_file)
+    return {"ok": True, **baidu_netdisk.public_oauth_status(oauth_path)}
+
+
+def authorize_baidu_netdisk(
+    db_path: str | os.PathLike[str],
+    *,
+    app_key: str | None = None,
+    secret_key: str | None = None,
+    redirect_uri: str | None = None,
+    timeout_seconds: int = 180,
+    open_browser: bool = True,
+) -> dict[str, Any]:
+    """拉起本机回调监听并打开浏览器完成百度网盘 OAuth 2.0 一键授权。"""
+    db_file = Path(os.path.expanduser(os.fspath(db_path)))
+    watch_cfg = version_store.load_watch_config(db_file)
+    repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
+    oauth_path = baidu_netdisk.resolve_oauth_file(repo_root=repo_root, db_path=db_file)
+    return baidu_netdisk.run_interactive_oauth(
+        oauth_path,
+        app_key=app_key,
+        secret_key=secret_key,
+        redirect_uri=redirect_uri,
+        timeout_seconds=timeout_seconds,
+        open_browser=open_browser,
+    )
+
+
 def warmup_cloud_proxy(
     db_path: str | os.PathLike[str],
     *,
     restic_bin: str | None = None,
     rclone_bin: str | None = None,
 ) -> dict[str, Any]:
-    """后台预热常驻本地元数据缓存代理并预载 Restic 仓库元数据。"""
+    """后台并发预热常驻本地元数据缓存代理（同时预热百度网盘与 Google Drive，大幅缩短冷取回首包耗时）。"""
     db_file = Path(os.path.expanduser(os.fspath(db_path)))
     cfg = load_cloud_archive_config(db_file)
-    if not cfg.get("enabled") or str(cfg.get("provider")) != "gdrive_rclone":
-        return {"ok": True, "warmed": False, "reason": "not_gdrive_or_disabled"}
+    if not cfg.get("enabled"):
+        return {"ok": True, "warmed": False, "reason": "disabled"}
+
+    targets: list[str] = []
+    for p in [cfg.get("provider"), *(cfg.get("sync_targets") or [])]:
+        ps = str(p or "").strip().lower()
+        if ps in ("gdrive_rclone", "baidu") and ps not in targets:
+            targets.append(ps)
+    try:
+        with closing(sqlite3.connect(db_file)) as conn:
+            for (prov,) in conn.execute("SELECT DISTINCT remote_provider FROM cloud_archives").fetchall():
+                ps = str(prov or "").strip().lower()
+                if ps in ("gdrive_rclone", "baidu") and ps not in targets:
+                    targets.append(ps)
+    except Exception:
+        pass
+
+    if not targets:
+        return {"ok": True, "warmed": False, "reason": "no_proxy_providers"}
+
     watch_cfg = version_store.load_watch_config(db_file)
     repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
     tools = detect_cloud_tools(restic_bin=restic_bin, rclone_bin=rclone_bin)
-    if not tools.get("restic_available") or not tools.get("rclone_available"):
-        return {"ok": False, "warmed": False, "reason": "tools_missing"}
-    adapter = get_cloud_adapter("gdrive_rclone")
-    proc = _run_cloud_restic(
-        tools,
-        adapter,
-        cfg,
-        repo_root,
-        ["--no-lock", "snapshots", "--json"],
-        timeout=30,
-    )
-    return {"ok": proc.returncode == 0, "warmed": proc.returncode == 0}
+
+    warmed_providers: list[str] = []
+    for prov in targets:
+        if prov == "baidu" and not tools.get("restic_available"):
+            continue
+        if prov == "gdrive_rclone" and (not tools.get("restic_available") or not tools.get("rclone_available")):
+            continue
+        try:
+            adapter = get_cloud_adapter(prov)
+            eff_cfg = _effective_config_for_provider(cfg, prov)
+            proc = _run_cloud_restic(
+                tools,
+                adapter,
+                eff_cfg,
+                repo_root,
+                ["--no-lock", "snapshots", "--json"],
+                timeout=25,
+            )
+            if proc.returncode == 0:
+                warmed_providers.append(prov)
+        except Exception:
+            continue
+    return {"ok": bool(warmed_providers), "warmed": bool(warmed_providers), "providers": warmed_providers}

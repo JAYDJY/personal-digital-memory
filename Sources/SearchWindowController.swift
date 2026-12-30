@@ -123,7 +123,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             backing: .buffered,
             defer: false
         )
-        window.title = "个人数字记忆 · M7-3"
+        window.title = "个人数字记忆 · M7-4"
         window.minSize = NSSize(width: 720, height: 560)
         window.isReleasedWhenClosed = false
         window.center()

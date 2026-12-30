@@ -20,10 +20,12 @@ public final class CloudArchiveView: NSView {
     private var selectedVersionId: String?
     private var selectedWhitelistEntry: (kind: String, value: String)?
     private var activeTierFilter: String = "all"
+    private var activeScopeFilter: String = "current"
     private var activeSearchQuery: String = ""
     private var isSearchResultMode: Bool = false
     private var isQueueSyncInFlight: Bool = false
     private var verifyingVersionIds: Set<String> = []
+    private var activeBackgroundTasks: [String: String] = [:]
     private var hasWarmedCloudProxy: Bool = false
     private var isAutoVerifyingAll: Bool = false
     private var autoResumeTriggeredCount: Int = 0
@@ -59,6 +61,7 @@ public final class CloudArchiveView: NSView {
 
     private let onlyOnACCheckbox = NSButton(checkboxWithTitle: "仅插电上传", target: nil, action: nil)
     private let pauseLowBatteryCheckbox = NSButton(checkboxWithTitle: "低电量暂停 (≤20%)", target: nil, action: nil)
+    private let activeTaskBadge = NSTextField(labelWithString: "")
     private let statusBannerLabel = NSTextField(labelWithString: "")
 
     // 白名单区控件
@@ -75,12 +78,16 @@ public final class CloudArchiveView: NSView {
     private let coldStatsLabel = NSTextField(labelWithString: "")
     private let freedSpaceBadge = NSTextField(labelWithString: "")
     private let queueBadgeLabel = NSTextField(labelWithString: "")
+    private let targetBaiduCheckbox = NSButton(checkboxWithTitle: "百度网盘", target: nil, action: nil)
+    private let targetGDriveCheckbox = NSButton(checkboxWithTitle: "Google Drive", target: nil, action: nil)
     private let syncQueueButton = NSButton(title: "立即执行队列同步", target: nil, action: nil)
+    private let queueRefreshButton = NSButton(title: "刷新", target: nil, action: nil)
 
     // 归档版本列表与操作栏控件
     private let archivesCountLabel = NSTextField(labelWithString: "")
     private let tierSearchField = NSTextField()
     private let tierSearchButton = NSButton(title: "搜索", target: nil, action: nil)
+    private let scopeFilterPopup = NSPopUpButton()
     private let tierFilterPopup = NSPopUpButton()
     private let archivesScrollView = NSScrollView()
     private let archivesListStack = NSStackView()
@@ -121,15 +128,35 @@ public final class CloudArchiveView: NSView {
         reloadFromBackend()
     }
 
-    public func reloadFromBackend() {
+    public func reloadFromBackend(userInitiatedRefresh: Bool = false) {
         let backend = PythonBridgeBackend(config: bridgeConfig)
         let filterTier = (activeTierFilter == "all") ? nil : activeTierFilter
+        let startTime = Date()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let cfgResp = backend.getCloudArchiveConfig()
-            let powerResp = backend.getPowerStatus()
-            let summaryResp = backend.getStorageTierSummary()
-            let listResp = backend.listCloudArchives(tier: filterTier, limit: 200, offset: 0)
-            let localPowerFallback = CloudArchiveView.readLocalPowerStatus()
+            let group = DispatchGroup()
+            var cfgResp = CloudArchiveConfigResponse(ok: false, config: CloudArchiveConfig())
+            var summaryResp = StorageTierSummaryResponse()
+            var listResp = CloudArchiveListResponse(ok: false)
+
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                cfgResp = backend.getCloudArchiveConfig()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                summaryResp = backend.getStorageTierSummary()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                listResp = backend.listCloudArchives(tier: filterTier, limit: 200, offset: 0)
+                group.leave()
+            }
+            // 原生 IOKit 电源采样耗时 <1ms，无需再起一个 Python 子进程
+            let localPower = CloudArchiveView.readLocalPowerStatus()
+            group.wait()
+            let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
 
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -143,21 +170,7 @@ public final class CloudArchiveView: NSView {
                     notices.append("云归档配置暂不可用（\(err)）")
                 }
 
-                if powerResp.ok {
-                    self.powerStatus = powerResp
-                } else if localPowerFallback.ok {
-                    self.powerStatus = localPowerFallback
-                } else {
-                    self.powerStatus = PowerStatusInfo(
-                        ok: false,
-                        onACPower: false,
-                        batteryPercent: -1,
-                        charging: false,
-                        source: "Unknown",
-                        canUploadNow: false,
-                        reason: powerResp.error
-                    )
-                }
+                self.powerStatus = localPower
 
                 if summaryResp.ok {
                     self.tierSummary = summaryResp
@@ -170,16 +183,22 @@ public final class CloudArchiveView: NSView {
                     }
                 }
 
+                let visibleItems = self.filteredArchives()
                 if let sel = self.selectedVersionId,
-                   !self.archives.contains(where: { $0.versionId == sel }) {
-                    self.selectedVersionId = self.archives.first?.versionId
+                   !visibleItems.contains(where: { $0.versionId == sel }) {
+                    self.selectedVersionId = visibleItems.first?.versionId
                 } else if self.selectedVersionId == nil {
-                    self.selectedVersionId = self.archives.first?.versionId
+                    self.selectedVersionId = visibleItems.first?.versionId
                 }
 
                 self.renderAll()
                 if !notices.isEmpty {
                     self.setStatusBanner(notices.joined(separator: " · "), color: .secondaryLabelColor)
+                } else if userInitiatedRefresh {
+                    self.setStatusBanner(
+                        "已刷新：当前显示 \(visibleItems.count) 条归档 · 待上传队列 \(self.queuePendingCount) 项（耗时 \(elapsedMs) ms）。",
+                        color: .systemGreen
+                    )
                 } else if !self.cloudConfig.enabled {
                     self.setStatusBanner("云归档默认关闭：所有记录与文件仅保存在本机，未勾选白名单绝不外传。", color: .secondaryLabelColor)
                 }
@@ -192,7 +211,7 @@ public final class CloudArchiveView: NSView {
     private func warmupProxyAndAutoVerifyIfNeeded() {
         guard cloudConfig.enabled else { return }
         let backend = PythonBridgeBackend(config: bridgeConfig)
-        if cloudConfig.provider == "gdrive_rclone", !hasWarmedCloudProxy {
+        if (cloudConfig.provider == "gdrive_rclone" || cloudConfig.provider == "baidu"), !hasWarmedCloudProxy {
             hasWarmedCloudProxy = true
             DispatchQueue.global(qos: .utility).async {
                 backend.warmupCloudProxy()
@@ -617,17 +636,17 @@ public final class CloudArchiveView: NSView {
             topControlBox.leadingAnchor.constraint(equalTo: leadingAnchor),
             topControlBox.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            // 2. 中左：采集与上传分离白名单区（固定舒适高度 146pt，均分 50% 宽度）
+            // 2. 中左：采集与上传分离白名单区（固定舒适高度 160pt，均分 50% 宽度）
             whitelistBox.topAnchor.constraint(equalTo: topControlBox.bottomAnchor, constant: 8),
             whitelistBox.leadingAnchor.constraint(equalTo: leadingAnchor),
             whitelistBox.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.50, constant: -5),
-            whitelistBox.heightAnchor.constraint(equalToConstant: 146),
+            whitelistBox.heightAnchor.constraint(equalToConstant: 160),
 
-            // 3. 中右：冷热空间与离线队列区（与左栏等高 146pt）
+            // 3. 中右：冷热空间与离线队列区（与左栏等高 160pt）
             statsQueueBox.topAnchor.constraint(equalTo: topControlBox.bottomAnchor, constant: 8),
             statsQueueBox.leadingAnchor.constraint(equalTo: whitelistBox.trailingAnchor, constant: 10),
             statsQueueBox.trailingAnchor.constraint(equalTo: trailingAnchor),
-            statsQueueBox.heightAnchor.constraint(equalToConstant: 146),
+            statsQueueBox.heightAnchor.constraint(equalToConstant: 160),
 
             // 4. 下方：归档版本列表与按需取回操作栏（弹性填充剩余高度）
             archivesBox.topAnchor.constraint(equalTo: whitelistBox.bottomAnchor, constant: 8),
@@ -777,6 +796,17 @@ public final class CloudArchiveView: NSView {
         pauseLowBatteryCheckbox.setContentHuggingPriority(.required, for: .horizontal)
         pauseLowBatteryCheckbox.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        activeTaskBadge.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        activeTaskBadge.alignment = .center
+        activeTaskBadge.wantsLayer = true
+        activeTaskBadge.layer?.cornerRadius = 5
+        activeTaskBadge.layer?.masksToBounds = true
+        activeTaskBadge.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.14)
+        activeTaskBadge.textColor = .systemBlue
+        activeTaskBadge.isHidden = true
+        activeTaskBadge.setContentHuggingPriority(.required, for: .horizontal)
+        activeTaskBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         statusBannerLabel.font = NSFont.systemFont(ofSize: 11)
         statusBannerLabel.textColor = .secondaryLabelColor
         statusBannerLabel.usesSingleLineMode = true
@@ -786,6 +816,7 @@ public final class CloudArchiveView: NSView {
 
         row3.addArrangedSubview(onlyOnACCheckbox)
         row3.addArrangedSubview(pauseLowBatteryCheckbox)
+        row3.addArrangedSubview(activeTaskBadge)
         row3.addArrangedSubview(statusBannerLabel)
 
         stack.addArrangedSubview(row1)
@@ -946,6 +977,29 @@ public final class CloudArchiveView: NSView {
         divider.boxType = .separator
         divider.translatesAutoresizingMaskIntoConstraints = false
 
+        let targetRow = NSStackView()
+        targetRow.orientation = .horizontal
+        targetRow.alignment = .centerY
+        targetRow.spacing = 8
+        targetRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let targetLabel = NSTextField(labelWithString: "同步目标：")
+        targetLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        targetLabel.textColor = .secondaryLabelColor
+        targetLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        for cb in [targetBaiduCheckbox, targetGDriveCheckbox] {
+            cb.controlSize = .small
+            cb.font = NSFont.systemFont(ofSize: 11)
+            cb.target = self
+            cb.action = #selector(handleSyncTargetsChanged)
+            cb.setContentHuggingPriority(.required, for: .horizontal)
+        }
+
+        targetRow.addArrangedSubview(targetLabel)
+        targetRow.addArrangedSubview(targetBaiduCheckbox)
+        targetRow.addArrangedSubview(targetGDriveCheckbox)
+
         let queueRow = NSStackView()
         queueRow.orientation = .horizontal
         queueRow.alignment = .centerY
@@ -965,12 +1019,20 @@ public final class CloudArchiveView: NSView {
         syncQueueButton.action = #selector(handleSyncQueueClicked)
         syncQueueButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        queueRefreshButton.bezelStyle = .rounded
+        queueRefreshButton.controlSize = .small
+        queueRefreshButton.target = self
+        queueRefreshButton.action = #selector(handleRefreshClicked)
+        queueRefreshButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         queueRow.addArrangedSubview(queueBadgeLabel)
         queueRow.addArrangedSubview(syncQueueButton)
+        queueRow.addArrangedSubview(queueRefreshButton)
 
         container.addSubview(headerRow)
         container.addSubview(statsStack)
         container.addSubview(divider)
+        container.addSubview(targetRow)
         container.addSubview(queueRow)
 
         NSLayoutConstraint.activate([
@@ -978,15 +1040,19 @@ public final class CloudArchiveView: NSView {
             headerRow.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             headerRow.trailingAnchor.constraint(equalTo: container.trailingAnchor),
 
-            statsStack.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 6),
+            statsStack.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 4),
             statsStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             statsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
 
-            divider.topAnchor.constraint(equalTo: statsStack.bottomAnchor, constant: 6),
+            divider.topAnchor.constraint(equalTo: statsStack.bottomAnchor, constant: 5),
             divider.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: container.trailingAnchor),
 
-            queueRow.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 6),
+            targetRow.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 5),
+            targetRow.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            targetRow.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            queueRow.topAnchor.constraint(equalTo: targetRow.bottomAnchor, constant: 5),
             queueRow.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             queueRow.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             queueRow.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
@@ -1038,6 +1104,13 @@ public final class CloudArchiveView: NSView {
         tierSearchButton.setContentHuggingPriority(.required, for: .horizontal)
         tierSearchButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        scopeFilterPopup.controlSize = .small
+        scopeFilterPopup.addItems(withTitles: ["当前开启归档文件", "全部归档文件版本"])
+        scopeFilterPopup.target = self
+        scopeFilterPopup.action = #selector(handleScopeFilterChanged)
+        scopeFilterPopup.setContentHuggingPriority(.required, for: .horizontal)
+        scopeFilterPopup.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         let filterLabel = NSTextField(labelWithString: "分层：")
         filterLabel.font = NSFont.systemFont(ofSize: 11)
         filterLabel.textColor = .secondaryLabelColor
@@ -1055,6 +1128,7 @@ public final class CloudArchiveView: NSView {
         headerRow.addArrangedSubview(archivesCountLabel)
         headerRow.addArrangedSubview(tierSearchField)
         headerRow.addArrangedSubview(tierSearchButton)
+        headerRow.addArrangedSubview(scopeFilterPopup)
         headerRow.addArrangedSubview(filterLabel)
         headerRow.addArrangedSubview(tierFilterPopup)
 
@@ -1167,6 +1241,17 @@ public final class CloudArchiveView: NSView {
         onlyOnACCheckbox.state = cloudConfig.onlyOnACPower ? .on : .off
         pauseLowBatteryCheckbox.state = cloudConfig.pauseOnLowBattery ? .on : .off
 
+        if cloudConfig.provider == "baidu" {
+            authorizeGDriveButton.title = "一键授权百度网盘"
+            authorizeGDriveButton.isEnabled = true
+        } else if cloudConfig.provider == "gdrive_rclone" {
+            authorizeGDriveButton.title = "一键授权 Google Drive"
+            authorizeGDriveButton.isEnabled = true
+        } else {
+            authorizeGDriveButton.title = "一键授权网盘"
+            authorizeGDriveButton.isEnabled = false
+        }
+
         renderPowerBadge()
     }
 
@@ -1234,6 +1319,10 @@ public final class CloudArchiveView: NSView {
 
         queueBadgeLabel.stringValue = "离线待上传队列：\(queuePendingCount) 项"
         queueBadgeLabel.textColor = queuePendingCount > 0 ? .systemOrange : .secondaryLabelColor
+
+        let effectiveTargets = cloudConfig.syncTargets.isEmpty ? [cloudConfig.provider] : cloudConfig.syncTargets
+        targetBaiduCheckbox.state = effectiveTargets.contains("baidu") ? .on : .off
+        targetGDriveCheckbox.state = effectiveTargets.contains("gdrive_rclone") ? .on : .off
     }
 
     private func renderArchivesList() {
@@ -1263,7 +1352,19 @@ public final class CloudArchiveView: NSView {
     private func makeArchiveRowButton(item: CloudArchiveItem) -> NSButton {
         let verifyTag = item.verified ? "已校验" : "未校验"
         let snapText = item.shortSnapshotId
-        let title = "\(item.fileName) · V\(item.versionNumber) · [\(item.displayTierLabel)] · 快照 \(snapText) · \(verifyTag) · \(item.formattedSize)"
+        let provs = item.remoteProviders.isEmpty ? [item.remoteProvider] : item.remoteProviders
+        let providerLabel: String
+        if provs.contains("baidu") && provs.contains("gdrive_rclone") {
+            providerLabel = "百度 + GDrive"
+        } else {
+            switch provs.first ?? item.remoteProvider {
+            case "baidu": providerLabel = "百度网盘"
+            case "gdrive_rclone": providerLabel = "Google Drive"
+            case "local_rclone": providerLabel = "本机Rclone"
+            default: providerLabel = provs.joined(separator: "+")
+            }
+        }
+        let title = "\(item.fileName) · V\(item.versionNumber) · [\(providerLabel)] · [\(item.displayTierLabel)] · 快照 \(snapText) · \(verifyTag) · \(item.formattedSize)"
         let btn = NSButton(title: title, target: self, action: #selector(handleArchiveRowClicked(_:)))
         btn.identifier = NSUserInterfaceItemIdentifier(item.versionId)
         btn.bezelStyle = .rounded
@@ -1305,8 +1406,33 @@ public final class CloudArchiveView: NSView {
     }
 
     private func filteredArchives() -> [CloudArchiveItem] {
-        guard activeTierFilter != "all" else { return archives }
-        return archives.filter { $0.storageTier == activeTierFilter }
+        var result = archives
+        if activeScopeFilter == "current" {
+            let dirs = cloudConfig.allowedUploadDirs.map { $0.hasSuffix("/") ? $0 : ($0 + "/") }
+            let exactDirs = Set(cloudConfig.allowedUploadDirs)
+            let projects = Set(cloudConfig.allowedUploadProjects)
+            if !dirs.isEmpty || !projects.isEmpty {
+                result = result.filter { item in
+                    if projects.contains(item.project) { return true }
+                    if exactDirs.contains(item.filePath) { return true }
+                    return dirs.contains { item.filePath.hasPrefix($0) }
+                }
+            }
+        }
+        if activeTierFilter != "all" {
+            result = result.filter { $0.storageTier == activeTierFilter }
+        }
+        return result
+    }
+
+    @objc private func handleScopeFilterChanged() {
+        activeScopeFilter = (scopeFilterPopup.indexOfSelectedItem == 0) ? "current" : "all"
+        if let sel = selectedVersionId,
+           !filteredArchives().contains(where: { $0.versionId == sel }) {
+            selectedVersionId = filteredArchives().first?.versionId
+        }
+        renderArchivesList()
+        renderActionBar()
     }
 
     private func selectedArchiveItem() -> CloudArchiveItem? {
@@ -1325,12 +1451,59 @@ public final class CloudArchiveView: NSView {
         cfg.remotePath = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.onlyOnACPower = (onlyOnACCheckbox.state == .on)
         cfg.pauseOnLowBattery = (pauseLowBatteryCheckbox.state == .on)
+        var targets: [String] = []
+        if targetBaiduCheckbox.state == .on { targets.append("baidu") }
+        if targetGDriveCheckbox.state == .on { targets.append("gdrive_rclone") }
+        cfg.syncTargets = targets
         return cfg
+    }
+
+    @objc private func handleSyncTargetsChanged() {
+        var targets: [String] = []
+        if targetBaiduCheckbox.state == .on { targets.append("baidu") }
+        if targetGDriveCheckbox.state == .on { targets.append("gdrive_rclone") }
+        if targets.isEmpty {
+            // 至少保留当前主网盘勾选
+            if cloudConfig.provider == "gdrive_rclone" {
+                targetGDriveCheckbox.state = .on
+                targets = ["gdrive_rclone"]
+            } else {
+                targetBaiduCheckbox.state = .on
+                targets = ["baidu"]
+            }
+        }
+        cloudConfig.syncTargets = targets
+        let hint = targets.count >= 2
+            ? "已开启双云冗余同步（百度网盘 + Google Drive），点「立即执行队列同步」将自动补齐双份加密备份。"
+            : "已将同步目标设为「\(targets.first == "baidu" ? "百度网盘" : "Google Drive")」并自动保存。"
+        autoSaveConfig(successHint: hint)
     }
 
     private func setStatusBanner(_ text: String, color: NSColor) {
         statusBannerLabel.stringValue = text
         statusBannerLabel.textColor = color
+    }
+
+    private func beginBackgroundTask(key: String, label: String) {
+        activeBackgroundTasks[key] = label
+        renderActiveTaskBadge()
+    }
+
+    private func endBackgroundTask(key: String) {
+        activeBackgroundTasks.removeValue(forKey: key)
+        renderActiveTaskBadge()
+    }
+
+    private func renderActiveTaskBadge() {
+        if activeBackgroundTasks.isEmpty {
+            activeTaskBadge.isHidden = true
+            activeTaskBadge.stringValue = ""
+            return
+        }
+        let labels = activeBackgroundTasks.keys.sorted().compactMap { activeBackgroundTasks[$0] }
+        let summary = labels.count == 1 ? labels[0] : "\(labels[0]) 等 \(labels.count) 项"
+        activeTaskBadge.stringValue = "  ⏳ \(summary)  "
+        activeTaskBadge.isHidden = false
     }
 
     // MARK: - 交互事件
@@ -1356,16 +1529,41 @@ public final class CloudArchiveView: NSView {
         guard idx < effectiveAdapters.count else { return }
         let selected = effectiveAdapters[idx]
         cloudConfig.provider = selected.id
+        hasWarmedCloudProxy = false
+        if selected.id == "baidu" {
+            let curName = remoteNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curName.isEmpty || curName == "gdrive" || curName == "local_archive" {
+                cloudConfig.remoteName = "baidu"
+                remoteNameField.stringValue = "baidu"
+            }
+            let curPath = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curPath.isEmpty || curPath == "PersonalDigitalMemory/restic_repo" {
+                cloudConfig.remotePath = "/apps/个人数字记忆/restic_repo"
+                remotePathField.stringValue = "/apps/个人数字记忆/restic_repo"
+            }
+        } else if selected.id == "gdrive_rclone" {
+            let curName = remoteNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curName.isEmpty || curName == "baidu" {
+                cloudConfig.remoteName = "gdrive"
+                remoteNameField.stringValue = "gdrive"
+            }
+            let curPath = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curPath.isEmpty || curPath.hasPrefix("/apps/") {
+                cloudConfig.remotePath = "PersonalDigitalMemory/restic_repo"
+                remotePathField.stringValue = "PersonalDigitalMemory/restic_repo"
+            }
+        }
+        renderTopControl()
         if !selected.supported {
-            autoSaveConfig(successHint: "「\(selected.name)」为架构预留适配器，当前请优先使用 Google Drive 或本机 Rclone 演练仓库。")
+            autoSaveConfig(successHint: "「\(selected.name)」为架构预留适配器，当前可使用百度网盘、Google Drive 或本机 Rclone 演练仓库。")
         } else {
             autoSaveConfig(successHint: "已切换至「\(selected.name)」并自动保存。")
         }
     }
 
     @objc private func handleRefreshClicked() {
-        setStatusBanner("正在刷新云归档状态、电量与冷热空间统计…", color: .secondaryLabelColor)
-        reloadFromBackend()
+        setStatusBanner("正在极速刷新云归档状态、队列与冷热统计…", color: .secondaryLabelColor)
+        reloadFromBackend(userInitiatedRefresh: true)
     }
 
     private func autoSaveConfig(successHint: String? = nil) {
@@ -1388,6 +1586,10 @@ public final class CloudArchiveView: NSView {
     }
 
     @objc private func handleAuthorizeGDriveClicked() {
+        if collectConfigFromUI().provider == "baidu" {
+            handleAuthorizeBaiduClicked()
+            return
+        }
         let remoteName = remoteNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "gdrive"
             : remoteNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1561,6 +1763,68 @@ public final class CloudArchiveView: NSView {
         }
     }
 
+    private func handleAuthorizeBaiduClicked() {
+        let backend = PythonBridgeBackend(config: bridgeConfig)
+        let status = backend.getBaiduOAuthStatus()
+
+        let alert = NSAlert()
+        alert.messageText = "一键授权百度网盘（开放平台 OAuth 2.0）"
+        let credHint = status.hasAppCredentials
+            ? "✅ 检测到本机已保存开放平台 AppKey（\(status.appKeyPreview)），下方留空直接点「打开浏览器授权」即可扫码登录。"
+            : "请填入你在百度网盘开放平台创建的个人应用 AppKey 与 SecretKey（回调地址需配置为 http://127.0.0.1:18767/callback）。"
+        alert.informativeText = """
+        \(credHint)
+
+        • 授权后仅读写专属目录 /apps/个人数字记忆，文件经 Restic 端到端加密后上传；
+        • 凭据仅保存在本机 0600 独立文件，绝不写入 SQLite 或上传至第三方服务器。
+        """
+        alert.addButton(withTitle: "打开浏览器授权")
+        alert.addButton(withTitle: "取消")
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 64))
+        let akField = NSTextField(frame: NSRect(x: 0, y: 36, width: 380, height: 24))
+        akField.placeholderString = status.hasAppCredentials
+            ? "可选：更换百度开放平台 AppKey（留空沿用已保存凭证）"
+            : "必填：百度网盘开放平台 AppKey"
+        let skField = NSSecureTextField(frame: NSRect(x: 0, y: 4, width: 380, height: 24))
+        skField.placeholderString = status.hasAppCredentials
+            ? "可选：更换百度开放平台 SecretKey（留空沿用已保存凭证）"
+            : "必填：百度网盘开放平台 SecretKey"
+        accessory.addSubview(akField)
+        accessory.addSubview(skField)
+        alert.accessoryView = accessory
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let appKey = akField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secretKey = skField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !status.hasAppCredentials && (appKey.isEmpty || secretKey.isEmpty) {
+            setStatusBanner("请先填入百度网盘开放平台的 AppKey 和 SecretKey。", color: .systemOrange)
+            return
+        }
+
+        authorizeGDriveButton.isEnabled = false
+        setStatusBanner("正在打开浏览器进行百度网盘 OAuth 授权，请在浏览器中点击同意授权…", color: .systemBlue)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resp = backend.authorizeBaiduNetdisk(
+                appKey: appKey.isEmpty ? nil : appKey,
+                secretKey: secretKey.isEmpty ? nil : secretKey
+            )
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.authorizeGDriveButton.isEnabled = true
+                if resp.ok {
+                    self.setStatusBanner(resp.message.isEmpty ? "百度网盘授权成功！正在验证连通性…" : resp.message, color: .systemGreen)
+                    self.handleTestRemoteClicked()
+                } else {
+                    let msg = resp.error ?? (resp.message.isEmpty ? "百度网盘授权未完成" : resp.message)
+                    self.setStatusBanner("百度网盘授权失败：\(msg)", color: .systemRed)
+                }
+            }
+        }
+    }
+
     @objc private func handleTestRemoteClicked() {
         let cfg = collectConfigFromUI()
         let backend = PythonBridgeBackend(config: bridgeConfig)
@@ -1638,29 +1902,46 @@ public final class CloudArchiveView: NSView {
     }
 
     @objc private func handleSyncQueueClicked() {
+        guard !isQueueSyncInFlight else {
+            setStatusBanner("离线队列正在后台能效核同步中，请稍候片刻…", color: .systemBlue)
+            return
+        }
         performSyncQueueFromUI(onlineOverride: nil, completion: nil)
     }
 
     /// 正式队列同步主流程（按钮点击与端到端复用同一路径）：
-    /// 1. 读取最新持久化配置，严格遵守采集与上传分离、撤权不传（未启用或白名单为空绝不入队）；
-    /// 2. 启用且存在白名单时，枚举尚未归档的本地版本调用 enqueue_cloud_archive（由后端权威校白名单与去重）；
-    /// 3. 调用 process_cloud_archive_queue 按电源/网络条件执行上传或排队续传。
+    /// 1. 单次 SQL 事务毫秒级筛选白名单内尚未归档的版本并入队（严禁逐文件拉起子进程）；
+    /// 2. 调用 process_cloud_archive_queue 按电源/网络条件在能效核执行加密上传或排队续传。
     public func performSyncQueueFromUI(
         onlineOverride: Bool? = nil,
         completion: ((Int, CloudArchiveQueueResponse) -> Void)? = nil
     ) {
+        guard !isQueueSyncInFlight else { return }
         let backend = PythonBridgeBackend(config: bridgeConfig)
         isQueueSyncInFlight = true
-        setStatusBanner("正在扫描白名单待归档版本并执行离线队列同步…", color: .secondaryLabelColor)
+        syncQueueButton.isEnabled = false
+        syncQueueButton.title = "同步中…"
+        beginBackgroundTask(key: "queue_sync", label: "队列同步中")
+        setStatusBanner("正在快速筛选白名单待归档版本…", color: .secondaryLabelColor)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let (enqueuedCount, resp) = CloudArchiveView.executeWhitelistEnqueueAndSync(
-                backend: backend,
-                force: false,
-                onlineOverride: onlineOverride
-            )
+            let enqRes = backend.enqueueWhitelistedVersions(online: onlineOverride)
+            let enqueuedCount = enqRes.enqueuedCount
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.queuePendingCount = enqRes.queuedCount
+                self.renderStatsAndQueue()
+                if enqRes.queuedCount > 0 {
+                    self.beginBackgroundTask(key: "queue_sync", label: "上传中(\(enqRes.queuedCount)项)")
+                    self.setStatusBanner("白名单筛选完成（新增 \(enqueuedCount) 项，待传 \(enqRes.queuedCount) 项），正在能效核加密上传…", color: .systemBlue)
+                }
+            }
+            let resp = backend.processCloudArchiveQueue(force: false, online: onlineOverride)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isQueueSyncInFlight = false
+                self.syncQueueButton.isEnabled = true
+                self.syncQueueButton.title = "立即执行队列同步"
+                self.endBackgroundTask(key: "queue_sync")
                 if resp.ok {
                     self.queuePendingCount = resp.remainingCount
                     if resp.remainingCount == 0 {
@@ -1670,12 +1951,14 @@ public final class CloudArchiveView: NSView {
                     let msg: String
                     if let reason = resp.deferredReason, !reason.isEmpty, resp.remainingCount > 0 {
                         msg = "队列已暂停（\(reason)）：新增入队 \(enqueuedCount) 项，待续传 \(resp.remainingCount) 项。"
+                    } else if resp.failedCount > 0 {
+                        msg = "队列同步完成（含失败）：新增入队 \(enqueuedCount) 项，已上传 \(resp.processedCount) 项，失败 \(resp.failedCount) 项，剩余 \(resp.remainingCount) 项。"
                     } else if !resp.message.isEmpty {
                         msg = resp.message
                     } else {
                         msg = "队列同步完成：新增入队 \(enqueuedCount) 项，已上传 \(resp.processedCount) 项，剩余 \(resp.remainingCount) 项。"
                     }
-                    self.setStatusBanner(msg, color: resp.deferredReason == nil ? .systemGreen : .systemOrange)
+                    self.setStatusBanner(msg, color: (resp.deferredReason == nil && resp.failedCount == 0) ? .systemGreen : .systemOrange)
                     self.reloadFromBackend()
                     self.onCloudArchiveMutated?()
                 } else {
@@ -1687,52 +1970,15 @@ public final class CloudArchiveView: NSView {
         }
     }
 
-    /// 正式白名单版本入队 + 队列消费引擎（保持采集与上传分离、撤权不传）
+    /// 正式白名单版本入队 + 队列消费引擎（单次 SQL 批量筛选，毫秒级完成）
     public static func executeWhitelistEnqueueAndSync(
         backend: PythonBridgeBackend,
         force: Bool = false,
         onlineOverride: Bool? = nil
     ) -> (enqueuedCount: Int, response: CloudArchiveQueueResponse) {
-        var enqueuedCount = 0
-        let cfgResp = backend.getCloudArchiveConfig()
-        if cfgResp.ok && cfgResp.config.enabled &&
-            (!cfgResp.config.allowedUploadDirs.isEmpty || !cfgResp.config.allowedUploadProjects.isEmpty) {
-            // 读取已归档版本集合，避免重复入队已完成云归档的版本
-            let existingArchives = backend.listCloudArchives(tier: nil, limit: 1000, offset: 0)
-            let alreadySyncedIds: Set<String> = Set(
-                existingArchives.items
-                    .filter { $0.storageTier == "synced_both" || $0.storageTier == "cold_cloud" }
-                    .map { $0.versionId }
-            )
-
-            // 分页枚举已采集文件及其版本，由后端 enqueue_cloud_archive 权威校验白名单
-            var fileOffset = 0
-            let pageLimit = 200
-            while true {
-                let filesResp = backend.listVersionedFiles(limit: pageLimit, offset: fileOffset)
-                guard filesResp.ok, !filesResp.files.isEmpty else { break }
-                for fileItem in filesResp.files {
-                    var verOffset = 0
-                    while true {
-                        let versResp = backend.listFileVersions(filePath: fileItem.filePath, limit: pageLimit, offset: verOffset)
-                        guard versResp.ok, !versResp.versions.isEmpty else { break }
-                        for ver in versResp.versions {
-                            if alreadySyncedIds.contains(ver.versionId) { continue }
-                            let enq = backend.enqueueCloudArchive(versionId: ver.versionId)
-                            if enq.ok {
-                                enqueuedCount += 1
-                            }
-                        }
-                        if versResp.versions.count < pageLimit { break }
-                        verOffset += pageLimit
-                    }
-                }
-                if filesResp.files.count < pageLimit { break }
-                fileOffset += pageLimit
-            }
-        }
+        let enqRes = backend.enqueueWhitelistedVersions(online: onlineOverride)
         let procResp = backend.processCloudArchiveQueue(force: force, online: onlineOverride)
-        return (enqueuedCount, procResp)
+        return (enqRes.enqueuedCount, procResp)
     }
 
     @objc private func handleTierSearchTriggered() {
@@ -1870,11 +2116,13 @@ public final class CloudArchiveView: NSView {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         let backend = PythonBridgeBackend(config: bridgeConfig)
+        beginBackgroundTask(key: "release", label: "释放热副本中")
         setStatusBanner("正在安全释放本地热副本…", color: .secondaryLabelColor)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let resp = backend.releaseLocalCopy(versionId: item.versionId)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.endBackgroundTask(key: "release")
                 if resp.ok && resp.released {
                     self.setStatusBanner(
                         resp.message.isEmpty ? "已安全释放本地热副本（释放 \(CloudArchiveItem.formatBytes(resp.freedBytes))），本地索引已保留。" : resp.message,
@@ -1892,12 +2140,14 @@ public final class CloudArchiveView: NSView {
     @objc private func handleRehydrateToLocalClicked() {
         guard let selected = selectedArchiveItem(), selected.storageTier == "cold_cloud" else { return }
         rehydrateButton.isEnabled = false
+        beginBackgroundTask(key: "rehydrate", label: "云端同步回本地中")
         setStatusBanner("正在将 \(selected.fileName) V\(selected.versionNumber) 从云端同步回本地热仓并校验 SHA-256…", color: .secondaryLabelColor)
         let backend = PythonBridgeBackend(config: bridgeConfig)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let resp = backend.rehydrateCloudVersion(versionId: selected.versionId)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.endBackgroundTask(key: "rehydrate")
                 if resp.ok {
                     self.setStatusBanner(resp.message.isEmpty ? "已从云端同步回本地热仓，现已恢复为「双份同步」。" : resp.message, color: .systemGreen)
                     self.reloadFromBackend()
@@ -1918,11 +2168,13 @@ public final class CloudArchiveView: NSView {
         guard panel.runModal() == .OK, let targetURL = panel.url else { return }
 
         let backend = PythonBridgeBackend(config: bridgeConfig)
+        beginBackgroundTask(key: "retrieve", label: "云端取回中")
         setStatusBanner("正在从云端按需取回并逐字节校验 SHA-256…", color: .secondaryLabelColor)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let resp = backend.retrieveCloudVersion(versionId: item.versionId, targetPath: targetURL.path)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.endBackgroundTask(key: "retrieve")
                 if resp.ok && resp.sha256Verified {
                     self.setStatusBanner("按需取回成功且 SHA-256 逐字节校验一致：\(resp.restoredPath)", color: .systemGreen)
                     self.reloadFromBackend()

@@ -619,6 +619,27 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
     }
 
+    public func enqueueWhitelistedVersions(online: Bool? = nil) -> (ok: Bool, enqueuedCount: Int, queuedCount: Int, message: String) {
+        var payloadObj: [String: Any] = [:]
+        if let online {
+            payloadObj["online"] = online
+        }
+        let payloadString = serializeDict(payloadObj)
+        switch runBridgeProcess(extraArgs: ["--action", "enqueue_whitelisted_versions", "--payload", payloadString], timeoutOverride: 30.0) {
+        case .success(let stdout, _):
+            if let obj = try? JSONSerialization.jsonObject(with: stdout) as? [String: Any] {
+                let ok = (obj["ok"] as? Bool) ?? false
+                let enq = (obj["enqueued_count"] as? Int) ?? 0
+                let q = (obj["queued_count"] as? Int) ?? 0
+                let msg = (obj["message"] as? String) ?? ""
+                return (ok, enq, q, msg)
+            }
+            return (false, 0, 0, "解析批量入队结果失败")
+        case .failure(let message):
+            return (false, 0, 0, message)
+        }
+    }
+
     public func processCloudArchiveQueue(force: Bool = false, online: Bool? = nil) -> CloudArchiveQueueResponse {
         var payloadObj: [String: Any] = ["force": force]
         if let online {
@@ -729,6 +750,36 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
 
     public func warmupCloudProxy() {
         _ = runBridgeProcess(extraArgs: ["--action", "warmup_cloud_proxy", "--payload", "{}"], timeoutOverride: 35.0)
+    }
+
+    public func getBaiduOAuthStatus() -> BaiduOAuthActionResponse {
+        switch runBridgeProcess(extraArgs: ["--action", "get_baidu_oauth_status", "--payload", "{}"], timeoutOverride: 15.0) {
+        case .success(let stdout, _):
+            do {
+                return try decodeJSON(BaiduOAuthActionResponse.self, from: stdout)
+            } catch {
+                return BaiduOAuthActionResponse(ok: false, message: "解析百度网盘授权状态失败", error: error.localizedDescription)
+            }
+        case .failure(let message):
+            return BaiduOAuthActionResponse(ok: false, message: message, error: message)
+        }
+    }
+
+    public func authorizeBaiduNetdisk(appKey: String?, secretKey: String?) -> BaiduOAuthActionResponse {
+        var dict: [String: Any] = ["timeout_seconds": 180, "open_browser": true]
+        if let ak = appKey, !ak.isEmpty { dict["app_key"] = ak }
+        if let sk = secretKey, !sk.isEmpty { dict["secret_key"] = sk }
+        let payloadString = serializeDict(dict)
+        switch runBridgeProcess(extraArgs: ["--action", "authorize_baidu_netdisk", "--payload", payloadString], timeoutOverride: 190.0) {
+        case .success(let stdout, _):
+            do {
+                return try decodeJSON(BaiduOAuthActionResponse.self, from: stdout)
+            } catch {
+                return BaiduOAuthActionResponse(ok: false, message: "解析百度网盘授权结果失败", error: error.localizedDescription)
+            }
+        case .failure(let message):
+            return BaiduOAuthActionResponse(ok: false, message: message, error: message)
+        }
     }
 
     public func getPowerStatus() -> PowerStatusInfo {

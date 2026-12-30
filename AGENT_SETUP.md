@@ -167,8 +167,8 @@ open -a "Google Chrome" "chrome://extensions/" 2>/dev/null || true
 4. **授予 macOS 系统隐私权限（可选，仅开启浏览器同步 / 窗口标题记录时需要）**
    - **完全磁盘访问权限**（用于只读同步 Chrome/Safari/Edge 历史）：可在终端运行 `open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"` 直达设置页，点 `+` 添加 `/Applications/个人数字记忆.app`。
    - **辅助功能权限**（用于记录窗口具体文档名与网页标题）：可在终端运行 `open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"` 直达设置页，点 `+` 添加 `/Applications/个人数字记忆.app`。
-5. **云端加密归档（可选，默认关闭）**
-   - 如需同步到 Google Drive 等云盘，在 **「云归档」** 标签页按引导完成 Rclone OAuth 授权并勾选上传白名单目录。
+5. **多云加密归档（可选，默认关闭）**
+   - 原生支持 **百度网盘（开放平台国内直连）** 与 **Google Drive**，且支持勾选双云同时上传实现 3-2-1 异地双活冗余；在 **「云归档」** 标签页按引导完成一键 OAuth 授权并勾选上传白名单目录即可（凭据仅存本机安全文件，绝不入库）。
 
 ---
 
