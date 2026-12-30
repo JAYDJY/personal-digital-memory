@@ -1,0 +1,2035 @@
+import AppKit
+import Darwin
+import Foundation
+
+public final class SearchWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
+    private var config: BridgeConfig
+    private var lastQuery: String = ""
+    private var lastAskResponse: BridgeResponse?
+    private var currentSelectedId: String?
+    private var isConfigPanelVisible = false
+    private var selectedProject: String = "全部项目"
+    private var availableProjects: [String] = []
+    private var timelineOrder: String = "desc"
+
+    // Top Navigation
+    private let modeSegmented = NSSegmentedControl(
+        labels: ["检索时间线", "智能复盘", "文件历史", "过程记忆", "授权导入", "模型预算", "MCP 共享", "云归档"],
+        trackingMode: .selectOne,
+        target: nil,
+        action: nil
+    )
+    private let modeBadge = NSTextField(labelWithString: "")
+
+    // Eight Main Tabs
+    private let searchTabContainer = NSView()
+    public let smartReviewView: SmartReviewView
+    public let fileHistoryView: FileHistoryView
+    public let activityTimelineView = ActivityTimelineView()
+    private let importSettingsView: ImportSettingsView
+    private let modelBudgetSettingsView: ModelBudgetSettingsView
+    private let mcpSettingsView: MCPSettingsView
+    public let cloudArchiveView: CloudArchiveView
+
+    // M7-3 原生行为监听、快速手记弹窗与 Chrome 扩展本机接收端
+    private let clipboardMonitor = ClipboardMonitor()
+    private let windowActivityMonitor = WindowActivityMonitor()
+    private lazy var quickNotePanel = QuickNotePanelController()
+    private var currentActivityPrivacy = ActivityPrivacyState()
+    private var browserSyncTimer: Timer?
+    private var webClipperProcess: Process?
+
+    // Search UI Elements
+    private let searchField = NSTextField()
+    private let searchButton = NSButton(title: "搜索", target: nil, action: nil)
+    private let projectPopup = NSPopUpButton()
+    private let projectChipsStack = NSStackView()
+    private let filterEngineBadge = NSTextField(labelWithString: "")
+
+    private let resultCardBox = NSBox()
+    private let resultStack = NSStackView()
+    private let statusHeaderStack = NSStackView()
+    private let statusBadge = NSTextField(labelWithString: "")
+    private let metaLabel = NSTextField(labelWithString: "")
+    private let resultEngineBadge = NSTextField(labelWithString: "")
+    private var currentModelConfig = ModelBudgetConfig()
+    private let budgetNoticeLabel = NSTextField(wrappingLabelWithString: "")
+    private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    private let candidatesScrollView = NSScrollView()
+    private let candidatesStack = NSStackView()
+    private let quotePreviewView = MarkdownPreviewView()
+    private let quoteViewModeSegmented = NSSegmentedControl(
+        labels: ["预览", "源码"],
+        trackingMode: .selectOne,
+        target: nil,
+        action: nil
+    )
+    private let resultActionStack = NSStackView()
+    private let copyQuoteButton = NSButton(title: "复制原文引用", target: nil, action: nil)
+    private let revealInFinderButton = NSButton(title: "在 Finder 中显示", target: nil, action: nil)
+    private let openFileButton = NSButton(title: "打开文件", target: nil, action: nil)
+    private let moreFileActionsButton = NSButton(title: "更多 ▾", target: nil, action: nil)
+    private let deepAISearchButton = NSButton(title: "用 AI 深搜重查", target: nil, action: nil)
+    private let backToCandidatesButton = NSButton(title: "返回候选来源", target: nil, action: nil)
+    private var currentSourceFile: String?
+    private var currentCwd: String?
+    private var currentSessionId: String?
+    private var currentSourceName: String?
+
+    // Timeline Box
+    private let timelineBox = NSBox()
+    private let timelineCountLabel = NSTextField(labelWithString: "")
+    private let timelineOrderButton = NSButton(title: "倒序 ↓", target: nil, action: nil)
+    private let timelineListStack = NSStackView()
+
+    // Path config panel (real bridge only, no mock)
+    private let bridgeConfigBox = NSBox()
+    private let pythonPathField = NSTextField()
+    private let bridgePathField = NSTextField()
+    private let dbPathField = NSTextField()
+    private let bridgeHintLabel = NSTextField(wrappingLabelWithString: "")
+
+    // Bottom bar
+    private let openEvidenceDirButton = NSButton(title: "打开证据目录", target: nil, action: nil)
+    private let toggleBridgeButton = NSButton(title: "路径配置", target: nil, action: nil)
+    private let quitButton = NSButton(title: "退出", target: nil, action: nil)
+
+    // Titlebar Live Resource Monitor
+    private let resourceMonitorLabel = NSTextField(labelWithString: "CPU -- · 内存 -- · 磁盘 -- · 本月 ¥0.00")
+    private var resourceMonitorPill: NSView?
+    private var resourceMonitorTimer: Timer?
+    private var lastCpuSeconds: Double = 0
+    private var lastCpuSampleWallTime: CFAbsoluteTime = 0
+    private var lastDiskScanWallTime: CFAbsoluteTime = 0
+    private var cachedDiskBytes: UInt64 = 0
+    private var cachedMonthlySpendCny: Double = 0.0
+
+    private var currentQuoteText: String = ""
+
+    public var onConfigChanged: ((BridgeConfig) -> Void)?
+
+    public init(config: BridgeConfig) {
+        self.config = config
+        self.smartReviewView = SmartReviewView(bridgeConfig: config)
+        self.fileHistoryView = FileHistoryView(bridgeConfig: config)
+        self.importSettingsView = ImportSettingsView(bridgeConfig: config)
+        self.modelBudgetSettingsView = ModelBudgetSettingsView(bridgeConfig: config)
+        self.mcpSettingsView = MCPSettingsView(bridgeConfig: config)
+        self.cloudArchiveView = CloudArchiveView(bridgeConfig: config)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 700),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "个人数字记忆 · M7-3"
+        window.minSize = NSSize(width: 720, height: 560)
+        window.isReleasedWhenClosed = false
+        window.center()
+
+        super.init(window: window)
+        window.delegate = self
+
+        setupTitlebarResourceMonitor()
+
+        smartReviewView.onOpenFileHistory = { [weak self] _ in
+            self?.openFileHistory()
+        }
+        smartReviewView.onMonthlySpendUpdated = { [weak self] spend in
+            self?.cachedMonthlySpendCny = spend
+            self?.sampleAndRenderResourceMonitor(forceDiskRescan: false)
+        }
+        fileHistoryView.onVersionDataMutated = { [weak self] in
+            self?.refreshTimelineAndProjects()
+            self?.cloudArchiveView.reloadFromBackend()
+        }
+        // 启动即挂载文件历史 kqueue 无痕自动监听（无需先点进「文件历史」标签页）
+        fileHistoryView.reloadFromBackend()
+        importSettingsView.onDataMutated = { [weak self] in
+            self?.refreshTimelineAndProjects()
+            self?.mcpSettingsView.reloadFromBackend()
+        }
+        modelBudgetSettingsView.onModelConfigChanged = { [weak self] cfg in
+            self?.updateModeBadge(modelConfig: cfg)
+            self?.smartReviewView.applyModelConfig(cfg)
+        }
+        modelBudgetSettingsView.onMonthlySpendUpdated = { [weak self] spend in
+            self?.cachedMonthlySpendCny = spend
+            self?.sampleAndRenderResourceMonitor(forceDiskRescan: false)
+        }
+        cloudArchiveView.onCloudArchiveMutated = { [weak self] in
+            self?.refreshTimelineAndProjects()
+        }
+        setupActivityTimelineIntegration()
+
+        setupUI()
+        refreshConfigUI()
+        renderIdleState()
+        switchTab(index: 0)
+        bootstrapDatabaseInBackground()
+        startResourceMonitoring()
+    }
+
+    deinit {
+        shutdownBackgroundServices()
+    }
+
+    public func shutdownBackgroundServices() {
+        clipboardMonitor.stop()
+        windowActivityMonitor.stop()
+        browserSyncTimer?.invalidate()
+        browserSyncTimer = nil
+        if let proc = webClipperProcess, proc.isRunning {
+            proc.terminate()
+        }
+        webClipperProcess = nil
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public func showAndFocus() {
+        guard let window else { return }
+        if !window.isVisible {
+            window.center()
+        }
+        window.makeKeyAndOrderFront(nil)
+        startResourceMonitoring()
+        NSApp.activate(ignoringOtherApps: true)
+        if modeSegmented.selectedSegment == 0 {
+            window.makeFirstResponder(searchField)
+        }
+    }
+
+    public func openSmartReview() {
+        showAndFocus()
+        switchTab(index: 1)
+    }
+
+    public func openFileHistory() {
+        showAndFocus()
+        switchTab(index: 2)
+    }
+
+    public func openActivityTimeline() {
+        showAndFocus()
+        switchTab(index: 3)
+    }
+
+    public func openQuickNotePanel() {
+        let proj = (selectedProject == "全部项目") ? nil : selectedProject
+        quickNotePanel.showPanel(defaultProject: proj)
+    }
+
+    public func openImportSettings() {
+        showAndFocus()
+        switchTab(index: 4)
+    }
+
+    public func openModelBudgetSettings() {
+        showAndFocus()
+        switchTab(index: 5)
+    }
+
+    public func openMCPSettings() {
+        showAndFocus()
+        switchTab(index: 6)
+    }
+
+    public func openCloudArchive() {
+        showAndFocus()
+        switchTab(index: 7)
+    }
+
+    /// 供自动化 UI 回归自测切换标签页
+    public func switchTabForTesting(index: Int) {
+        switchTab(index: index)
+        window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    /// 供自动化 UI 回归自测直接触发渲染（验证 200+ 候选滚动不撑爆与长 UUID 不撑宽窗口）
+    public func renderForTesting(response: BridgeResponse, selectedId: String? = nil) {
+        render(response: response, selectedId: selectedId)
+        window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    public func openBridgeSettings() {
+        showAndFocus()
+        if !isConfigPanelVisible {
+            toggleConfigPanel()
+        }
+    }
+
+    public func revealEvidenceDirectory() {
+        let evidenceURL = config.evidenceFileURL
+        let dirURL = config.dataDirectoryURL
+        if FileManager.default.fileExists(atPath: evidenceURL.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([evidenceURL])
+        } else {
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(dirURL)
+        }
+    }
+
+    public func confirmAndRebuildDemoDatabase() {
+        showAndFocus()
+        let backend = PythonBridgeBackend(config: config)
+        let safety = backend.canSafelyRebuildDemoDatabase()
+        if !safety.allowed {
+            let blockedAlert = NSAlert()
+            blockedAlert.messageText = "已拦截重建虚构演示库"
+            blockedAlert.informativeText = safety.reason
+            blockedAlert.alertStyle = .warning
+            blockedAlert.addButton(withTitle: "知道了")
+            blockedAlert.runModal()
+            return
+        }
+
+        let dbPath = (config.databasePath as NSString).expandingTildeInPath
+        let jsonlPath = config.evidenceFileURL.path
+        let alert = NSAlert()
+        alert.messageText = "重建虚构演示库？"
+        alert.informativeText = "仅针对默认虚构演示库生效，将删除并重建：\n• \(dbPath)\n• \(jsonlPath)\n（仅用于恢复已手动改动的虚构演示证据文件）"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "重建")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let response = backend.rebuildDemoDatabase()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if case .error = response.normalizedStatus {
+                    self.render(response: response, selectedId: nil)
+                } else {
+                    self.showTransientNotice("已重建本地虚构演示库与原始证据文件。")
+                    self.importSettingsView.reloadFromBackend()
+                    self.refreshTimelineAndProjects()
+                    if !self.lastQuery.isEmpty {
+                        self.runSearch(query: self.lastQuery, selectedId: self.currentSelectedId)
+                    }
+                }
+            }
+        }
+    }
+
+    private func bootstrapDatabaseInBackground() {
+        let backend = PythonBridgeBackend(config: config)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let resp = backend.ensureInitialized()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if case .error = resp.normalizedStatus {
+                    self.render(response: resp, selectedId: nil)
+                } else {
+                    self.refreshConfigUI()
+                    self.importSettingsView.reloadFromBackend()
+                    self.modelBudgetSettingsView.reloadFromBackend()
+                    self.mcpSettingsView.reloadFromBackend()
+                    self.refreshTimelineAndProjects()
+                }
+            }
+        }
+    }
+
+    // MARK: - UI Setup
+
+    private func setupUI() {
+        guard let contentView = window?.contentView else { return }
+
+        let rootStack = NSStackView()
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = 10
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(rootStack)
+
+        NSLayoutConstraint.activate([
+            rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+            rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
+            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
+            rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14)
+        ])
+
+        // 1. Header row
+        let headerRow = NSStackView()
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 6
+
+        let titleLabel = NSTextField(labelWithString: "个人数字记忆")
+        titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        modeSegmented.selectedSegment = 0
+        modeSegmented.segmentStyle = .rounded
+        modeSegmented.controlSize = .small
+        modeSegmented.font = NSFont.systemFont(ofSize: 11)
+        modeSegmented.target = self
+        modeSegmented.action = #selector(handleModeSegmentChanged)
+        modeSegmented.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        modeBadge.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        modeBadge.alignment = .center
+        modeBadge.wantsLayer = true
+        modeBadge.layer?.cornerRadius = 6
+        modeBadge.layer?.masksToBounds = true
+        modeBadge.usesSingleLineMode = true
+        modeBadge.lineBreakMode = .byTruncatingTail
+        modeBadge.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
+        modeBadge.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        modeBadge.stringValue = "  无感模式 · 平时纯本地秒搜  "
+        modeBadge.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.14)
+        modeBadge.textColor = .systemGreen
+
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        headerRow.addArrangedSubview(titleLabel)
+        headerRow.addArrangedSubview(modeSegmented)
+        headerRow.addArrangedSubview(headerSpacer)
+        headerRow.addArrangedSubview(modeBadge)
+        rootStack.addArrangedSubview(headerRow)
+        headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+
+        // 2. Main content host (6 Tabs)
+        setupSearchTab()
+        rootStack.addArrangedSubview(searchTabContainer)
+        searchTabContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        searchTabContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
+
+        for settingsPanel in [smartReviewView, fileHistoryView, activityTimelineView, importSettingsView, modelBudgetSettingsView, mcpSettingsView, cloudArchiveView] as [NSView] {
+            settingsPanel.translatesAutoresizingMaskIntoConstraints = false
+            rootStack.addArrangedSubview(settingsPanel)
+            settingsPanel.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+            settingsPanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
+            settingsPanel.isHidden = true
+        }
+
+        // 3. Collapsible Path Config Box
+        setupConfigBox()
+        rootStack.addArrangedSubview(bridgeConfigBox)
+        bridgeConfigBox.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        bridgeConfigBox.isHidden = true
+
+        // 4. Bottom action bar
+        let bottomRow = NSStackView()
+        bottomRow.orientation = .horizontal
+        bottomRow.alignment = .centerY
+        bottomRow.spacing = 8
+
+        openEvidenceDirButton.bezelStyle = .rounded
+        openEvidenceDirButton.target = self
+        openEvidenceDirButton.action = #selector(handleOpenEvidenceDirClicked)
+
+        toggleBridgeButton.bezelStyle = .rounded
+        toggleBridgeButton.target = self
+        toggleBridgeButton.action = #selector(handleToggleConfigPanel)
+
+        let bottomSpacer = NSView()
+        bottomSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        quitButton.bezelStyle = .rounded
+        quitButton.target = self
+        quitButton.action = #selector(handleQuitClicked)
+
+        bottomRow.addArrangedSubview(openEvidenceDirButton)
+        bottomRow.addArrangedSubview(toggleBridgeButton)
+        bottomRow.addArrangedSubview(bottomSpacer)
+        bottomRow.addArrangedSubview(quitButton)
+
+        rootStack.addArrangedSubview(bottomRow)
+        bottomRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+    }
+
+    private func setupSearchTab() {
+        searchTabContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        // 1. Search row
+        let searchRow = NSStackView()
+        searchRow.orientation = .horizontal
+        searchRow.alignment = .centerY
+        searchRow.spacing = 8
+        searchRow.translatesAutoresizingMaskIntoConstraints = false
+
+        searchField.placeholderString = "输入中文、拼音、错字或文件夹名搜索（例如：土豆兄弟、tdxd、计算机写作）"
+        searchField.font = NSFont.systemFont(ofSize: 14)
+        searchField.delegate = self
+        searchField.bezelStyle = .roundedBezel
+        searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        searchButton.bezelStyle = .rounded
+        searchButton.keyEquivalent = "\r"
+        searchButton.target = self
+        searchButton.action = #selector(handleSearchClicked)
+
+        searchRow.addArrangedSubview(searchField)
+        searchRow.addArrangedSubview(searchButton)
+        searchButton.widthAnchor.constraint(equalToConstant: 78).isActive = true
+
+        // 2. Filter + Quick queries + Engine Badge row
+        let filterRow = NSStackView()
+        filterRow.orientation = .horizontal
+        filterRow.alignment = .centerY
+        filterRow.spacing = 8
+        filterRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let projLabel = NSTextField(labelWithString: "项目筛选：")
+        projLabel.font = NSFont.systemFont(ofSize: 12)
+        projLabel.textColor = .secondaryLabelColor
+
+        projectPopup.addItem(withTitle: "全部项目")
+        projectPopup.controlSize = .small
+        projectPopup.target = self
+        projectPopup.action = #selector(handleProjectPopupChanged)
+
+        let quickTitle = NSTextField(labelWithString: "快速示例：")
+        quickTitle.font = NSFont.systemFont(ofSize: 12)
+        quickTitle.textColor = .secondaryLabelColor
+
+        filterRow.addArrangedSubview(projLabel)
+        filterRow.addArrangedSubview(projectPopup)
+        filterRow.addArrangedSubview(quickTitle)
+        let quickSamples: [(title: String, query: String, tooltip: String)] = [
+            ("土豆兄弟", "土豆兄弟", "演示双来源冲突澄清（ASK）"),
+            ("杀戮尖塔", "杀戮尖塔", "演示精准命中与原文校验（FOUND）"),
+            ("黑神话·拒答", "黑神话悟空", "演示库中无记录，用于验证严格拒答（UNKNOWN）绝不编造"),
+            ("原神·拒答", "原神", "演示库中无记录，用于验证严格拒答（UNKNOWN）绝不编造"),
+        ]
+        for sample in quickSamples {
+            let chip = NSButton(title: sample.title, target: self, action: #selector(handleQuickChipClicked(_:)))
+            chip.identifier = NSUserInterfaceItemIdentifier(sample.query)
+            chip.toolTip = sample.tooltip
+            chip.bezelStyle = .inline
+            chip.font = NSFont.systemFont(ofSize: 12)
+            chip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            filterRow.addArrangedSubview(chip)
+        }
+        let filterSpacer = NSView()
+        filterSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        filterRow.addArrangedSubview(filterSpacer)
+
+        filterEngineBadge.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        filterEngineBadge.alignment = .center
+        filterEngineBadge.wantsLayer = true
+        filterEngineBadge.layer?.cornerRadius = 5
+        filterEngineBadge.layer?.masksToBounds = true
+        filterEngineBadge.setContentHuggingPriority(.required, for: .horizontal)
+        filterEngineBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        filterRow.addArrangedSubview(filterEngineBadge)
+
+        // 3. Dynamic project tag chips row
+        projectChipsStack.orientation = .horizontal
+        projectChipsStack.alignment = .centerY
+        projectChipsStack.spacing = 6
+        projectChipsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        // 4. Result card (硬约束钉死在项目标签与时间线之间，数学上永不重叠、永不留白)
+        resultCardBox.boxType = .custom
+        resultCardBox.cornerRadius = 10
+        resultCardBox.borderWidth = 1
+        resultCardBox.borderColor = NSColor.separatorColor
+        resultCardBox.fillColor = NSColor.controlBackgroundColor
+        resultCardBox.contentViewMargins = NSSize(width: 14, height: 10)
+        resultCardBox.translatesAutoresizingMaskIntoConstraints = false
+        resultCardBox.wantsLayer = true
+        resultCardBox.layer?.masksToBounds = true
+
+        resultStack.orientation = .vertical
+        resultStack.alignment = .leading
+        resultStack.spacing = 8
+        resultStack.detachesHiddenViews = true
+        resultStack.translatesAutoresizingMaskIntoConstraints = false
+        if let boxContent = resultCardBox.contentView {
+            boxContent.wantsLayer = true
+            boxContent.layer?.masksToBounds = true
+            boxContent.addSubview(resultStack)
+            NSLayoutConstraint.activate([
+                resultStack.topAnchor.constraint(equalTo: boxContent.topAnchor),
+                resultStack.leadingAnchor.constraint(equalTo: boxContent.leadingAnchor),
+                resultStack.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor),
+                resultStack.bottomAnchor.constraint(equalTo: boxContent.bottomAnchor)
+            ])
+        }
+
+        statusHeaderStack.orientation = .horizontal
+        statusHeaderStack.alignment = .centerY
+        statusHeaderStack.spacing = 8
+        statusHeaderStack.setContentHuggingPriority(.required, for: .vertical)
+        statusHeaderStack.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        statusBadge.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        statusBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statusBadge.setContentHuggingPriority(.required, for: .horizontal)
+
+        // 允许截断并降低水平抗压缩优先级，防止长 UUID 单行撑宽窗口
+        metaLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        metaLabel.textColor = .secondaryLabelColor
+        metaLabel.usesSingleLineMode = true
+        metaLabel.lineBreakMode = .byTruncatingMiddle
+        metaLabel.cell?.truncatesLastVisibleLine = true
+        metaLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        metaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        resultEngineBadge.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        resultEngineBadge.alignment = .center
+        resultEngineBadge.wantsLayer = true
+        resultEngineBadge.layer?.cornerRadius = 5
+        resultEngineBadge.layer?.masksToBounds = true
+        resultEngineBadge.setContentHuggingPriority(.required, for: .horizontal)
+        resultEngineBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        statusHeaderStack.addArrangedSubview(statusBadge)
+        statusHeaderStack.addArrangedSubview(metaLabel)
+        statusHeaderStack.addArrangedSubview(resultEngineBadge)
+
+        budgetNoticeLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        budgetNoticeLabel.textColor = .systemOrange
+        budgetNoticeLabel.maximumNumberOfLines = 0
+        budgetNoticeLabel.lineBreakMode = .byWordWrapping
+        budgetNoticeLabel.setContentHuggingPriority(.required, for: .vertical)
+        budgetNoticeLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        budgetNoticeLabel.isHidden = true
+
+        messageLabel.font = NSFont.systemFont(ofSize: 13)
+        messageLabel.textColor = .labelColor
+        messageLabel.maximumNumberOfLines = 0
+        messageLabel.lineBreakMode = .byWordWrapping
+        messageLabel.setContentHuggingPriority(.required, for: .vertical)
+        messageLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        candidatesStack.orientation = .vertical
+        candidatesStack.alignment = .leading
+        candidatesStack.spacing = 6
+        candidatesStack.translatesAutoresizingMaskIntoConstraints = false
+
+        candidatesScrollView.hasVerticalScroller = true
+        candidatesScrollView.borderType = .bezelBorder
+        candidatesScrollView.translatesAutoresizingMaskIntoConstraints = false
+        candidatesScrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        candidatesScrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
+        let candidatesDocView = FlippedContainerView()
+        candidatesDocView.translatesAutoresizingMaskIntoConstraints = false
+        candidatesScrollView.documentView = candidatesDocView
+        candidatesDocView.addSubview(candidatesStack)
+        NSLayoutConstraint.activate([
+            candidatesDocView.widthAnchor.constraint(equalTo: candidatesScrollView.contentView.widthAnchor),
+            candidatesStack.topAnchor.constraint(equalTo: candidatesDocView.topAnchor, constant: 6),
+            candidatesStack.leadingAnchor.constraint(equalTo: candidatesDocView.leadingAnchor, constant: 6),
+            candidatesStack.trailingAnchor.constraint(equalTo: candidatesDocView.trailingAnchor, constant: -14),
+            candidatesStack.bottomAnchor.constraint(equalTo: candidatesDocView.bottomAnchor, constant: -6)
+        ])
+
+        quotePreviewView.translatesAutoresizingMaskIntoConstraints = false
+        quotePreviewView.setPreviewMode(true)
+        quotePreviewView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        quotePreviewView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
+        quoteViewModeSegmented.selectedSegment = 0
+        quoteViewModeSegmented.segmentStyle = .rounded
+        quoteViewModeSegmented.controlSize = .small
+        quoteViewModeSegmented.target = self
+        quoteViewModeSegmented.action = #selector(handleQuoteViewModeChanged)
+
+        resultActionStack.orientation = .horizontal
+        resultActionStack.alignment = .centerY
+        resultActionStack.spacing = 8
+        resultActionStack.setContentHuggingPriority(.required, for: .vertical)
+        resultActionStack.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        copyQuoteButton.bezelStyle = .rounded
+        copyQuoteButton.controlSize = .small
+        copyQuoteButton.target = self
+        copyQuoteButton.action = #selector(handleCopyQuote)
+
+        revealInFinderButton.bezelStyle = .rounded
+        revealInFinderButton.controlSize = .small
+        revealInFinderButton.target = self
+        revealInFinderButton.action = #selector(handleRevealInFinder)
+
+        openFileButton.bezelStyle = .rounded
+        openFileButton.controlSize = .small
+        openFileButton.target = self
+        openFileButton.action = #selector(handleOpenSourceFile)
+
+        moreFileActionsButton.bezelStyle = .rounded
+        moreFileActionsButton.controlSize = .small
+        moreFileActionsButton.target = self
+        moreFileActionsButton.action = #selector(handleShowMoreFileActions(_:))
+
+        deepAISearchButton.bezelStyle = .rounded
+        deepAISearchButton.controlSize = .small
+        deepAISearchButton.target = self
+        deepAISearchButton.action = #selector(handleDeepAISearch)
+
+        backToCandidatesButton.bezelStyle = .rounded
+        backToCandidatesButton.controlSize = .small
+        backToCandidatesButton.target = self
+        backToCandidatesButton.action = #selector(handleBackToCandidates)
+
+        let actionSpacer = NSView()
+        actionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        resultActionStack.addArrangedSubview(copyQuoteButton)
+        resultActionStack.addArrangedSubview(revealInFinderButton)
+        resultActionStack.addArrangedSubview(openFileButton)
+        resultActionStack.addArrangedSubview(moreFileActionsButton)
+        resultActionStack.addArrangedSubview(deepAISearchButton)
+        resultActionStack.addArrangedSubview(backToCandidatesButton)
+        resultActionStack.addArrangedSubview(actionSpacer)
+        resultActionStack.addArrangedSubview(quoteViewModeSegmented)
+
+        resultStack.addArrangedSubview(statusHeaderStack)
+        resultStack.addArrangedSubview(budgetNoticeLabel)
+        resultStack.addArrangedSubview(messageLabel)
+        resultStack.addArrangedSubview(candidatesScrollView)
+        resultStack.addArrangedSubview(quotePreviewView)
+        resultStack.addArrangedSubview(resultActionStack)
+
+        statusHeaderStack.widthAnchor.constraint(equalTo: resultStack.widthAnchor).isActive = true
+        budgetNoticeLabel.widthAnchor.constraint(equalTo: resultStack.widthAnchor).isActive = true
+        messageLabel.widthAnchor.constraint(equalTo: resultStack.widthAnchor).isActive = true
+        candidatesScrollView.widthAnchor.constraint(equalTo: resultStack.widthAnchor).isActive = true
+        quotePreviewView.widthAnchor.constraint(equalTo: resultStack.widthAnchor).isActive = true
+        resultActionStack.widthAnchor.constraint(equalTo: resultStack.widthAnchor).isActive = true
+
+        // 5. Timeline Card (底部固定舒适高度，绝不与上方结果区互相挤压重叠)
+        setupTimelineBox()
+        timelineBox.translatesAutoresizingMaskIntoConstraints = false
+        timelineBox.wantsLayer = true
+        timelineBox.layer?.masksToBounds = true
+
+        searchTabContainer.addSubview(searchRow)
+        searchTabContainer.addSubview(filterRow)
+        searchTabContainer.addSubview(projectChipsStack)
+        searchTabContainer.addSubview(resultCardBox)
+        searchTabContainer.addSubview(timelineBox)
+
+        NSLayoutConstraint.activate([
+            searchRow.topAnchor.constraint(equalTo: searchTabContainer.topAnchor),
+            searchRow.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
+            searchRow.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+
+            filterRow.topAnchor.constraint(equalTo: searchRow.bottomAnchor, constant: 8),
+            filterRow.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
+            filterRow.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+
+            projectChipsStack.topAnchor.constraint(equalTo: filterRow.bottomAnchor, constant: 6),
+            projectChipsStack.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
+            projectChipsStack.trailingAnchor.constraint(lessThanOrEqualTo: searchTabContainer.trailingAnchor),
+
+            resultCardBox.topAnchor.constraint(equalTo: projectChipsStack.bottomAnchor, constant: 10),
+            resultCardBox.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
+            resultCardBox.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+            resultCardBox.bottomAnchor.constraint(equalTo: timelineBox.topAnchor, constant: -10),
+            resultCardBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
+
+            timelineBox.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
+            timelineBox.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+            timelineBox.bottomAnchor.constraint(equalTo: searchTabContainer.bottomAnchor),
+            timelineBox.heightAnchor.constraint(equalToConstant: 196)
+        ])
+
+        applyEngineBadge(text: "检索引擎：纯本地秒搜（无模型）", color: .systemGreen)
+    }
+
+    private func applyEngineBadge(text: String, color: NSColor) {
+        let padded = "  \(text)  "
+        filterEngineBadge.stringValue = padded
+        filterEngineBadge.backgroundColor = color.withAlphaComponent(0.14)
+        filterEngineBadge.textColor = color
+        resultEngineBadge.stringValue = padded
+        resultEngineBadge.backgroundColor = color.withAlphaComponent(0.14)
+        resultEngineBadge.textColor = color
+    }
+
+    private func setupTimelineBox() {
+        timelineBox.boxType = .custom
+        timelineBox.cornerRadius = 10
+        timelineBox.borderWidth = 1
+        timelineBox.borderColor = NSColor.separatorColor
+        timelineBox.fillColor = NSColor.windowBackgroundColor
+        timelineBox.contentViewMargins = NSSize(width: 12, height: 10)
+
+        let outerStack = NSStackView()
+        outerStack.orientation = .vertical
+        outerStack.alignment = .leading
+        outerStack.spacing = 8
+        outerStack.translatesAutoresizingMaskIntoConstraints = false
+        if let content = timelineBox.contentView {
+            content.addSubview(outerStack)
+            NSLayoutConstraint.activate([
+                outerStack.topAnchor.constraint(equalTo: content.topAnchor),
+                outerStack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                outerStack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                outerStack.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            ])
+        }
+
+        let header = NSStackView()
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 8
+
+        let titleLbl = NSTextField(labelWithString: "记录时间线（来源 · 项目 · 时间）")
+        titleLbl.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+
+        timelineCountLabel.font = NSFont.systemFont(ofSize: 11)
+        timelineCountLabel.textColor = .secondaryLabelColor
+
+        timelineOrderButton.bezelStyle = .rounded
+        timelineOrderButton.controlSize = .small
+        timelineOrderButton.target = self
+        timelineOrderButton.action = #selector(handleToggleTimelineOrder)
+
+        let refreshBtn = NSButton(title: "刷新", target: self, action: #selector(handleRefreshTimeline))
+        refreshBtn.bezelStyle = .rounded
+        refreshBtn.controlSize = .small
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        header.addArrangedSubview(titleLbl)
+        header.addArrangedSubview(timelineCountLabel)
+        header.addArrangedSubview(spacer)
+        header.addArrangedSubview(timelineOrderButton)
+        header.addArrangedSubview(refreshBtn)
+
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.borderType = .bezelBorder
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        scrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
+        let docView = FlippedContainerView()
+        docView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = docView
+
+        timelineListStack.orientation = .vertical
+        timelineListStack.alignment = .leading
+        timelineListStack.spacing = 4
+        timelineListStack.translatesAutoresizingMaskIntoConstraints = false
+        docView.addSubview(timelineListStack)
+
+        NSLayoutConstraint.activate([
+            docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            timelineListStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 6),
+            timelineListStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 6),
+            timelineListStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -14),
+            timelineListStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -6)
+        ])
+
+        outerStack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+        outerStack.addArrangedSubview(scrollView)
+        scrollView.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+    }
+
+    private func setupConfigBox() {
+        bridgeConfigBox.boxType = .custom
+        bridgeConfigBox.cornerRadius = 8
+        bridgeConfigBox.borderWidth = 1
+        bridgeConfigBox.borderColor = NSColor.separatorColor
+        bridgeConfigBox.fillColor = NSColor.windowBackgroundColor
+        bridgeConfigBox.contentViewMargins = NSSize(width: 12, height: 10)
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        if let content = bridgeConfigBox.contentView {
+            content.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: content.topAnchor),
+                stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                stack.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            ])
+        }
+
+        let header = NSTextField(labelWithString: "本地后端路径（统一 JSON 协议：bridge.py --db <本地库> --action <search|import_sources|list_config|save_config|clear_records|timeline>）")
+        header.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        header.usesSingleLineMode = true
+        header.lineBreakMode = .byTruncatingTail
+        header.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
+        stack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        pythonPathField.placeholderString = "/usr/bin/python3"
+        bridgePathField.placeholderString = "默认使用 .app/Contents/Resources/backend/bridge.py"
+        dbPathField.placeholderString = "~/Library/Application Support/个人数字记忆/demo.db"
+
+        stack.addArrangedSubview(makePathRow(label: "Python 路径：", field: pythonPathField, browseAction: nil))
+        stack.addArrangedSubview(makePathRow(label: "bridge.py：", field: bridgePathField, browseAction: #selector(handleBrowseBridge)))
+        stack.addArrangedSubview(makePathRow(label: "本地库 --db：", field: dbPathField, browseAction: #selector(handleBrowseDB)))
+
+        let actionRow = NSStackView()
+        actionRow.orientation = .horizontal
+        actionRow.alignment = .centerY
+        actionRow.spacing = 8
+
+        let saveButton = NSButton(title: "应用路径", target: self, action: #selector(handleSaveBridgeConfig))
+        saveButton.bezelStyle = .rounded
+
+        let restoreButton = NSButton(title: "恢复默认包内配置", target: self, action: #selector(handleRestoreDefaults))
+        restoreButton.bezelStyle = .rounded
+
+        bridgeHintLabel.font = NSFont.systemFont(ofSize: 11)
+        bridgeHintLabel.textColor = .secondaryLabelColor
+        bridgeHintLabel.usesSingleLineMode = true
+        bridgeHintLabel.lineBreakMode = .byTruncatingMiddle
+        bridgeHintLabel.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
+
+        actionRow.addArrangedSubview(saveButton)
+        actionRow.addArrangedSubview(restoreButton)
+        actionRow.addArrangedSubview(bridgeHintLabel)
+        stack.addArrangedSubview(actionRow)
+    }
+
+    private func makePathRow(label: String, field: NSTextField, browseAction: Selector?) -> NSStackView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+
+        let lbl = NSTextField(labelWithString: label)
+        lbl.font = NSFont.systemFont(ofSize: 12)
+        lbl.alignment = .right
+        lbl.widthAnchor.constraint(equalToConstant: 92).isActive = true
+
+        field.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        field.bezelStyle = .roundedBezel
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        row.addArrangedSubview(lbl)
+        row.addArrangedSubview(field)
+
+        if let browseAction {
+            let btn = NSButton(title: "选择...", target: self, action: browseAction)
+            btn.bezelStyle = .rounded
+            btn.controlSize = .small
+            row.addArrangedSubview(btn)
+        }
+        row.widthAnchor.constraint(greaterThanOrEqualToConstant: 560).isActive = true
+        return row
+    }
+
+    private func refreshConfigUI() {
+        pythonPathField.stringValue = config.pythonPath
+        bridgePathField.stringValue = config.bridgeScriptPath
+        dbPathField.stringValue = config.databasePath
+        bridgeHintLabel.stringValue = "原始证据文件：\(config.evidenceFileURL.path)"
+    }
+
+    private func updateModeBadge(modelConfig: ModelBudgetConfig) {
+        self.currentModelConfig = modelConfig
+        switch modelConfig.mode {
+        case "offline":
+            modeBadge.stringValue = "  离线 · 仅纯本地检索  "
+            modeBadge.backgroundColor = NSColor.systemGray.withAlphaComponent(0.16)
+            modeBadge.textColor = .secondaryLabelColor
+        default:
+            let cloudTag = modelConfig.cloud.enabled ? " + 云端兜底" : ""
+            modeBadge.stringValue = "  无感模式 · 平时纯本地秒搜\(cloudTag)  "
+            modeBadge.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.14)
+            modeBadge.textColor = .systemGreen
+        }
+    }
+
+    private func switchTab(index: Int) {
+        modeSegmented.selectedSegment = index
+        searchTabContainer.isHidden = (index != 0)
+        smartReviewView.isHidden = (index != 1)
+        fileHistoryView.isHidden = (index != 2)
+        activityTimelineView.isHidden = (index != 3)
+        importSettingsView.isHidden = (index != 4)
+        modelBudgetSettingsView.isHidden = (index != 5)
+        mcpSettingsView.isHidden = (index != 6)
+        cloudArchiveView.isHidden = (index != 7)
+
+        switch index {
+        case 0:
+            refreshTimelineAndProjects()
+        case 1:
+            smartReviewView.updateAvailableProjects(availableProjects)
+        case 2:
+            fileHistoryView.reloadFromBackend()
+        case 3:
+            reloadActivityTimeline()
+        case 4:
+            importSettingsView.reloadFromBackend()
+        case 5:
+            modelBudgetSettingsView.reloadFromBackend()
+        case 6:
+            mcpSettingsView.reloadFromBackend()
+        case 7:
+            cloudArchiveView.reloadFromBackend()
+        default:
+            break
+        }
+    }
+
+    // MARK: - M7-3 过程记忆、原生监听与 Chrome 插件接收服务接线
+
+    private func setupActivityTimelineIntegration() {
+        // 1. 剪贴板监听落库（带实时状态栏反馈，让用户一眼看到已收录）
+        clipboardMonitor.onCaptured = { [weak self] sourceApp, text in
+            guard let self else { return }
+            let firstLine = text.split(separator: "\n").first.map(String.init) ?? "剪贴板片段"
+            let title = String(firstLine.prefix(60))
+            let backend = PythonBridgeBackend(config: self.config)
+            DispatchQueue.global(qos: .utility).async {
+                let res = backend.recordActivityEvent(
+                    kind: "clipboard",
+                    sourceApp: sourceApp,
+                    title: title,
+                    content: text
+                )
+                if res.ok && !res.deduplicated {
+                    DispatchQueue.main.async {
+                        let preview = String(title.prefix(24))
+                        self.activityTimelineView.setStatusBanner("✓ 剪贴板记忆已收录（\(sourceApp)）：\(preview)")
+                        if !self.activityTimelineView.isHidden {
+                            self.reloadActivityTimeline(preserveStatus: true)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 窗口活动监听落库（优先展示具体窗口标题，而不是干巴巴的“工作 N 秒”）
+        windowActivityMonitor.onWindowSession = { [weak self] appName, windowTitle, durationSec in
+            guard let self else { return }
+            let cleanTitle = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasDetailTitle = !cleanTitle.isEmpty && cleanTitle.caseInsensitiveCompare(appName) != .orderedSame
+            let displayTitle = hasDetailTitle ? "\(appName) · \(cleanTitle)" : appName
+            let displayContent = hasDetailTitle
+                ? "在 \(appName) 处理《\(cleanTitle)》共 \(durationSec) 秒"
+                : "在 \(appName) 停留 \(durationSec) 秒（若已在辅助功能勾选仍无标题，因重装更新了签名，请点「-」移除再点「+」重加一次）"
+            let backend = PythonBridgeBackend(config: self.config)
+            DispatchQueue.global(qos: .utility).async {
+                let res = backend.recordActivityEvent(
+                    kind: "window_focus",
+                    sourceApp: appName,
+                    title: displayTitle,
+                    content: displayContent,
+                    durationSec: durationSec
+                )
+                if res.ok && !res.deduplicated {
+                    DispatchQueue.main.async {
+                        self.activityTimelineView.setStatusBanner("✓ 窗口监听已记录：\(displayTitle)（\(durationSec)s）")
+                        if !self.activityTimelineView.isHidden {
+                            self.reloadActivityTimeline(preserveStatus: true)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 快速手记落库
+        quickNotePanel.onSubmit = { [weak self] project, title, content in
+            guard let self else { return }
+            let backend = PythonBridgeBackend(config: self.config)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = backend.recordActivityEvent(
+                    kind: "quick_note",
+                    sourceApp: "QuickNote",
+                    title: title.isEmpty ? String(content.prefix(40)) : title,
+                    content: content,
+                    project: project.isEmpty ? "未分类" : project
+                )
+                DispatchQueue.main.async {
+                    if res.ok {
+                        self.activityTimelineView.setStatusBanner("已保存快速手记到过程时间线，可随时搜索与复盘。")
+                        self.reloadActivityTimeline()
+                    } else {
+                        self.activityTimelineView.setStatusBanner("保存手记失败：\(res.error ?? "未知错误")", isError: true)
+                    }
+                }
+            }
+        }
+
+        // 4. ActivityTimelineView UI 回调
+        activityTimelineView.onPrivacyChanged = { [weak self] newState in
+            guard let self else { return }
+            let justEnabledClipboard = newState.clipboardEnabled && !self.currentActivityPrivacy.clipboardEnabled
+            let justEnabledWindow = newState.windowWatchEnabled && !self.currentActivityPrivacy.windowWatchEnabled
+            self.applyActivityMonitorsState(newState)
+            let backend = PythonBridgeBackend(config: self.config)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let saved = backend.saveActivityConfig(newState)
+                DispatchQueue.main.async {
+                    if saved.ok {
+                        self.currentActivityPrivacy = saved.state
+                        self.activityTimelineView.applyPrivacyState(saved.state)
+                        if justEnabledClipboard {
+                            self.activityTimelineView.setStatusBanner("✓ 剪贴板记忆已开启（正实时监听 ⌘C，切上方「事件类型 → 剪贴板」可单独查看）")
+                        } else if justEnabledWindow {
+                            if WindowActivityMonitor.isAccessibilityTrusted {
+                                self.activityTimelineView.setStatusBanner("✓ 窗口过程监听已开启（已获辅助功能权限，切换工作软件 ≥3 秒即自动记录具体窗口标题）")
+                            } else {
+                                self.activityTimelineView.setStatusBanner("窗口过程监听已开启（未授「辅助功能」权限时仅能记软件名，无法读取具体文档/网页标题）")
+                                self.promptAccessibilityPermissionIfNeeded()
+                            }
+                        } else {
+                            self.activityTimelineView.setStatusBanner("已更新隐私与采集开关设置。")
+                        }
+                        if saved.state.browserSyncEnabled {
+                            self.triggerBrowserHistorySync()
+                        }
+                    } else {
+                        self.activityTimelineView.setStatusBanner("保存隐私设置失败：\(saved.error ?? "未知错误")", isError: true)
+                    }
+                }
+            }
+        }
+
+        activityTimelineView.onSyncBrowserClicked = { [weak self] in
+            self?.triggerBrowserHistorySync()
+        }
+
+        activityTimelineView.onQuickNoteRequested = { [weak self] in
+            self?.openQuickNotePanel()
+        }
+
+        activityTimelineView.onDeleteItemClicked = { [weak self] eventId in
+            guard let self else { return }
+            let backend = PythonBridgeBackend(config: self.config)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = backend.deleteActivityEvent(eventId: eventId)
+                DispatchQueue.main.async {
+                    if res.ok {
+                        self.activityTimelineView.setStatusBanner("已删除该条行为记录。")
+                        self.reloadActivityTimeline()
+                    } else {
+                        self.activityTimelineView.setStatusBanner("删除失败：\(res.error ?? "未知错误")", isError: true)
+                    }
+                }
+            }
+        }
+
+        activityTimelineView.onRefreshRequested = { [weak self] in
+            self?.reloadActivityTimeline()
+        }
+
+        activityTimelineView.onFilterChanged = { [weak self] _, _ in
+            self?.reloadActivityTimeline()
+        }
+
+        // 5. 启动时读取配置、拉起本机 Chrome 插件接收端（127.0.0.1:18766）并按开关挂载监听
+        let backend = PythonBridgeBackend(config: config)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let cfgResp = backend.getActivityConfig()
+            let proc = backend.launchWebClipperDaemon(port: cfgResp.state.receiverPort)
+            DispatchQueue.main.async {
+                guard let self else {
+                    proc?.terminate()
+                    return
+                }
+                self.webClipperProcess = proc
+                if cfgResp.ok {
+                    self.currentActivityPrivacy = cfgResp.state
+                    self.activityTimelineView.applyPrivacyState(cfgResp.state)
+                    self.applyActivityMonitorsState(cfgResp.state)
+                }
+            }
+        }
+    }
+
+    private func applyActivityMonitorsState(_ state: ActivityPrivacyState) {
+        if state.clipboardEnabled {
+            clipboardMonitor.start()
+        } else {
+            clipboardMonitor.stop()
+        }
+        windowActivityMonitor.filterMode = state.windowFilterMode
+        windowActivityMonitor.customAllowedApps = state.allowedApps
+        windowActivityMonitor.customExcludedApps = state.excludedApps
+        if state.windowWatchEnabled {
+            windowActivityMonitor.start()
+        } else {
+            windowActivityMonitor.stop()
+        }
+        browserSyncTimer?.invalidate()
+        browserSyncTimer = nil
+        if state.browserSyncEnabled {
+            browserSyncTimer = Timer.scheduledTimer(withTimeInterval: 300.0, repeats: true) { [weak self] _ in
+                self?.triggerBrowserHistorySync(silent: true)
+            }
+        }
+    }
+
+    private func triggerBrowserHistorySync(silent: Bool = false) {
+        if !silent {
+            activityTimelineView.setSyncing(true, message: "正在只读增量同步 Chrome / Safari / Edge 历史记录…")
+        }
+        let backend = PythonBridgeBackend(config: config)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let res = backend.syncBrowserHistory(days: 30)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if !silent {
+                    self.activityTimelineView.setSyncing(false)
+                }
+                if res.ok {
+                    self.currentActivityPrivacy.lastSyncSummary = res.summary
+                    self.activityTimelineView.applyPrivacyState(self.currentActivityPrivacy)
+                    if !silent || res.syncedCount > 0 {
+                        self.activityTimelineView.setStatusBanner(res.summary)
+                        self.reloadActivityTimeline()
+                    }
+                    if !silent && res.summary.contains("完全磁盘访问") {
+                        self.promptFullDiskAccessPermission()
+                    }
+                } else if !silent {
+                    let errMsg = res.error ?? "未知错误"
+                    self.activityTimelineView.setStatusBanner("同步浏览器历史失败：\(errMsg)", isError: true)
+                    if errMsg.contains("Operation not permitted") || errMsg.contains("完全磁盘访问") || errMsg.contains("Permission") {
+                        self.promptFullDiskAccessPermission()
+                    }
+                }
+            }
+        }
+    }
+
+    private func promptFullDiskAccessPermission() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "需要授予「完全磁盘访问权限」以读取浏览器历史"
+        alert.informativeText = "macOS 隐私保护拦截了对 Chrome / Safari 历史数据库的只读访问。\n\n请在打开的「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中勾选「个人数字记忆」，然后重新点击「立即同步浏览器」即可。"
+        alert.addButton(withTitle: "打开系统隐私设置")
+        alert.addButton(withTitle: "稍后再说")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func promptAccessibilityPermissionIfNeeded() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "建议授予「辅助功能」权限以记录具体文档与网页标题"
+        alert.informativeText = "当前未获得 macOS「辅助功能」权限，窗口监听只能记录“在某软件停留 N 秒”，无法知道你正在编辑的具体文档名或浏览的网页标题。\n\n在「系统设置 → 隐私与安全性 → 辅助功能」中勾选「个人数字记忆」即可解锁完整窗口标题记录。"
+        alert.addButton(withTitle: "打开辅助功能设置")
+        alert.addButton(withTitle: "先仅记软件名")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func reloadActivityTimeline(preserveStatus: Bool = false) {
+        let days = activityTimelineView.currentSelectedDays
+        let kind = activityTimelineView.currentSelectedKind
+        let backend = PythonBridgeBackend(config: config)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resp = backend.buildWorkflowSessions(days: days, kindFilter: kind)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if resp.ok {
+                    let msg: String? = preserveStatus
+                        ? nil
+                        : "已聚合成 \(resp.sessions.count) 个做事过程工作流（共 \(resp.totalEvents) 条关联记录，Chrome 扩展端口 127.0.0.1:\(self.currentActivityPrivacy.receiverPort) 已就绪）"
+                    self.activityTimelineView.updateSessions(resp.sessions, statusMessage: msg)
+                } else {
+                    self.activityTimelineView.setStatusBanner("加载过程记忆失败：\(resp.error ?? "未知错误")", isError: true)
+                }
+            }
+        }
+    }
+
+    // MARK: - Timeline & Project Filter
+
+    public func refreshTimelineAndProjects() {
+        let backend = PythonBridgeBackend(config: config)
+        let proj = (selectedProject == "全部项目") ? nil : selectedProject
+        let currentOrder = timelineOrder
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let tl = backend.timeline(project: proj, source: nil, order: currentOrder, limit: 100)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if tl.ok {
+                    self.updateProjectControls(projects: tl.projects)
+                    self.renderTimelineItems(tl.items)
+                } else {
+                    self.timelineCountLabel.stringValue = "加载时间线失败：\(tl.error ?? "未知错误")"
+                }
+            }
+        }
+    }
+
+    private func updateProjectControls(projects: [String]) {
+        availableProjects = projects
+        if selectedProject != "全部项目" && !projects.contains(selectedProject) {
+            selectedProject = "全部项目"
+        }
+
+        projectPopup.removeAllItems()
+        projectPopup.addItem(withTitle: "全部项目")
+        for proj in projects {
+            projectPopup.addItem(withTitle: proj)
+        }
+        projectPopup.selectItem(withTitle: selectedProject)
+
+        // 更新项目快捷标签
+        for view in projectChipsStack.arrangedSubviews {
+            projectChipsStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        guard !projects.isEmpty else {
+            projectChipsStack.isHidden = true
+            return
+        }
+        projectChipsStack.isHidden = false
+
+        let lbl = NSTextField(labelWithString: "项目标签：")
+        lbl.font = NSFont.systemFont(ofSize: 11)
+        lbl.textColor = .secondaryLabelColor
+        projectChipsStack.addArrangedSubview(lbl)
+
+        for tagTitle in ["全部项目"] + projects.prefix(6) {
+            let btn = NSButton(title: tagTitle, target: self, action: #selector(handleProjectChipClicked(_:)))
+            btn.bezelStyle = .inline
+            btn.font = NSFont.systemFont(ofSize: 11, weight: tagTitle == selectedProject ? .semibold : .regular)
+            btn.contentTintColor = tagTitle == selectedProject ? .controlAccentColor : .secondaryLabelColor
+            projectChipsStack.addArrangedSubview(btn)
+        }
+    }
+
+    private func renderTimelineItems(_ items: [TimelineItem]) {
+        for view in timelineListStack.arrangedSubviews {
+            timelineListStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        timelineCountLabel.stringValue = "共 \(items.count) 条（点击任意记录可校验原文引用）"
+
+        if items.isEmpty {
+            let empty = NSTextField(labelWithString: "当前筛选条件下暂无记录。可切换至「授权导入与隐私设置」导入授权目录数据。")
+            empty.font = NSFont.systemFont(ofSize: 12)
+            empty.textColor = .secondaryLabelColor
+            timelineListStack.addArrangedSubview(empty)
+            return
+        }
+
+        for item in items {
+            let sourceName = CandidateMeta.prettySourceName(item.source)
+            let rowTitle = "\(item.timestamp)   |   [\(sourceName)]   |   项目：\(item.project)   |   \(item.id)"
+            let btn = NSButton(title: rowTitle, target: self, action: #selector(handleTimelineItemClicked(_:)))
+            btn.identifier = NSUserInterfaceItemIdentifier(item.id)
+            btn.bezelStyle = .recessed
+            btn.alignment = .left
+            btn.lineBreakMode = .byTruncatingMiddle
+            btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            btn.toolTip = rowTitle
+            btn.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+            btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
+            timelineListStack.addArrangedSubview(btn)
+            btn.widthAnchor.constraint(equalTo: timelineListStack.widthAnchor).isActive = true
+        }
+    }
+
+    // MARK: - Search & Rendering
+
+    private func runSearch(query: String, selectedId: String?, forceAI: Bool = false) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastQuery = trimmed
+        currentSelectedId = selectedId
+
+        if selectedId == nil {
+            lastAskResponse = nil
+        }
+
+        searchButton.isEnabled = false
+        deepAISearchButton.isEnabled = false
+        statusBadge.stringValue = forceAI ? "正在调用 AI 模型深搜与原文校验..." : "检索与证据校验中..."
+        statusBadge.textColor = forceAI ? .systemBlue : .secondaryLabelColor
+
+        let backend = PythonBridgeBackend(config: config)
+        let proj = (selectedId == nil && selectedProject != "全部项目") ? selectedProject : nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let response = backend.search(query: trimmed, selectedId: selectedId, project: proj, forceAI: forceAI)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.searchButton.isEnabled = true
+                self.deepAISearchButton.isEnabled = true
+                self.render(response: response, selectedId: selectedId)
+            }
+        }
+    }
+
+    private func renderIdleState() {
+        statusBadge.stringValue = "就绪 · 离线模式"
+        statusBadge.textColor = .systemBlue
+        metaLabel.stringValue = "M6 免开发依赖正式版 · 支持本地混合检索、文件历史版本、只读 MCP 共享与可选云归档"
+        messageLabel.stringValue = """
+        请输入关键词检索，或点击上方标签页体验完整功能：
+        1. 点击「土豆兄弟」→ 返回 ASK，列出 Codex 与 Antigravity 来源（不泄露正文），点选后校验并展示原文；「黑神话悟空 / 原神」为无记录拒答示例（严格返回 UNKNOWN，绝不编造）。
+        2. 切换至「文件历史」「授权导入」「模型预算」「MCP 共享」「云归档」→ 分别体验版本恢复、多源导入、预算控制、跨工具共享与冷热分层归档。
+        3. 点击下方时间线条目 → 实时按来源 + 项目 + 时间定位并校验原文引用。
+        """
+        clearCandidates()
+        candidatesScrollView.isHidden = true
+        quotePreviewView.isHidden = true
+        quoteViewModeSegmented.isHidden = true
+        resultActionStack.isHidden = true
+    }
+
+    private func render(response: BridgeResponse, selectedId: String?) {
+        clearCandidates()
+        currentQuoteText = ""
+        currentSourceFile = response.sourceFile
+        currentCwd = response.cwd
+        currentSessionId = response.sessionId
+        currentSourceName = response.source
+        let hasFile = (currentSourceFile != nil && !currentSourceFile!.isEmpty)
+        let hasQueryForAI = !lastQuery.isEmpty && (selectedId == nil)
+
+        copyQuoteButton.isHidden = true
+        revealInFinderButton.isHidden = true
+        openFileButton.isHidden = true
+        moreFileActionsButton.isHidden = true
+        deepAISearchButton.isHidden = !hasQueryForAI
+        backToCandidatesButton.isHidden = (lastAskResponse == nil)
+
+        if let guardInfo = response.budgetGuard, guardInfo.intercepted {
+            budgetNoticeLabel.stringValue = "⚠️ \(guardInfo.message)"
+            budgetNoticeLabel.isHidden = false
+        } else {
+            budgetNoticeLabel.stringValue = ""
+            budgetNoticeLabel.isHidden = true
+        }
+
+        switch response.normalizedStatus {
+        case .ask:
+            lastAskResponse = response
+            statusBadge.stringValue = "请选择来源 (ASK)"
+            statusBadge.textColor = .systemOrange
+            let validityHint = response.evidenceValid
+                ? "未选择前不返回正文"
+                : "检测到部分候选原始证据异常 · 请点选具体条目复核"
+            metaLabel.stringValue = "命中 \(response.ids.count) 个候选 · \(validityHint)"
+            let rawQuestion = response.question ?? "检测到多个来源，请选择要校验引用的来源与编号："
+            if rawQuestion.count > 140 || response.displayCandidates.count > 6 {
+                messageLabel.stringValue = "命中 \(response.displayCandidates.count) 条相关记录，请在下方可滚动列表中点选具体来源与编号查看原文引用："
+            } else {
+                messageLabel.stringValue = rawQuestion
+            }
+            quotePreviewView.isHidden = true
+            quoteViewModeSegmented.isHidden = true
+            candidatesScrollView.isHidden = false
+            resultActionStack.isHidden = !hasQueryForAI
+
+            for candidate in response.displayCandidates {
+                let rowButton = makeCandidateButton(candidate: candidate)
+                candidatesStack.addArrangedSubview(rowButton)
+                rowButton.widthAnchor.constraint(equalTo: candidatesStack.widthAnchor).isActive = true
+            }
+            candidatesScrollView.contentView.scroll(to: .zero)
+            candidatesScrollView.reflectScrolledClipView(candidatesScrollView.contentView)
+
+        case .foundValid:
+            statusBadge.stringValue = "证据校验通过 (FOUND)"
+            statusBadge.textColor = .systemGreen
+            let idText = response.ids.first ?? selectedId ?? "-"
+            let sourceText = CandidateMeta.prettySourceName(
+                response.source ?? response.displayCandidates.first?.source ?? CandidateMeta.from(idString: idText).source
+            )
+            let projectText = response.project ?? response.displayCandidates.first?.project ?? "未归类项目"
+            let timeText = response.timestamp ?? response.displayCandidates.first?.timestamp ?? "-"
+            let fullMeta = "来源：\(sourceText)  |  项目：\(projectText)  |  时间：\(timeText)  |  编号：\(idText)  |  evidence_valid = true"
+            metaLabel.stringValue = fullMeta
+            metaLabel.toolTip = fullMeta
+            messageLabel.stringValue = "已完成原始文件字节范围与 SHA-256 摘要校验，可安全引用原文："
+
+            let quote = response.quote ?? ""
+            currentQuoteText = quote
+            quotePreviewView.setMarkdown(quote)
+            candidatesScrollView.isHidden = true
+            quotePreviewView.isHidden = false
+            quoteViewModeSegmented.isHidden = quote.isEmpty
+            copyQuoteButton.isHidden = quote.isEmpty
+            revealInFinderButton.isHidden = !hasFile
+            openFileButton.isHidden = !hasFile && (currentSessionId == nil)
+            if (currentSourceName?.lowercased() == "codex") && (currentSessionId != nil && !currentSessionId!.isEmpty) {
+                openFileButton.title = "在 Codex 中打开"
+            } else {
+                openFileButton.title = "打开文件"
+            }
+            moreFileActionsButton.isHidden = !hasFile && (currentCwd == nil)
+            resultActionStack.isHidden = false
+
+        case .evidenceInvalid:
+            statusBadge.stringValue = "证据已失效 · 拒绝引用"
+            statusBadge.textColor = .systemRed
+            let idText = response.ids.first ?? selectedId ?? "-"
+            metaLabel.stringValue = "编号：\(idText)  |  evidence_valid = false"
+            messageLabel.stringValue = response.reason
+                ?? "该记录的原文内容与登记的证据摘要不一致（可能已被修改或损坏），系统已拒绝展示正文引用。"
+            quotePreviewView.setMarkdown("")
+            candidatesScrollView.isHidden = true
+            quotePreviewView.isHidden = true
+            quoteViewModeSegmented.isHidden = true
+            resultActionStack.isHidden = backToCandidatesButton.isHidden
+
+        case .unknown:
+            if let selectedId, !selectedId.isEmpty {
+                statusBadge.stringValue = "证据已失效 · 拒绝引用 (UNKNOWN)"
+                statusBadge.textColor = .systemRed
+                metaLabel.stringValue = "编号：\(selectedId)  |  status = UNKNOWN  |  evidence_valid = false"
+                messageLabel.stringValue = response.reason
+                    ?? "所选条目（\(selectedId)）的原始证据校验未通过（原始证据文件可能已被修改、损坏或缺失），系统已拒绝引用正文。"
+                quotePreviewView.setMarkdown("")
+                candidatesScrollView.isHidden = true
+                quotePreviewView.isHidden = true
+                quoteViewModeSegmented.isHidden = true
+                resultActionStack.isHidden = backToCandidatesButton.isHidden
+            } else {
+                statusBadge.stringValue = "未知 / 拒绝引用 (UNKNOWN)"
+                statusBadge.textColor = .secondaryLabelColor
+                metaLabel.stringValue = "status = UNKNOWN  |  evidence_valid = false"
+                messageLabel.stringValue = response.reason
+                    ?? "未找到与「\(lastQuery)」相关的可验证记录（记录不存在、未命中当前项目筛选或原始证据失效），系统拒绝猜测与引用。"
+                quotePreviewView.setMarkdown("")
+                candidatesScrollView.isHidden = true
+                quotePreviewView.isHidden = true
+                quoteViewModeSegmented.isHidden = true
+                resultActionStack.isHidden = !hasQueryForAI
+            }
+
+        case .error(let code):
+            statusBadge.stringValue = "后端调用异常 (\(code))"
+            statusBadge.textColor = .systemRed
+            metaLabel.stringValue = "bridge.py 执行失败"
+            messageLabel.stringValue = response.reason ?? "后端返回未知状态：\(code)"
+            quotePreviewView.setMarkdown("")
+            candidatesScrollView.isHidden = true
+            quotePreviewView.isHidden = true
+            quoteViewModeSegmented.isHidden = true
+            resultActionStack.isHidden = true
+        }
+
+        // 展示本次搜索实际使用的检索引擎（纯本地 / 本地 Ollama / 云端 DeepSeek / 预算降级）
+        if let guardInfo = response.budgetGuard {
+            if guardInfo.intercepted {
+                applyEngineBadge(text: "本次检索：纯本地秒搜（预算超限已降级）", color: .systemOrange)
+            } else if guardInfo.effectiveMode == "ollama" {
+                let m = currentModelConfig.ollama.model
+                applyEngineBadge(text: "本次检索：本地 Ollama（\(m)）", color: .systemBlue)
+            } else if guardInfo.effectiveMode == "cloud" {
+                let p = currentModelConfig.cloud.provider
+                let m = currentModelConfig.cloud.model
+                applyEngineBadge(text: "本次检索：云端 \(p)（\(m)）", color: .systemOrange)
+            } else {
+                applyEngineBadge(text: "本次检索：纯本地秒搜（无模型）", color: .systemGreen)
+            }
+        } else {
+            applyEngineBadge(text: "本次检索：纯本地秒搜（无模型）", color: .systemGreen)
+        }
+
+        // 强制同步重算 NSBox 与外层视图布局
+        resultStack.needsLayout = true
+        resultCardBox.needsLayout = true
+        searchTabContainer.needsLayout = true
+        window?.contentView?.needsLayout = true
+        window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func makeCandidateButton(candidate: CandidateMeta) -> NSButton {
+        let sourceLabel = CandidateMeta.prettySourceName(candidate.source)
+        let title: String
+        if let proj = candidate.project, let ts = candidate.timestamp {
+            title = "[\(sourceLabel)]  项目：\(proj)  ·  时间：\(ts)  ·  \(candidate.id)"
+        } else {
+            title = "[\(sourceLabel)]  \(candidate.summary)"
+        }
+        let btn = NSButton(
+            title: title,
+            target: self,
+            action: #selector(handleCandidateSelected(_:))
+        )
+        btn.identifier = NSUserInterfaceItemIdentifier(candidate.id)
+        btn.bezelStyle = .rounded
+        btn.alignment = .left
+        btn.lineBreakMode = .byTruncatingMiddle
+        btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        btn.toolTip = title
+        btn.font = NSFont.systemFont(ofSize: 12)
+        btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
+        return btn
+    }
+
+    private func clearCandidates() {
+        for view in candidatesStack.arrangedSubviews {
+            candidatesStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+    }
+
+    private func showTransientNotice(_ text: String) {
+        metaLabel.stringValue = text
+    }
+
+    private func toggleConfigPanel() {
+        isConfigPanelVisible.toggle()
+        bridgeConfigBox.isHidden = !isConfigPanelVisible
+        toggleBridgeButton.title = isConfigPanelVisible ? "收起路径配置" : "路径配置"
+    }
+
+    // MARK: - Actions
+
+    @objc private func handleModeSegmentChanged() {
+        switchTab(index: modeSegmented.selectedSegment)
+    }
+
+    @objc private func handleSearchClicked() {
+        runSearch(query: searchField.stringValue, selectedId: nil)
+    }
+
+    @objc private func handleQuickChipClicked(_ sender: NSButton) {
+        let query = sender.identifier?.rawValue ?? sender.title
+        searchField.stringValue = query
+        runSearch(query: query, selectedId: nil)
+    }
+
+    @objc private func handleProjectPopupChanged() {
+        selectedProject = projectPopup.titleOfSelectedItem ?? "全部项目"
+        updateProjectControls(projects: availableProjects)
+        refreshTimelineAndProjects()
+        if !lastQuery.isEmpty {
+            runSearch(query: lastQuery, selectedId: nil)
+        }
+    }
+
+    @objc private func handleProjectChipClicked(_ sender: NSButton) {
+        selectedProject = sender.title
+        updateProjectControls(projects: availableProjects)
+        refreshTimelineAndProjects()
+        if !lastQuery.isEmpty {
+            runSearch(query: lastQuery, selectedId: nil)
+        }
+    }
+
+    @objc private func handleRefreshTimeline() {
+        refreshTimelineAndProjects()
+    }
+
+    @objc private func handleToggleTimelineOrder() {
+        timelineOrder = (timelineOrder == "desc") ? "asc" : "desc"
+        timelineOrderButton.title = (timelineOrder == "desc") ? "倒序 ↓" : "正序 ↑"
+        refreshTimelineAndProjects()
+    }
+
+    @objc private func handleTimelineItemClicked(_ sender: NSButton) {
+        guard let selectedId = sender.identifier?.rawValue, !selectedId.isEmpty else { return }
+        runSearch(query: lastQuery, selectedId: selectedId)
+    }
+
+    @objc private func handleCandidateSelected(_ sender: NSButton) {
+        guard let selectedId = sender.identifier?.rawValue, !selectedId.isEmpty else { return }
+        runSearch(query: lastQuery, selectedId: selectedId)
+    }
+
+    @objc private func handleQuoteViewModeChanged() {
+        quotePreviewView.setPreviewMode(quoteViewModeSegmented.selectedSegment == 0)
+    }
+
+    @objc private func handleCopyQuote() {
+        guard !currentQuoteText.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(currentQuoteText, forType: .string)
+        showTransientNotice("已复制原文引用到剪贴板")
+    }
+
+    @objc private func handleRevealInFinder() {
+        guard let path = currentSourceFile, !path.isEmpty else { return }
+        let url = URL(fileURLWithPath: path)
+        if FileManager.default.fileExists(atPath: path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            showTransientNotice("原始文件不存在：\(path)")
+        }
+    }
+
+    @objc private func handleOpenSourceFile() {
+        // Codex 会话优先尝试 codex://threads/<session_id> 跳转 Codex 桌面端对应对话
+        if let src = currentSourceName?.lowercased(), src == "codex",
+           let sid = currentSessionId, !sid.isEmpty,
+           let deepLink = URL(string: "codex://threads/\(sid)"),
+           NSWorkspace.shared.open(deepLink) {
+            return
+        }
+        guard let path = currentSourceFile, !path.isEmpty else { return }
+        let url = URL(fileURLWithPath: path)
+        if FileManager.default.fileExists(atPath: path) {
+            NSWorkspace.shared.open(url)
+        } else {
+            showTransientNotice("原始文件不存在：\(path)")
+        }
+    }
+
+    @objc private func handleShowMoreFileActions(_ sender: NSButton) {
+        let menu = NSMenu(title: "文件操作")
+
+        if let path = currentSourceFile, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+            let fileURL = URL(fileURLWithPath: path)
+
+            let openItem = NSMenuItem(title: "用默认应用打开原文件", action: #selector(handleOpenRawFileOnly), keyEquivalent: "")
+            openItem.target = self
+            menu.addItem(openItem)
+
+            // 打开方式子菜单（仿 Finder 右键）
+            let openWithItem = NSMenuItem(title: "打开方式", action: nil, keyEquivalent: "")
+            let subMenu = NSMenu(title: "打开方式")
+            let apps = NSWorkspace.shared.urlsForApplications(toOpen: fileURL)
+            if apps.isEmpty {
+                let empty = NSMenuItem(title: "无可用应用", action: nil, keyEquivalent: "")
+                empty.isEnabled = false
+                subMenu.addItem(empty)
+            } else {
+                for appURL in apps.prefix(10) {
+                    let appName = appURL.deletingPathExtension().lastPathComponent
+                    let item = NSMenuItem(title: appName, action: #selector(handleOpenWithApp(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = appURL
+                    subMenu.addItem(item)
+                }
+            }
+            openWithItem.submenu = subMenu
+            menu.addItem(openWithItem)
+
+            menu.addItem(.separator())
+
+            let copyPathItem = NSMenuItem(title: "复制文件路径", action: #selector(handleCopyFilePath), keyEquivalent: "")
+            copyPathItem.target = self
+            menu.addItem(copyPathItem)
+
+            let revealItem = NSMenuItem(title: "在 Finder 中显示", action: #selector(handleRevealInFinder), keyEquivalent: "")
+            revealItem.target = self
+            menu.addItem(revealItem)
+        }
+
+        let folderPath = (currentCwd?.isEmpty == false ? currentCwd : (currentSourceFile.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }))
+        if let folder = folderPath, FileManager.default.fileExists(atPath: folder) {
+            let openDirItem = NSMenuItem(title: "打开所属项目文件夹", action: #selector(handleOpenProjectFolder), keyEquivalent: "")
+            openDirItem.target = self
+            menu.addItem(openDirItem)
+        }
+
+        if let sid = currentSessionId, !sid.isEmpty {
+            let codexItem = NSMenuItem(title: "在 Codex 中打开对话", action: #selector(handleOpenInCodex), keyEquivalent: "")
+            codexItem.target = self
+            menu.addItem(codexItem)
+        }
+
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc private func handleOpenRawFileOnly() {
+        guard let path = currentSourceFile, FileManager.default.fileExists(atPath: path) else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    @objc private func handleOpenWithApp(_ sender: NSMenuItem) {
+        guard let appURL = sender.representedObject as? URL,
+              let path = currentSourceFile, FileManager.default.fileExists(atPath: path) else { return }
+        let fileURL = URL(fileURLWithPath: path)
+        let cfg = NSWorkspace.OpenConfiguration()
+        NSWorkspace.shared.open([fileURL], withApplicationAt: appURL, configuration: cfg, completionHandler: nil)
+    }
+
+    @objc private func handleCopyFilePath() {
+        guard let path = currentSourceFile, !path.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+        showTransientNotice("已复制文件路径：\(path)")
+    }
+
+    @objc private func handleOpenProjectFolder() {
+        let folder = (currentCwd?.isEmpty == false ? currentCwd : currentSourceFile.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path })
+        guard let folder, FileManager.default.fileExists(atPath: folder) else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: folder))
+    }
+
+    @objc private func handleOpenInCodex() {
+        guard let sid = currentSessionId, !sid.isEmpty,
+              let url = URL(string: "codex://threads/\(sid)") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func handleDeepAISearch() {
+        let q = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryToRun = q.isEmpty ? lastQuery : q
+        guard !queryToRun.isEmpty else { return }
+        runSearch(query: queryToRun, selectedId: nil, forceAI: true)
+    }
+
+    @objc private func handleBackToCandidates() {
+        guard let ask = lastAskResponse else { return }
+        currentSelectedId = nil
+        render(response: ask, selectedId: nil)
+    }
+
+    @objc private func handleOpenEvidenceDirClicked() {
+        revealEvidenceDirectory()
+    }
+
+    @objc private func handleToggleConfigPanel() {
+        toggleConfigPanel()
+    }
+
+    @objc private func handleBrowseBridge() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择 bridge.py"
+        if panel.runModal() == .OK, let url = panel.url {
+            bridgePathField.stringValue = url.path
+        }
+    }
+
+    @objc private func handleBrowseDB() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择本地 SQLite 库文件"
+        if panel.runModal() == .OK, let url = panel.url {
+            dbPathField.stringValue = url.path
+        }
+    }
+
+    @objc private func handleSaveBridgeConfig() {
+        let py = pythonPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let br = bridgePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let db = dbPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        config.pythonPath = py.isEmpty ? BridgeConfig.detectDefaultPythonPath() : py
+        config.bridgeScriptPath = br.isEmpty ? BridgeConfig.bundledBridgeScriptPath() : br
+        config.databasePath = db.isEmpty ? BridgeConfig.defaultDatabasePath() : db
+        config.save()
+        refreshConfigUI()
+        smartReviewView.updateBridgeConfig(config)
+        fileHistoryView.updateBridgeConfig(config)
+        importSettingsView.updateBridgeConfig(config)
+        modelBudgetSettingsView.updateBridgeConfig(config)
+        mcpSettingsView.updateBridgeConfig(config)
+        cloudArchiveView.updateBridgeConfig(config)
+        onConfigChanged?(config)
+        bootstrapDatabaseInBackground()
+        showTransientNotice("已更新真实后端路径配置")
+    }
+
+    @objc private func handleRestoreDefaults() {
+        config = BridgeConfig.resetSavedToBundledDefaults()
+        refreshConfigUI()
+        smartReviewView.updateBridgeConfig(config)
+        fileHistoryView.updateBridgeConfig(config)
+        importSettingsView.updateBridgeConfig(config)
+        modelBudgetSettingsView.updateBridgeConfig(config)
+        mcpSettingsView.updateBridgeConfig(config)
+        cloudArchiveView.updateBridgeConfig(config)
+        onConfigChanged?(config)
+        bootstrapDatabaseInBackground()
+        showTransientNotice("已恢复默认包内 bridge.py 与数据目录")
+    }
+
+    @objc private func handleQuitClicked() {
+        NSApp.terminate(nil)
+    }
+
+    // MARK: - NSTextFieldDelegate & NSWindowDelegate
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            handleSearchClicked()
+            return true
+        }
+        return false
+    }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        stopResourceMonitoring()
+        sender.orderOut(nil)
+        return false
+    }
+
+    public func windowDidMiniaturize(_ notification: Notification) {
+        stopResourceMonitoring()
+    }
+
+    public func windowDidDeminiaturize(_ notification: Notification) {
+        startResourceMonitoring()
+    }
+
+    // MARK: - 标题栏常驻实时资源监控（零子进程，纯 Mach/POSIX 轻量采样）
+
+    private func setupTitlebarResourceMonitor() {
+        guard let window else { return }
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .trailing
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 356, height: 28))
+        let pill = NSView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 6
+        pill.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
+        pill.layer?.borderWidth = 0.5
+        pill.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
+        self.resourceMonitorPill = pill
+
+        resourceMonitorLabel.translatesAutoresizingMaskIntoConstraints = false
+        resourceMonitorLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        resourceMonitorLabel.textColor = .secondaryLabelColor
+        resourceMonitorLabel.lineBreakMode = .byTruncatingTail
+        resourceMonitorLabel.alignment = .right
+
+        pill.addSubview(resourceMonitorLabel)
+        container.addSubview(pill)
+        NSLayoutConstraint.activate([
+            pill.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            pill.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 4),
+            pill.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            pill.heightAnchor.constraint(equalToConstant: 20),
+
+            resourceMonitorLabel.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 8),
+            resourceMonitorLabel.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
+            resourceMonitorLabel.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+        ])
+
+        accessory.view = container
+        window.addTitlebarAccessoryViewController(accessory)
+    }
+
+    private func startResourceMonitoring() {
+        sampleAndRenderResourceMonitor(forceDiskRescan: true)
+        guard resourceMonitorTimer == nil else { return }
+        let timer = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
+            self?.sampleAndRenderResourceMonitor(forceDiskRescan: false)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        resourceMonitorTimer = timer
+    }
+
+    private func stopResourceMonitoring() {
+        resourceMonitorTimer?.invalidate()
+        resourceMonitorTimer = nil
+    }
+
+    private func sampleAndRenderResourceMonitor(forceDiskRescan: Bool) {
+        let now = CFAbsoluteTimeGetCurrent()
+        let cpuPct = sampleProcessCPUPercent(now: now)
+        let memMB = samplePhysicalMemoryMB()
+
+        if forceDiskRescan || (now - lastDiskScanWallTime) >= 30.0 {
+            lastDiskScanWallTime = now
+            let dataDir = URL(fileURLWithPath: config.databasePath).deletingLastPathComponent()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let bytes = Self.directoryByteSize(at: dataDir)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.cachedDiskBytes = bytes
+                    self.renderResourceMonitorText(cpuPct: cpuPct, memMB: memMB)
+                }
+            }
+        }
+        renderResourceMonitorText(cpuPct: cpuPct, memMB: memMB)
+    }
+
+    private func renderResourceMonitorText(cpuPct: Double, memMB: Double) {
+        let cpuStr = String(format: "%.1f%%", cpuPct)
+        let memStr = String(format: "%.0f MB", memMB)
+        let diskStr = Self.formatCompactBytes(cachedDiskBytes)
+        let costStr = String(format: "¥%.2f", cachedMonthlySpendCny)
+
+        resourceMonitorLabel.stringValue = "CPU \(cpuStr) · 内存 \(memStr) · 磁盘 \(diskStr) · 本月 \(costStr)"
+
+        let withinTarget = (cpuPct < 5.0 && memMB < 500.0)
+        resourceMonitorLabel.textColor = withinTarget ? .secondaryLabelColor : .systemOrange
+        resourceMonitorPill?.layer?.backgroundColor = (
+            withinTarget
+                ? NSColor.systemGreen.withAlphaComponent(0.09)
+                : NSColor.systemOrange.withAlphaComponent(0.14)
+        ).cgColor
+
+        let statusText = (cpuPct < 1.0 && memMB < 500.0) ? "空闲达标" : (withinTarget ? "正常运行" : "偏高")
+        resourceMonitorLabel.toolTip = """
+        个人数字记忆 · 实时资源监控（每 3 秒轻量采样，隐藏窗口自动暂停）
+        • 进程 CPU：\(cpuStr)（空闲目标 < 1%）
+        • 物理内存：\(memStr)（常驻目标 < 500 MB）
+        • 本地数据占用：\(diskStr)（数据库与版本热仓）
+        • 本月云端费用：\(costStr)
+        • 当前状态：\(statusText)
+        """
+    }
+
+    private func sampleProcessCPUPercent(now: CFAbsoluteTime) -> Double {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return 0.0 }
+        let userSec = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000.0
+        let sysSec = Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000.0
+        let totalCpu = userSec + sysSec
+        defer {
+            lastCpuSeconds = totalCpu
+            lastCpuSampleWallTime = now
+        }
+        guard lastCpuSampleWallTime > 0 else { return 0.0 }
+        let dt = now - lastCpuSampleWallTime
+        guard dt > 0.05 else { return 0.0 }
+        let deltaCpu = max(0.0, totalCpu - lastCpuSeconds)
+        return min(999.9, (deltaCpu / dt) * 100.0)
+    }
+
+    private func samplePhysicalMemoryMB() -> Double {
+        var vmInfo = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<natural_t>.stride)
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &vmInfo) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        if kr == KERN_SUCCESS {
+            return Double(vmInfo.phys_footprint) / (1024.0 * 1024.0)
+        }
+        return 0.0
+    }
+
+    private static func directoryByteSize(at dir: URL) -> UInt64 {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: UInt64 = 0
+        for case let fileURL as URL in enumerator {
+            if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true,
+               let sz = values.fileSize, sz > 0 {
+                total += UInt64(sz)
+            }
+        }
+        return total
+    }
+
+    private static func formatCompactBytes(_ bytes: UInt64) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        let kb = Double(bytes) / 1024.0
+        if kb < 1024.0 { return String(format: "%.0f KB", kb) }
+        let mb = kb / 1024.0
+        if mb < 1024.0 { return String(format: "%.1f MB", mb) }
+        return String(format: "%.2f GB", mb / 1024.0)
+    }
+}
+
+private final class FlippedContainerView: NSView {
+    override var isFlipped: Bool { true }
+}

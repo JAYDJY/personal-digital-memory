@@ -1,0 +1,332 @@
+{
+  "generated_at": "2026-12-29T19:44:15Z",
+  "environment": {
+    "python_version": "3.14.5",
+    "sqlite_version": "3.54.1",
+    "platform": "macOS-27.4-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "capabilities": {
+      "offline_core": true,
+      "pinyin_backend": "builtin_stdlib",
+      "fuzzy_backend": "builtin_stdlib",
+      "vector_backend": "disabled_or_offline",
+      "has_pypinyin": false,
+      "has_rapidfuzz": false,
+      "ollama_embedding_available": false
+    }
+  },
+  "scales": [
+    {
+      "scale": 1000,
+      "records_inserted": 1000,
+      "db_size_kb_with_fts": 2940.0,
+      "import_seconds": 0.0088,
+      "import_throughput_rps": 113601.4,
+      "fts_index_build_ms": 92.14,
+      "baseline_fetchall": {
+        "count": 24,
+        "p50_ms": 72.826,
+        "p95_ms": 249.576,
+        "p99_ms": 283.439,
+        "max_ms": 292.124,
+        "mean_ms": 118.497
+      },
+      "optimized_fts5": {
+        "count": 72,
+        "p50_ms": 0.82,
+        "p95_ms": 29.936,
+        "p99_ms": 35.376,
+        "max_ms": 35.501,
+        "mean_ms": 3.415
+      },
+      "speedup": {
+        "p50": 88.81,
+        "p95": 8.34
+      },
+      "equivalence_ok": true,
+      "equivalence_mismatches": [],
+      "category_breakdown": {
+        "exact_zh": {
+          "baseline_p50_ms": 72.541,
+          "optimized_p50_ms": 0.638,
+          "speedup_p50": 113.7
+        },
+        "exact_nl": {
+          "baseline_p50_ms": 72.675,
+          "optimized_p50_ms": 0.718,
+          "speedup_p50": 101.22
+        },
+        "bilingual": {
+          "baseline_p50_ms": 72.941,
+          "optimized_p50_ms": 0.829,
+          "speedup_p50": 87.99
+        },
+        "id_exact": {
+          "baseline_p50_ms": 2.204,
+          "optimized_p50_ms": 0.628,
+          "speedup_p50": 3.51
+        },
+        "source_scoped": {
+          "baseline_p50_ms": 39.206,
+          "optimized_p50_ms": 0.654,
+          "speedup_p50": 59.95
+        },
+        "conflict_ask": {
+          "baseline_p50_ms": 72.672,
+          "optimized_p50_ms": 0.825,
+          "speedup_p50": 88.09
+        },
+        "pinyin_full": {
+          "baseline_p50_ms": 181.184,
+          "optimized_p50_ms": 29.877,
+          "speedup_p50": 6.06
+        },
+        "pinyin_init": {
+          "baseline_p50_ms": 156.273,
+          "optimized_p50_ms": 0.879,
+          "speedup_p50": 177.78
+        },
+        "typo_zh": {
+          "baseline_p50_ms": 273.243,
+          "optimized_p50_ms": 0.904,
+          "speedup_p50": 302.26
+        },
+        "typo_en": {
+          "baseline_p50_ms": 213.12,
+          "optimized_p50_ms": 0.834,
+          "speedup_p50": 255.54
+        },
+        "unknown": {
+          "baseline_p50_ms": 219.283,
+          "optimized_p50_ms": 0.563,
+          "speedup_p50": 389.49
+        }
+      }
+    },
+    {
+      "scale": 5000,
+      "records_inserted": 5000,
+      "db_size_kb_with_fts": 15892.0,
+      "import_seconds": 0.0371,
+      "import_throughput_rps": 134859.3,
+      "fts_index_build_ms": 549.41,
+      "baseline_fetchall": {
+        "count": 24,
+        "p50_ms": 417.72,
+        "p95_ms": 1435.362,
+        "p99_ms": 1663.512,
+        "max_ms": 1724.387,
+        "mean_ms": 679.604
+      },
+      "optimized_fts5": {
+        "count": 72,
+        "p50_ms": 1.187,
+        "p95_ms": 36.912,
+        "p99_ms": 44.41,
+        "max_ms": 45.112,
+        "mean_ms": 4.435
+      },
+      "speedup": {
+        "p50": 351.91,
+        "p95": 38.89
+      },
+      "equivalence_ok": true,
+      "equivalence_mismatches": [],
+      "category_breakdown": {
+        "exact_zh": {
+          "baseline_p50_ms": 440.895,
+          "optimized_p50_ms": 0.981,
+          "speedup_p50": 449.43
+        },
+        "exact_nl": {
+          "baseline_p50_ms": 383.131,
+          "optimized_p50_ms": 1.004,
+          "speedup_p50": 381.6
+        },
+        "bilingual": {
+          "baseline_p50_ms": 405.502,
+          "optimized_p50_ms": 1.226,
+          "speedup_p50": 330.75
+        },
+        "id_exact": {
+          "baseline_p50_ms": 11.468,
+          "optimized_p50_ms": 1.402,
+          "speedup_p50": 8.18
+        },
+        "source_scoped": {
+          "baseline_p50_ms": 218.959,
+          "optimized_p50_ms": 0.934,
+          "speedup_p50": 234.43
+        },
+        "conflict_ask": {
+          "baseline_p50_ms": 404.98,
+          "optimized_p50_ms": 1.136,
+          "speedup_p50": 356.5
+        },
+        "pinyin_full": {
+          "baseline_p50_ms": 1025.888,
+          "optimized_p50_ms": 36.883,
+          "speedup_p50": 27.81
+        },
+        "pinyin_init": {
+          "baseline_p50_ms": 892.888,
+          "optimized_p50_ms": 1.315,
+          "speedup_p50": 679.0
+        },
+        "typo_zh": {
+          "baseline_p50_ms": 1592.049,
+          "optimized_p50_ms": 1.255,
+          "speedup_p50": 1268.56
+        },
+        "typo_en": {
+          "baseline_p50_ms": 1221.637,
+          "optimized_p50_ms": 1.245,
+          "speedup_p50": 981.23
+        },
+        "unknown": {
+          "baseline_p50_ms": 1280.055,
+          "optimized_p50_ms": 1.132,
+          "speedup_p50": 1130.79
+        }
+      }
+    },
+    {
+      "scale": 10000,
+      "records_inserted": 10000,
+      "db_size_kb_with_fts": 30124.0,
+      "import_seconds": 0.0849,
+      "import_throughput_rps": 117779.2,
+      "fts_index_build_ms": 1018.07,
+      "baseline_fetchall": {
+        "count": 24,
+        "p50_ms": 871.593,
+        "p95_ms": 2623.654,
+        "p99_ms": 2899.641,
+        "max_ms": 2973.507,
+        "mean_ms": 1303.387
+      },
+      "optimized_fts5": {
+        "count": 72,
+        "p50_ms": 1.207,
+        "p95_ms": 35.574,
+        "p99_ms": 44.751,
+        "max_ms": 45.523,
+        "mean_ms": 4.476
+      },
+      "speedup": {
+        "p50": 722.12,
+        "p95": 73.75
+      },
+      "equivalence_ok": true,
+      "equivalence_mismatches": [],
+      "category_breakdown": {
+        "exact_zh": {
+          "baseline_p50_ms": 866.822,
+          "optimized_p50_ms": 1.02,
+          "speedup_p50": 849.83
+        },
+        "exact_nl": {
+          "baseline_p50_ms": 864.284,
+          "optimized_p50_ms": 1.15,
+          "speedup_p50": 751.55
+        },
+        "bilingual": {
+          "baseline_p50_ms": 822.14,
+          "optimized_p50_ms": 1.394,
+          "speedup_p50": 589.77
+        },
+        "id_exact": {
+          "baseline_p50_ms": 21.785,
+          "optimized_p50_ms": 1.955,
+          "speedup_p50": 11.14
+        },
+        "source_scoped": {
+          "baseline_p50_ms": 549.818,
+          "optimized_p50_ms": 1.007,
+          "speedup_p50": 546.0
+        },
+        "conflict_ask": {
+          "baseline_p50_ms": 792.87,
+          "optimized_p50_ms": 1.166,
+          "speedup_p50": 679.99
+        },
+        "pinyin_full": {
+          "baseline_p50_ms": 1941.421,
+          "optimized_p50_ms": 35.287,
+          "speedup_p50": 55.02
+        },
+        "pinyin_init": {
+          "baseline_p50_ms": 1609.909,
+          "optimized_p50_ms": 1.356,
+          "speedup_p50": 1187.25
+        },
+        "typo_zh": {
+          "baseline_p50_ms": 2812.928,
+          "optimized_p50_ms": 1.366,
+          "speedup_p50": 2059.24
+        },
+        "typo_en": {
+          "baseline_p50_ms": 2157.463,
+          "optimized_p50_ms": 1.248,
+          "speedup_p50": 1728.74
+        },
+        "unknown": {
+          "baseline_p50_ms": 2397.542,
+          "optimized_p50_ms": 1.074,
+          "speedup_p50": 2232.35
+        }
+      }
+    }
+  ],
+  "version_snapshot_and_diff": {
+    "backend": "local_cas",
+    "revisions_captured": 4,
+    "capture_latency": {
+      "count": 3,
+      "p50_ms": 1.223,
+      "p95_ms": 1.387,
+      "p99_ms": 1.401,
+      "max_ms": 1.405,
+      "mean_ms": 1.258
+    },
+    "diff_latency": {
+      "count": 20,
+      "p50_ms": 0.227,
+      "p95_ms": 0.368,
+      "p99_ms": 2.302,
+      "max_ms": 2.785,
+      "mean_ms": 0.351
+    },
+    "diff_sample": {
+      "kind": "text",
+      "added_lines": 16,
+      "removed_lines": 16
+    }
+  },
+  "m5_gdrive_e2e_timeliness": [
+    {
+      "operation": "安全释放本地热副本 (release_local_hot_copy)",
+      "before_range_s": "~10.0s",
+      "before_mid_s": 10.0,
+      "after_s": 0.906,
+      "speedup_label": "~11.0x",
+      "optimization_mechanism": "已通过 SHA-256 完整回读校验（verified=1）的版本免重复发起远端 snapshots 往返，纯本地 Restic forget/CAS 释放并保留 SQLite 索引"
+    },
+    {
+      "operation": "云端同步回本地 (sync_from_cloud / restore)",
+      "before_range_s": "~12-15s",
+      "before_mid_s": 13.5,
+      "after_s": 2.247,
+      "speedup_label": "~6.0x",
+      "optimization_mechanism": "cloud_proxy.py 长驻 rclone serve restic 复用 HTTP/2 连接与 /config /keys /index /snapshots 内存缓存 + 只读 --no-lock 免远程锁往返"
+    },
+    {
+      "operation": "另存为按需取回 (retrieve_from_cloud)",
+      "before_range_s": "~10-14s",
+      "before_mid_s": 12.0,
+      "after_s": 1.543,
+      "speedup_label": "~7-9x",
+      "optimization_mechanism": "cloud_proxy.py 元数据缓存命中 + 单次 --no-lock restore 直取 /data/* 并实时校验 SHA-256，省去冷启动 OAuth/TLS 与前置 snapshots 握手"
+    }
+  ]
+}

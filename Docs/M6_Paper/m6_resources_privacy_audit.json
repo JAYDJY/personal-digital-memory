@@ -1,0 +1,218 @@
+{
+  "generated_at": "2026-12-29T19:43:52Z",
+  "resource_benchmark": {
+    "measured_at": "2026-12-29T19:43:28Z",
+    "environment": {
+      "platform": "macOS-27.4-arm64-arm-64bit",
+      "machine": "arm64",
+      "python_version": "3.9.6",
+      "app_live_sampled": true,
+      "app_bundle_size_mb": 2.56
+    },
+    "idle_phase": {
+      "duration_sec": 60,
+      "sample_count": 61,
+      "avg_cpu_pct": 0.0,
+      "p95_cpu_pct": 0.0,
+      "max_cpu_pct": 0.0,
+      "avg_rss_mb": 221.85,
+      "max_rss_mb": 222.45,
+      "mcp_daemon_avg_rss_mb": 23.31,
+      "native_app_avg_rss_mb": 198.54,
+      "meets_cpu_target_lt_1pct": true,
+      "meets_rss_target_lt_500mb": true
+    },
+    "active_phase": {
+      "sample_count": 10,
+      "queries_executed": 20,
+      "snapshots_executed": 3,
+      "peak_cpu_pct": 20.4,
+      "peak_rss_mb": 240.92,
+      "query_latency_p50_ms": 4.24,
+      "query_latency_p95_ms": 10.656,
+      "query_latency_max_ms": 11.72,
+      "snapshot_avg_ms": 819.61
+    },
+    "disk_and_dedup": {
+      "files_count": 5,
+      "versions_per_file": 5,
+      "total_versions_captured": 25,
+      "backend": "restic",
+      "raw_total_bytes": 844475,
+      "raw_total_kb": 824.68,
+      "repo_disk_bytes": 125278,
+      "repo_disk_kb": 122.34,
+      "sqlite_db_bytes": 81920,
+      "sqlite_db_kb": 80.0,
+      "dedup_ratio": 6.741,
+      "space_saving_pct": 85.16,
+      "scan_latencies_ms": [
+        8433.07,
+        3893.31,
+        3784.06,
+        3785.45,
+        3824.15
+      ],
+      "scan_avg_ms": 4744.01
+    },
+    "offline_cost": {
+      "total_calls": 0,
+      "total_cost_cny": 0.0,
+      "formatted": "¥0.00",
+      "is_zero_cost": true
+    }
+  },
+  "sample_csv": "m6_resource_samples.csv",
+  "privacy_security_audit": {
+    "audited_at": "2026-12-29T19:41:54Z",
+    "total_checks": 7,
+    "passed_checks": 7,
+    "all_passed": true,
+    "checks": [
+      {
+        "id": "no_screen_capture_no_full_disk_scan",
+        "title": "默认不录屏、不扫全盘",
+        "passed": true,
+        "evidence": {
+          "scanned_source_files": 39,
+          "screen_capture_api_hits": [],
+          "default_watch_enabled": false,
+          "default_authorized_dirs": [],
+          "empty_dir_scan_captured_count": 0
+        }
+      },
+      {
+        "id": "offline_and_zero_budget_zero_egress",
+        "title": "离线与零预算零外发",
+        "passed": true,
+        "evidence": {
+          "default_cloud_enabled": false,
+          "offline_mode_cloud_blocked": true,
+          "offline_reason": "offline_mode_locked",
+          "zero_budget_blocked": true,
+          "zero_budget_reason": "per_call_budget_exceeded",
+          "recorded_total_calls": 0,
+          "recorded_total_cost_cny": 0.0
+        }
+      },
+      {
+        "id": "ollama_loopback_lock_and_keep_alive_zero",
+        "title": "Ollama 回环锁死与 keep_alive=0",
+        "passed": true,
+        "evidence": {
+          "default_ollama_url": "http://127.0.0.1:11434",
+          "default_keep_alive": "0",
+          "loopback_urls_allowed": true,
+          "external_urls_rejected": true,
+          "saved_url_after_external_attempt": "http://127.0.0.1:11434",
+          "connection_test_external_rejected": true
+        }
+      },
+      {
+        "id": "no_plaintext_cloud_secrets_in_sqlite_or_logs",
+        "title": "云端密钥不落明文 SQLite 与日志",
+        "passed": true,
+        "evidence": {
+          "cloud_config_stripped_or_rejected_sensitive_keys": true,
+          "sqlite_binary_scan_leak_count": 0,
+          "sanitized_log_leak_count": 0,
+          "sanitized_log_sample": "upload failed: Authorization=***REDACTED*** ***REDACTED*** password=***REDACTED*** api_key=***REDACTED***"
+        }
+      },
+      {
+        "id": "capture_vs_upload_whitelist_isolation",
+        "title": "采集与上传白名单彻底隔离",
+        "passed": true,
+        "evidence": {
+          "captured_local_versions": 2,
+          "default_cloud_off_and_empty_whitelist": true,
+          "unauthorized_dir_enqueue_rejected": true,
+          "authorized_dir_queued_offline": true,
+          "uploaded_count_after_whitelist_revoke": 0,
+          "remote_dir_empty_after_revoke": true
+        }
+      },
+      {
+        "id": "no_release_before_cloud_verify",
+        "title": "未校验禁止释放热副本与冷数据安全取回",
+        "passed": true,
+        "evidence": {
+          "upload_ok": true,
+          "unverified_release_blocked": true,
+          "unverified_block_reason": "云端快照尚未通过完整性与回读校验（verified=False），坚决拒绝释放本地热副本！请先执行 verify_cloud_archive。",
+          "cloud_verify_ok": true,
+          "verified_release_ok": true,
+          "cold_index_offline_searchable": true,
+          "retrieve_sha256_match": true
+        }
+      },
+      {
+        "id": "mcp_readonly_project_isolation_and_live_revoke",
+        "title": "MCP 只读、项目隔离与实时撤权",
+        "passed": true,
+        "evidence": {
+          "exposed_tools": [
+            "memory_get_evidence",
+            "memory_list_projects",
+            "memory_search",
+            "memory_timeline"
+          ],
+          "all_tools_readonly_annotations": true,
+          "denied_when_disabled": true,
+          "authorized_project_hit_and_verified": true,
+          "unauthorized_and_wildcard_rejected": true,
+          "live_revoke_without_restart": true
+        }
+      }
+    ]
+  },
+  "cloud_proxy_latency_benchmark": {
+    "available": true,
+    "restic_version": "restic 0.20.0 compiled with go1.27.4 on darwin/arm64",
+    "rclone_version": "rclone v1.76.1",
+    "rounds": 5,
+    "direct_cold_rclone": {
+      "snapshots_ms": [
+        715.59,
+        711.58,
+        723.74,
+        729.37,
+        721.05
+      ],
+      "snapshots_avg_ms": 720.27,
+      "dump_ms": [
+        717.07,
+        716.55,
+        742.12,
+        755.51,
+        725.28
+      ],
+      "dump_avg_ms": 731.31
+    },
+    "cloud_proxy_cached": {
+      "snapshots_ms": [
+        707.36,
+        710.29,
+        687.54,
+        679.18,
+        686.0
+      ],
+      "snapshots_avg_ms": 694.07,
+      "dump_ms": [
+        705.49,
+        743.94,
+        685.78,
+        680.63,
+        882.22
+      ],
+      "dump_avg_ms": 739.61,
+      "sha256_all_verified": true
+    },
+    "improvement": {
+      "snapshots_reduction_pct": 3.64,
+      "dump_reduction_pct": -1.13,
+      "snapshots_speedup_x": 1.04,
+      "dump_speedup_x": 0.99
+    }
+  }
+}

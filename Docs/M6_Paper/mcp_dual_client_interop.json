@@ -1,0 +1,474 @@
+{
+  "tested_at": "2026-12-29T19:46:25Z",
+  "all_passed": true,
+  "ground_truth": {
+    "target_project": "土豆兄弟",
+    "target_record_id": "Codex:1",
+    "file_slice_sha256": "a2a39821340889fd43ac51eab715eba823925b165637e7a081ff190ae8cac537",
+    "db_sha256_matches_file": true,
+    "quote": "Brotato"
+  },
+  "gemini_cli_environment_probe": {
+    "installed": true,
+    "binary": "/opt/homebrew/bin/gemini",
+    "version": "0.71.1",
+    "mcp_config_discovered": true,
+    "note": "Google 服务端已将个人版 Gemini Code Assist 迁移至 Antigravity 套件（agy），故本机真实大模型侧 MCP 互通与实时撤权由官方继任客户端 Antigravity CLI (agy) 完成实测。"
+  },
+  "client_1_antigravity_cli": {
+    "client_type": "real_antigravity_cli",
+    "binary": "/opt/homebrew/bin/agy",
+    "version": "1.6.4",
+    "isolation_mode": "temporary workspace .agents/plugins/pdm-m6-dual/mcp_config.json + --no-server (user global config untouched)",
+    "authorized_hit_ok": true,
+    "authorized_parsed_result": {
+      "status": "FOUND",
+      "ids": [
+        "Codex:1"
+      ],
+      "quote": "Brotato",
+      "evidence_valid": true,
+      "sha256": "a2a39821340889fd43ac51eab715eba823925b165637e7a081ff190ae8cac537",
+      "project": "土豆兄弟"
+    },
+    "authorized_run_log": {
+      "ok": true,
+      "returncode": 0,
+      "elapsed_ms": 20744.98,
+      "conversation_id": "944abfbc-0bd2-493b-96e3-c4e2e9ff1453",
+      "status": "SUCCESS",
+      "response_text": "{\"status\": \"FOUND\", \"ids\": [\"Codex:1\"], \"quote\": \"Brotato\", \"evidence_valid\": true, \"sha256\": \"a2a39821340889fd43ac51eab715eba823925b165637e7a081ff190ae8cac537\", \"project\": \"土豆兄弟\"}\n",
+      "stderr_tail": ""
+    },
+    "live_revoke_ok": true,
+    "live_revoke_parsed_result": {
+      "denied": true,
+      "error_code": "MCP_DISABLED",
+      "reason": "MCP 共享服务当前已关闭，拒绝读取证据。"
+    },
+    "live_revoke_run_log": {
+      "ok": true,
+      "returncode": 0,
+      "elapsed_ms": 25607.93,
+      "conversation_id": "afdef190-9870-4dad-baa9-3c8df12dfb16",
+      "status": "SUCCESS",
+      "response_text": "{\"denied\": true, \"error_code\": \"MCP_DISABLED\", \"reason\": \"MCP 共享服务当前已关闭，拒绝读取证据。\"}\n",
+      "stderr_tail": ""
+    }
+  },
+  "client_2_stdio_mcp": {
+    "client_type": "independent_real_stdio_mcp_client",
+    "client_name": "standalone-stdio-mcp-client",
+    "server_info": {
+      "name": "personal-digital-memory-mcp",
+      "version": "0.3.0"
+    },
+    "protocol_version": "2024-11-05",
+    "exposed_tools": [
+      "memory_list_projects",
+      "memory_search",
+      "memory_get_evidence",
+      "memory_timeline"
+    ],
+    "authorized_hit_ok": true,
+    "authorized_search_result": {
+      "ok": true,
+      "status": "FOUND",
+      "ids": [
+        "Codex:1"
+      ],
+      "question": null,
+      "quote": "Brotato",
+      "evidence_valid": true,
+      "project": "土豆兄弟",
+      "timestamp": null,
+      "timeline": [
+        {
+          "id": "Codex:1",
+          "source": "Codex",
+          "project": "土豆兄弟",
+          "project_key": "brotato",
+          "timestamp": null,
+          "epoch_ms": null
+        }
+      ]
+    },
+    "authorized_evidence_result": {
+      "ok": true,
+      "id": "Codex:1",
+      "source": "Codex",
+      "project": "土豆兄弟",
+      "timestamp": null,
+      "evidence_valid": true,
+      "status": "valid",
+      "quote": "Brotato",
+      "source_file": "<ISOLATED_TEST_ROOT>/demo_events.jsonl",
+      "byte_start": 0,
+      "byte_end": 50,
+      "line_start": 1,
+      "line_end": 1,
+      "sha256": "a2a39821340889fd43ac51eab715eba823925b165637e7a081ff190ae8cac537"
+    },
+    "live_revoke_project_ok": true,
+    "live_revoke_project_result": {
+      "ok": false,
+      "status": "UNKNOWN",
+      "ids": [],
+      "question": null,
+      "quote": null,
+      "evidence_valid": false,
+      "project": null,
+      "timestamp": null,
+      "timeline": [],
+      "error_code": "NO_AUTHORIZED_PROJECTS",
+      "error": "当前未授权任何项目给 MCP 共享，拒绝检索（绝不回退全库）。"
+    },
+    "live_revoke_global_switch_ok": true,
+    "live_revoke_global_switch_result": {
+      "ok": false,
+      "error_code": "MCP_DISABLED",
+      "error": "MCP 共享服务当前已关闭，拒绝读取证据。",
+      "evidence_valid": false,
+      "quote": null
+    },
+    "jsonrpc_transcript": [
+      {
+        "timestamp": "2026-12-29T19:45:39Z",
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2024-11-05",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "standalone-stdio-mcp-client",
+            "version": "1.0.0"
+          }
+        },
+        "elapsed_ms": 61.91,
+        "response": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {
+              "tools": {
+                "listChanged": false
+              }
+            },
+            "serverInfo": {
+              "name": "personal-digital-memory-mcp",
+              "version": "0.3.0"
+            },
+            "instructions": "个人数字记忆只读 MCP 服务：仅返回用户已授权项目的可追溯原文证据，不支持任何写入、删除或配置修改操作。"
+          }
+        }
+      },
+      {
+        "timestamp": "2026-12-29T19:45:39Z",
+        "method": "tools/list",
+        "params": {},
+        "elapsed_ms": 0.06,
+        "response": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "result": {
+            "tools": [
+              {
+                "name": "memory_list_projects",
+                "description": "仅返回用户已显式授权给 MCP 共享的项目列表（只读，不含任何未授权项目）。",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "order": {
+                      "type": "string",
+                      "enum": [
+                        "desc",
+                        "asc"
+                      ],
+                      "description": "可选：项目按最新活动时间排序方向，默认 desc。"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "annotations": {
+                  "readOnlyHint": true,
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false
+                }
+              },
+              {
+                "name": "memory_search",
+                "description": "在已授权项目范围内执行离线检索并实时校验原文证据，严格返回 status、ids、question、quote、evidence_valid、project、timestamp。",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string",
+                      "description": "自然中文或英文检索词（当提供 id 复核时可留空）。"
+                    },
+                    "project": {
+                      "type": "string",
+                      "description": "可选：限定在指定已授权项目内检索；若指定未授权项目将被明确拒绝。"
+                    },
+                    "id": {
+                      "type": "string",
+                      "description": "可选：在 ASK 后按 '来源:编号' 精确复核某条已授权记录的原文证据。"
+                    },
+                    "order": {
+                      "type": "string",
+                      "enum": [
+                        "desc",
+                        "asc"
+                      ],
+                      "description": "可选：时间线排序方向。"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "annotations": {
+                  "readOnlyHint": true,
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false
+                }
+              },
+              {
+                "name": "memory_get_evidence",
+                "description": "按记录 id（格式 '来源:编号'）校验已授权记录的原始文件字节范围与 SHA-256 后返回原文引用。",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "记录唯一标识，格式为 '来源:编号'（例如 'Codex:1'）。"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                "annotations": {
+                  "readOnlyHint": true,
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false
+                }
+              },
+              {
+                "name": "memory_timeline",
+                "description": "返回指定已授权项目的正序或倒序时间线，并实时校验每条记录的原文证据。",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "project": {
+                      "type": "string",
+                      "description": "必填：已授权的逻辑项目名或别名；未授权或省略将被明确拒绝。"
+                    },
+                    "order": {
+                      "type": "string",
+                      "enum": [
+                        "desc",
+                        "asc"
+                      ],
+                      "description": "可选：时间线排序方向，desc 为倒序，asc 为正序，默认 desc。"
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "可选：按来源筛选（如 Codex / Antigravity）。"
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 500,
+                      "description": "可选：返回条数上限，默认 50。"
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "可选：分页偏移，默认 0。"
+                    }
+                  },
+                  "required": [
+                    "project"
+                  ],
+                  "additionalProperties": false
+                },
+                "annotations": {
+                  "readOnlyHint": true,
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": false
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "timestamp": "2026-12-29T19:45:39Z",
+        "method": "tools/call",
+        "params": {
+          "name": "memory_search",
+          "arguments": {
+            "query": "土豆兄弟",
+            "project": "土豆兄弟",
+            "id": "Codex:1"
+          }
+        },
+        "elapsed_ms": 2.21,
+        "response": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"ok\": true, \"status\": \"FOUND\", \"ids\": [\"Codex:1\"], \"question\": null, \"quote\": \"Brotato\", \"evidence_valid\": true, \"project\": \"土豆兄弟\", \"timestamp\": null, \"timeline\": [{\"id\": \"Codex:1\", \"source\": \"Codex\", \"project\": \"土豆兄弟\", \"project_key\": \"brotato\", \"timestamp\": null, \"epoch_ms\": null}]}"
+              }
+            ],
+            "structuredContent": {
+              "ok": true,
+              "status": "FOUND",
+              "ids": [
+                "Codex:1"
+              ],
+              "question": null,
+              "quote": "Brotato",
+              "evidence_valid": true,
+              "project": "土豆兄弟",
+              "timestamp": null,
+              "timeline": [
+                {
+                  "id": "Codex:1",
+                  "source": "Codex",
+                  "project": "土豆兄弟",
+                  "project_key": "brotato",
+                  "timestamp": null,
+                  "epoch_ms": null
+                }
+              ]
+            },
+            "isError": false
+          }
+        }
+      },
+      {
+        "timestamp": "2026-12-29T19:45:39Z",
+        "method": "tools/call",
+        "params": {
+          "name": "memory_get_evidence",
+          "arguments": {
+            "id": "Codex:1"
+          }
+        },
+        "elapsed_ms": 0.83,
+        "response": {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"ok\": true, \"id\": \"Codex:1\", \"source\": \"Codex\", \"project\": \"土豆兄弟\", \"timestamp\": null, \"evidence_valid\": true, \"status\": \"valid\", \"quote\": \"Brotato\", \"source_file\": \"<ISOLATED_TEST_ROOT>/demo_events.jsonl\", \"byte_start\": 0, \"byte_end\": 50, \"line_start\": 1, \"line_end\": 1, \"sha256\": \"a2a39821340889fd43ac51eab715eba823925b165637e7a081ff190ae8cac537\"}"
+              }
+            ],
+            "structuredContent": {
+              "ok": true,
+              "id": "Codex:1",
+              "source": "Codex",
+              "project": "土豆兄弟",
+              "timestamp": null,
+              "evidence_valid": true,
+              "status": "valid",
+              "quote": "Brotato",
+              "source_file": "<ISOLATED_TEST_ROOT>/demo_events.jsonl",
+              "byte_start": 0,
+              "byte_end": 50,
+              "line_start": 1,
+              "line_end": 1,
+              "sha256": "a2a39821340889fd43ac51eab715eba823925b165637e7a081ff190ae8cac537"
+            },
+            "isError": false
+          }
+        }
+      },
+      {
+        "timestamp": "2026-12-29T19:45:59Z",
+        "method": "tools/call",
+        "params": {
+          "name": "memory_search",
+          "arguments": {
+            "query": "土豆兄弟",
+            "project": "土豆兄弟",
+            "id": "Codex:1"
+          }
+        },
+        "elapsed_ms": 0.65,
+        "response": {
+          "jsonrpc": "2.0",
+          "id": 5,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"ok\": false, \"status\": \"UNKNOWN\", \"ids\": [], \"question\": null, \"quote\": null, \"evidence_valid\": false, \"project\": null, \"timestamp\": null, \"timeline\": [], \"error_code\": \"NO_AUTHORIZED_PROJECTS\", \"error\": \"当前未授权任何项目给 MCP 共享，拒绝检索（绝不回退全库）。\"}"
+              }
+            ],
+            "structuredContent": {
+              "ok": false,
+              "status": "UNKNOWN",
+              "ids": [],
+              "question": null,
+              "quote": null,
+              "evidence_valid": false,
+              "project": null,
+              "timestamp": null,
+              "timeline": [],
+              "error_code": "NO_AUTHORIZED_PROJECTS",
+              "error": "当前未授权任何项目给 MCP 共享，拒绝检索（绝不回退全库）。"
+            },
+            "isError": true
+          }
+        }
+      },
+      {
+        "timestamp": "2026-12-29T19:45:59Z",
+        "method": "tools/call",
+        "params": {
+          "name": "memory_get_evidence",
+          "arguments": {
+            "id": "Codex:1"
+          }
+        },
+        "elapsed_ms": 0.17,
+        "response": {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\"ok\": false, \"error_code\": \"MCP_DISABLED\", \"error\": \"MCP 共享服务当前已关闭，拒绝读取证据。\", \"evidence_valid\": false, \"quote\": null}"
+              }
+            ],
+            "structuredContent": {
+              "ok": false,
+              "error_code": "MCP_DISABLED",
+              "error": "MCP 共享服务当前已关闭，拒绝读取证据。",
+              "evidence_valid": false,
+              "quote": null
+            },
+            "isError": true
+          }
+        }
+      }
+    ]
+  },
+  "verification_summary": {
+    "both_clients_hit_same_evidence_and_sha256_match": true,
+    "client1_live_revoke_without_config_change": true,
+    "client2_live_revoke_without_restart_project": true,
+    "client2_live_revoke_without_restart_global": true
+  }
+}

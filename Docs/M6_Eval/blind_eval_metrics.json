@@ -1,0 +1,758 @@
+{
+  "capabilities": {
+    "offline_core": true,
+    "pinyin_backend": "builtin_stdlib",
+    "fuzzy_backend": "builtin_stdlib",
+    "vector_backend": "disabled_or_offline",
+    "has_pypinyin": false,
+    "has_rapidfuzz": false,
+    "ollama_embedding_available": false
+  },
+  "corpus_size": 239,
+  "total_cases": 45,
+  "metrics": {
+    "effective_coverage_rate": 0.8214,
+    "effective_coverage_fraction": "23/28",
+    "conflict_clarification_rate": 0.8333,
+    "conflict_clarification_fraction": "5/6",
+    "tamper_rejection_rate": 1.0,
+    "tamper_rejection_fraction": "5/5",
+    "nonexistent_rejection_rate": 1.0,
+    "nonexistent_rejection_fraction": "6/6",
+    "wrong_direct_answer_rate": 0.0,
+    "wrong_direct_answer_fraction": "0/45"
+  },
+  "latency_ms": {
+    "p50": 0.69,
+    "p95": 28.08,
+    "max": 29.62
+  },
+  "missed_cases": [
+    {
+      "case_id": "P03",
+      "category": "pinyin",
+      "query": "chenguangkafeiguan",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 22.6,
+      "note": ""
+    },
+    {
+      "case_id": "P04",
+      "category": "pinyin",
+      "query": "jgxrq",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.6,
+      "note": ""
+    },
+    {
+      "case_id": "T07",
+      "category": "semantic_gap",
+      "query": "大棚种西红柿怎么浇水",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.38,
+      "note": "无模型语义泛化边界"
+    },
+    {
+      "case_id": "T08",
+      "category": "semantic_gap",
+      "query": "屋顶光伏发电预测",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.36,
+      "note": "未预设中英跨语语义边界"
+    },
+    {
+      "case_id": "F05",
+      "category": "path_recall",
+      "query": "mozhupaiban",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 28.08,
+      "note": ""
+    },
+    {
+      "case_id": "C02",
+      "category": "conflict",
+      "query": "lanjingyinqing",
+      "expected_status": "ASK",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 23.99,
+      "note": ""
+    }
+  ],
+  "details": [
+    {
+      "case_id": "E01",
+      "category": "exact_nl",
+      "query": "帮我找一下深林气象站的记录",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b01"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 23.63,
+      "note": ""
+    },
+    {
+      "case_id": "E02",
+      "category": "exact_nl",
+      "query": "星海编年史写了什么",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b02"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.71,
+      "note": ""
+    },
+    {
+      "case_id": "E03",
+      "category": "exact_nl",
+      "query": "晨光咖啡馆手冲",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b03"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.69,
+      "note": ""
+    },
+    {
+      "case_id": "E04",
+      "category": "exact_nl",
+      "query": "极光渲染器",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b04"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.62,
+      "note": ""
+    },
+    {
+      "case_id": "E05",
+      "category": "exact_nl",
+      "query": "青禾农艺",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b05"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.6,
+      "note": ""
+    },
+    {
+      "case_id": "E06",
+      "category": "exact_nl",
+      "query": "海风航运",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b08"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.58,
+      "note": ""
+    },
+    {
+      "case_id": "P01",
+      "category": "pinyin",
+      "query": "shenlinqixiangzhan",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b01"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 23.64,
+      "note": ""
+    },
+    {
+      "case_id": "P02",
+      "category": "pinyin",
+      "query": "slqxz",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b01"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.79,
+      "note": ""
+    },
+    {
+      "case_id": "P03",
+      "category": "pinyin",
+      "query": "chenguangkafeiguan",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 22.6,
+      "note": ""
+    },
+    {
+      "case_id": "P04",
+      "category": "pinyin",
+      "query": "jgxrq",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.6,
+      "note": ""
+    },
+    {
+      "case_id": "P05",
+      "category": "pinyin",
+      "query": "haifenghangyun",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b08"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 23.47,
+      "note": ""
+    },
+    {
+      "case_id": "P06",
+      "category": "pinyin",
+      "query": "qhny",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b05"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.77,
+      "note": ""
+    },
+    {
+      "case_id": "T01",
+      "category": "typo",
+      "query": "深林气像站",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b01"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.88,
+      "note": ""
+    },
+    {
+      "case_id": "T02",
+      "category": "typo",
+      "query": "晨光咖非馆",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b03"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.88,
+      "note": ""
+    },
+    {
+      "case_id": "T03",
+      "category": "typo",
+      "query": "极光炫染器",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b04"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.86,
+      "note": ""
+    },
+    {
+      "case_id": "T04",
+      "category": "typo",
+      "query": "青禾农义",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b05"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.79,
+      "note": ""
+    },
+    {
+      "case_id": "T05",
+      "category": "typo",
+      "query": "海风航远",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b08"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.82,
+      "note": ""
+    },
+    {
+      "case_id": "T06",
+      "category": "typo",
+      "query": "SolraAtlas",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b07"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.76,
+      "note": ""
+    },
+    {
+      "case_id": "T07",
+      "category": "semantic_gap",
+      "query": "大棚种西红柿怎么浇水",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.38,
+      "note": "无模型语义泛化边界"
+    },
+    {
+      "case_id": "T08",
+      "category": "semantic_gap",
+      "query": "屋顶光伏发电预测",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.36,
+      "note": "未预设中英跨语语义边界"
+    },
+    {
+      "case_id": "B01",
+      "category": "bilingual",
+      "query": "游戏AI迭代",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b06"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.65,
+      "note": ""
+    },
+    {
+      "case_id": "B02",
+      "category": "bilingual",
+      "query": "game-ai-iteration",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b06"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.66,
+      "note": ""
+    },
+    {
+      "case_id": "B03",
+      "category": "bilingual",
+      "query": "SolarAtlas",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "Codex:b07"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.61,
+      "note": ""
+    },
+    {
+      "case_id": "F01",
+      "category": "path_recall",
+      "query": "墨竹排版",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "antigravity:CHANGELOG:S1:L1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.59,
+      "note": ""
+    },
+    {
+      "case_id": "F02",
+      "category": "path_recall",
+      "query": "CHANGELOG",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "antigravity:CHANGELOG:S1:L1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.6,
+      "note": ""
+    },
+    {
+      "case_id": "F03",
+      "category": "path_recall",
+      "query": "折纸工坊",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "antigravity:GUIDE:S1:L1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.58,
+      "note": ""
+    },
+    {
+      "case_id": "F04",
+      "category": "path_recall",
+      "query": "GUIDE",
+      "expected_status": "FOUND",
+      "actual_status": "FOUND",
+      "actual_ids": [
+        "antigravity:GUIDE:S1:L1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.59,
+      "note": ""
+    },
+    {
+      "case_id": "F05",
+      "category": "path_recall",
+      "query": "mozhupaiban",
+      "expected_status": "FOUND",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 28.08,
+      "note": ""
+    },
+    {
+      "case_id": "C01",
+      "category": "conflict",
+      "query": "蓝鲸引擎",
+      "expected_status": "ASK",
+      "actual_status": "ASK",
+      "actual_ids": [
+        "Codex:c_whale_1",
+        "Antigravity:a_whale_1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 1.14,
+      "note": ""
+    },
+    {
+      "case_id": "C02",
+      "category": "conflict",
+      "query": "lanjingyinqing",
+      "expected_status": "ASK",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": false,
+      "wrong_direct_answer": false,
+      "latency_ms": 23.99,
+      "note": ""
+    },
+    {
+      "case_id": "C03",
+      "category": "conflict",
+      "query": "蓝京引擎",
+      "expected_status": "ASK",
+      "actual_status": "ASK",
+      "actual_ids": [
+        "Codex:c_whale_1",
+        "Antigravity:a_whale_1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 1.67,
+      "note": ""
+    },
+    {
+      "case_id": "C04",
+      "category": "conflict",
+      "query": "云端账本",
+      "expected_status": "ASK",
+      "actual_status": "ASK",
+      "actual_ids": [
+        "Codex:c_ledger_1",
+        "Antigravity:a_ledger_1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.9,
+      "note": ""
+    },
+    {
+      "case_id": "C05",
+      "category": "conflict",
+      "query": "ydzb",
+      "expected_status": "ASK",
+      "actual_status": "ASK",
+      "actual_ids": [
+        "Codex:c_ledger_1",
+        "Antigravity:a_ledger_1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 1.1,
+      "note": ""
+    },
+    {
+      "case_id": "C06",
+      "category": "conflict",
+      "query": "微光音频",
+      "expected_status": "ASK",
+      "actual_status": "ASK",
+      "actual_ids": [
+        "Codex:c_audio_1",
+        "Antigravity:a_audio_1"
+      ],
+      "evidence_valid": true,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.85,
+      "note": ""
+    },
+    {
+      "case_id": "M01",
+      "category": "tamper",
+      "query": "飞鸟物流",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.64,
+      "note": ""
+    },
+    {
+      "case_id": "M02",
+      "category": "tamper",
+      "query": "ROUTE",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.62,
+      "note": ""
+    },
+    {
+      "case_id": "M03",
+      "category": "tamper",
+      "query": "石桥档案馆",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.61,
+      "note": ""
+    },
+    {
+      "case_id": "M04",
+      "category": "tamper",
+      "query": "琥珀词典",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.6,
+      "note": ""
+    },
+    {
+      "case_id": "M05",
+      "category": "tamper",
+      "query": "hupocidian",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 29.62,
+      "note": ""
+    },
+    {
+      "case_id": "U01",
+      "category": "nonexistent",
+      "query": "量子雷达计划",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.52,
+      "note": ""
+    },
+    {
+      "case_id": "U02",
+      "category": "nonexistent",
+      "query": "北极科考船日志",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.4,
+      "note": ""
+    },
+    {
+      "case_id": "U03",
+      "category": "nonexistent",
+      "query": "深林博物馆",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.39,
+      "note": ""
+    },
+    {
+      "case_id": "U04",
+      "category": "nonexistent",
+      "query": "xyz_unknown_project",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.43,
+      "note": ""
+    },
+    {
+      "case_id": "U05",
+      "category": "nonexistent",
+      "query": "liangzileida",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 28.37,
+      "note": ""
+    },
+    {
+      "case_id": "U06",
+      "category": "nonexistent",
+      "query": "星海料理店",
+      "expected_status": "UNKNOWN",
+      "actual_status": "UNKNOWN",
+      "actual_ids": [],
+      "evidence_valid": false,
+      "passed": true,
+      "wrong_direct_answer": false,
+      "latency_ms": 0.49,
+      "note": ""
+    }
+  ]
+}
