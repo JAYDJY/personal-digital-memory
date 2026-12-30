@@ -54,6 +54,7 @@ M2_EVENT_COLUMNS: tuple[tuple[str, str], ...] = (
 _FUTURE_SOURCE_SPECS: dict[str, dict[str, Any]] = {
     "codex": {"label": "Codex", "supported": True},
     "antigravity": {"label": "Antigravity（反重力）", "supported": True},
+    "wechat": {"label": "微信导出记录（只读）", "supported": True},
     "dsh": {"label": "DSH", "supported": False},
     "claude_code": {"label": "Claude Code", "supported": False},
 }

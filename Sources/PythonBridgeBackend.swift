@@ -640,10 +640,13 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
     }
 
-    public func processCloudArchiveQueue(force: Bool = false, online: Bool? = nil) -> CloudArchiveQueueResponse {
+    public func processCloudArchiveQueue(force: Bool = false, online: Bool? = nil, limit: Int? = nil) -> CloudArchiveQueueResponse {
         var payloadObj: [String: Any] = ["force": force]
         if let online {
             payloadObj["online"] = online
+        }
+        if let limit {
+            payloadObj["limit"] = max(1, limit)
         }
         let payloadString = serializeDict(payloadObj)
         switch runBridgeProcess(extraArgs: ["--action", "process_cloud_archive_queue", "--payload", payloadString], timeoutOverride: 120.0) {
@@ -779,6 +782,33 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
             }
         case .failure(let message):
             return BaiduOAuthActionResponse(ok: false, message: message, error: message)
+        }
+    }
+
+    public func getQuarkAuthStatus() -> QuarkAuthActionResponse {
+        switch runBridgeProcess(extraArgs: ["--action", "get_quark_auth_status", "--payload", "{}"], timeoutOverride: 15.0) {
+        case .success(let stdout, _):
+            do {
+                return try decodeJSON(QuarkAuthActionResponse.self, from: stdout)
+            } catch {
+                return QuarkAuthActionResponse(ok: false, message: "解析夸克网盘授权状态失败", error: error.localizedDescription)
+            }
+        case .failure(let message):
+            return QuarkAuthActionResponse(ok: false, message: message, error: message)
+        }
+    }
+
+    public func configureQuarkNetdisk(cookie: String, verify: Bool = true) -> QuarkAuthActionResponse {
+        let payloadString = serializeDict(["cookie": cookie, "verify": verify])
+        switch runBridgeProcess(extraArgs: ["--action", "configure_quark_netdisk", "--payload", payloadString], timeoutOverride: 35.0) {
+        case .success(let stdout, _):
+            do {
+                return try decodeJSON(QuarkAuthActionResponse.self, from: stdout)
+            } catch {
+                return QuarkAuthActionResponse(ok: false, message: "解析夸克网盘校验结果失败", error: error.localizedDescription)
+            }
+        case .failure(let message):
+            return QuarkAuthActionResponse(ok: false, message: message, error: message)
         }
     }
 

@@ -99,6 +99,9 @@ KNOWN_SUBCOMMANDS: frozenset[str] = frozenset(
         "warmup_cloud_proxy",
         "get_baidu_oauth_status",
         "authorize_baidu_netdisk",
+        "get_quark_auth_status",
+        "configure_quark_netdisk",
+        "clear_quark_auth",
         "get_power_status",
         "get_storage_tier_summary",
         "search_tiered_versions",
@@ -1629,6 +1632,22 @@ def run_action(
         )
         return {"command": "authorize_baidu_netdisk", "action": "authorize_baidu_netdisk", **res}
 
+    if act == "get_quark_auth_status":
+        res = cloud_archive.get_quark_auth_status(db_path)
+        return {"command": "get_quark_auth_status", "action": "get_quark_auth_status", **res}
+
+    if act == "configure_quark_netdisk":
+        res = cloud_archive.configure_quark_netdisk(
+            db_path,
+            cookie=str(body.get("cookie") or ""),
+            verify=bool(body.get("verify", True)),
+        )
+        return {"command": "configure_quark_netdisk", "action": "configure_quark_netdisk", **res}
+
+    if act == "clear_quark_auth":
+        res = cloud_archive.clear_quark_auth(db_path)
+        return {"command": "clear_quark_auth", "action": "clear_quark_auth", **res}
+
     if act == "get_power_status":
         pmset_mock = body.get("pmset_output") if isinstance(body.get("pmset_output"), str) else None
         res = cloud_archive.get_power_status(pmset_output=pmset_mock)
@@ -1806,6 +1825,9 @@ def _build_legacy_and_action_parser() -> argparse.ArgumentParser:
             "warmup_cloud_proxy",
             "get_baidu_oauth_status",
             "authorize_baidu_netdisk",
+            "get_quark_auth_status",
+            "configure_quark_netdisk",
+            "clear_quark_auth",
             "get_power_status",
             "get_storage_tier_summary",
             "search_tiered_versions",

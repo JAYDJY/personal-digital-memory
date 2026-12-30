@@ -44,6 +44,7 @@ public final class FileHistoryView: NSView {
     // M7-2 一键快捷勾选条（桌面 / 文稿 / 代码后缀开关 / 单文件大小上限 + 实时建档进度）
     private let quickDesktopCheck = NSButton(checkboxWithTitle: "桌面 (Desktop)", target: nil, action: nil)
     private let quickDocumentsCheck = NSButton(checkboxWithTitle: "文稿 (Documents)", target: nil, action: nil)
+    private let quickWeChatDocsCheck = NSButton(checkboxWithTitle: "微信接收文档", target: nil, action: nil)
     private let includeCodeCheck = NSButton(checkboxWithTitle: "包含代码文件", target: nil, action: nil)
     private let maxFileSizePopup = NSPopUpButton()
     private let maxSizeOptionsMb: [Int] = [10, 20, 50, 100, 200]
@@ -387,6 +388,12 @@ public final class FileHistoryView: NSView {
         quickDocumentsCheck.target = self
         quickDocumentsCheck.action = #selector(handleQuickDocumentsToggled)
 
+        quickWeChatDocsCheck.controlSize = .small
+        quickWeChatDocsCheck.font = NSFont.systemFont(ofSize: 11)
+        quickWeChatDocsCheck.toolTip = "仅以只读方式追踪微信接收的办公文档（Word/PDF/Excel/PPT 等白名单），绝不触碰微信聊天数据库"
+        quickWeChatDocsCheck.target = self
+        quickWeChatDocsCheck.action = #selector(handleQuickWeChatDocsToggled)
+
         includeCodeCheck.controlSize = .small
         includeCodeCheck.font = NSFont.systemFont(ofSize: 11)
         includeCodeCheck.toolTip = "开启后除 Office/PDF/MD/TXT/CSV 纯文档外，额外追踪 .py/.swift/.ts/.js/.java/.json 等代码与配置文件"
@@ -430,6 +437,7 @@ public final class FileHistoryView: NSView {
         rowQuick.addArrangedSubview(quickTitle)
         rowQuick.addArrangedSubview(quickDesktopCheck)
         rowQuick.addArrangedSubview(quickDocumentsCheck)
+        rowQuick.addArrangedSubview(quickWeChatDocsCheck)
         rowQuick.addArrangedSubview(includeCodeCheck)
         rowQuick.addArrangedSubview(sizeLbl)
         rowQuick.addArrangedSubview(maxFileSizePopup)
@@ -849,9 +857,15 @@ public final class FileHistoryView: NSView {
         // 同步 M7-2 一键勾选与过滤状态
         let desktopPath = Self.standardDesktopPath()
         let documentsPath = Self.standardDocumentsPath()
+        let wechatPaths = Set(Self.detectWeChatFileDirs())
         let normalizedWatchDirs = Set(watchConfig.watchDirs.map { Self.canonicalPath($0) })
         quickDesktopCheck.state = normalizedWatchDirs.contains(desktopPath) ? .on : .off
         quickDocumentsCheck.state = normalizedWatchDirs.contains(documentsPath) ? .on : .off
+        let hasWeChatDir = !wechatPaths.isEmpty && !wechatPaths.isDisjoint(with: normalizedWatchDirs)
+        let hasManualWeChatDir = normalizedWatchDirs.contains {
+            $0.lowercased().contains("xwechat_files") || $0.lowercased().contains("xinwechat")
+        }
+        quickWeChatDocsCheck.state = (hasWeChatDir || hasManualWeChatDir) ? .on : .off
         includeCodeCheck.state = watchConfig.includeCodeFiles ? .on : .off
         if let sizeIdx = maxSizeOptionsMb.firstIndex(of: watchConfig.maxFileSizeMb) {
             maxFileSizePopup.selectItem(at: sizeIdx)
@@ -1492,6 +1506,60 @@ public final class FileHistoryView: NSView {
         canonicalPath("~/Documents")
     }
 
+    /// 自动探测 macOS 微信客户端接收文档目录（仅文档目录，绝不触碰任何加密聊天数据库）。
+    private static func detectWeChatFileDirs() -> [String] {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        var found: [String] = []
+        // 1. 微信 4.x 新版结构：xwechat_files/<wxid>/msg/file
+        let xwechatRoot = (home as NSString).appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files")
+        if let children = try? fm.contentsOfDirectory(atPath: xwechatRoot) {
+            for child in children where !child.hasPrefix(".") {
+                let cand = ((xwechatRoot as NSString).appendingPathComponent(child) as NSString).appendingPathComponent("msg/file")
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: cand, isDirectory: &isDir), isDir.boolValue {
+                    let canon = canonicalPath(cand)
+                    if !found.contains(canon) { found.append(canon) }
+                }
+            }
+        }
+        // 2. 微信经典版结构：com.tencent.xinWeChat/<ver>/<hash>/Message/MessageTemp
+        let legacyRoot = (home as NSString).appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/com.tencent.xinWeChat")
+        if let versions = try? fm.contentsOfDirectory(atPath: legacyRoot) {
+            for ver in versions where !ver.hasPrefix(".") {
+                let verPath = (legacyRoot as NSString).appendingPathComponent(ver)
+                guard let hashes = try? fm.contentsOfDirectory(atPath: verPath) else { continue }
+                for h in hashes where !h.hasPrefix(".") {
+                    let cand = ((verPath as NSString).appendingPathComponent(h) as NSString).appendingPathComponent("Message/MessageTemp")
+                    var isDir: ObjCBool = false
+                    if fm.fileExists(atPath: cand, isDirectory: &isDir), isDir.boolValue {
+                        let canon = canonicalPath(cand)
+                        if !found.contains(canon) { found.append(canon) }
+                    }
+                }
+            }
+        }
+        return found
+    }
+
+    /// 返回微信文档容器的默认起始路径（用于 macOS 隐私沙箱阻止自动枚举时，直接把选择框定位到微信目录门口）。
+    private static func defaultWeChatContainerDir() -> URL? {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        let candidates = [
+            (home as NSString).appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files"),
+            (home as NSString).appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Documents"),
+            (home as NSString).appendingPathComponent("Library/Containers/com.tencent.xinWeChat")
+        ]
+        for path in candidates {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        }
+        return nil
+    }
+
     private static let builtinExcludedDirNames: Set<String> = [
         ".git", ".svn", ".hg", "node_modules", "build", "dist", "__pycache__",
         ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache", ".cache",
@@ -1664,6 +1732,55 @@ public final class FileHistoryView: NSView {
 
     @objc private func handleQuickDocumentsToggled() {
         toggleQuickDirectory(path: Self.standardDocumentsPath(), label: "文稿 (Documents)", enabled: quickDocumentsCheck.state == .on)
+    }
+
+    @objc private func handleQuickWeChatDocsToggled() {
+        let enabled = (quickWeChatDocsCheck.state == .on)
+        let detected = Self.detectWeChatFileDirs()
+        if enabled {
+            if let first = detected.first {
+                var updated = watchConfig
+                for dir in detected {
+                    if !updated.watchDirs.contains(where: { Self.canonicalPath($0) == dir }) {
+                        updated.watchDirs.append(dir)
+                    }
+                }
+                if updated.allowedExtensions.isEmpty {
+                    updated.allowedExtensions = WatchConfig.docExtensions
+                }
+                persistWatchConfig(
+                    updated,
+                    successHint: "已开启「微信接收文档」监听（\(first)），仅追踪办公文档白名单，绝不触碰聊天库…",
+                    triggerInitialSync: true
+                )
+            } else {
+                let panel = NSOpenPanel()
+                panel.title = "授权微信接收文档目录"
+                panel.message = "受 macOS 跨应用容器隐私保护限制，需您一键确认微信接收文档目录（已为您定位至微信目录，直接点进 wxid_.../msg/file 或直接选 xwechat_files 即可；系统仅追踪办公文档，绝不碰聊天数据库）。"
+                panel.prompt = "授权此文档目录"
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.allowsMultipleSelection = false
+                if let wxURL = Self.defaultWeChatContainerDir() {
+                    panel.directoryURL = wxURL
+                }
+                guard panel.runModal() == .OK, let url = panel.url else {
+                    quickWeChatDocsCheck.state = .off
+                    return
+                }
+                toggleQuickDirectory(path: Self.canonicalPath(url.path), label: "微信接收文档", enabled: true)
+            }
+        } else {
+            var updated = watchConfig
+            let detectedSet = Set(detected)
+            updated.watchDirs.removeAll { dir in
+                let c = Self.canonicalPath(dir)
+                return detectedSet.contains(c)
+                    || c.lowercased().contains("xwechat_files")
+                    || c.lowercased().contains("xinwechat")
+            }
+            persistWatchConfig(updated, successHint: "已关闭「微信接收文档」目录监听。")
+        }
     }
 
     private func toggleQuickDirectory(path: String, label: String, enabled: Bool) {

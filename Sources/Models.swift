@@ -2430,10 +2430,10 @@ public struct CloudAdapterInfo: Codable, Sendable, Equatable {
             ),
             CloudAdapterInfo(
                 id: "quark",
-                name: "夸克网盘（预留适配器）",
-                supported: false,
-                status: "reserved",
-                note: "架构已预留插件接口，后续阶段开放接入"
+                name: "夸克网盘（国内直连 · Cookie 授权）",
+                supported: true,
+                status: "ready",
+                note: "通过纯 Python 夸克网盘 API + 本机 Restic REST 代理加密归档至夸克网盘"
             ),
             CloudAdapterInfo(
                 id: "baidu",
@@ -2493,6 +2493,65 @@ public struct BaiduOAuthActionResponse: Codable, Sendable, Equatable {
         self.authorized = try c.decodeIfPresent(Bool.self, forKey: .authorized) ?? false
         self.baiduName = try c.decodeIfPresent(String.self, forKey: .baiduName) ?? ""
         self.appKeyPreview = try c.decodeIfPresent(String.self, forKey: .appKeyPreview) ?? ""
+    }
+}
+
+public struct QuarkAuthActionResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let message: String
+    public let reason: String?
+    public let error: String?
+    public let hasCookie: Bool
+    public let authorized: Bool
+    public let nickname: String
+    public let memberType: String
+    public let freeGb: Double
+    public let totalGb: Double
+
+    enum CodingKeys: String, CodingKey {
+        case ok, message, reason, error, authorized, nickname
+        case hasCookie = "has_cookie"
+        case memberType = "member_type"
+        case freeGb = "free_gb"
+        case totalGb = "total_gb"
+    }
+
+    public init(
+        ok: Bool,
+        message: String = "",
+        reason: String? = nil,
+        error: String? = nil,
+        hasCookie: Bool = false,
+        authorized: Bool = false,
+        nickname: String = "",
+        memberType: String = "",
+        freeGb: Double = 0,
+        totalGb: Double = 0
+    ) {
+        self.ok = ok
+        self.message = message
+        self.reason = reason
+        self.error = error
+        self.hasCookie = hasCookie
+        self.authorized = authorized
+        self.nickname = nickname
+        self.memberType = memberType
+        self.freeGb = freeGb
+        self.totalGb = totalGb
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        self.error = try c.decodeIfPresent(String.self, forKey: .error)
+        self.hasCookie = try c.decodeIfPresent(Bool.self, forKey: .hasCookie) ?? false
+        self.authorized = try c.decodeIfPresent(Bool.self, forKey: .authorized) ?? false
+        self.nickname = try c.decodeIfPresent(String.self, forKey: .nickname) ?? ""
+        self.memberType = try c.decodeIfPresent(String.self, forKey: .memberType) ?? ""
+        self.freeGb = try c.decodeIfPresent(Double.self, forKey: .freeGb) ?? 0
+        self.totalGb = try c.decodeIfPresent(Double.self, forKey: .totalGb) ?? 0
     }
 }
 

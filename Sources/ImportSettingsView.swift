@@ -14,6 +14,7 @@ public final class ImportSettingsView: NSView {
     // 来源开关控件
     private let codexSwitch = NSSwitch()
     private let antigravitySwitch = NSSwitch()
+    private let wechatSwitch = NSSwitch()
     private let dshSwitch = NSSwitch()
     private let claudeSwitch = NSSwitch()
 
@@ -121,6 +122,9 @@ public final class ImportSettingsView: NSView {
         antigravitySwitch.target = self
         antigravitySwitch.action = #selector(handleSourceToggleChanged)
 
+        wechatSwitch.target = self
+        wechatSwitch.action = #selector(handleSourceToggleChanged)
+
         dshSwitch.state = .off
         dshSwitch.isEnabled = false
         claudeSwitch.state = .off
@@ -128,6 +132,7 @@ public final class ImportSettingsView: NSView {
 
         sourcesStack.addArrangedSubview(makeSourceRow(name: "Codex", badge: "已支持 · 只读增量", control: codexSwitch, enabled: true))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "Antigravity（反重力）", badge: "已支持 · 只读增量", control: antigravitySwitch, enabled: true))
+        sourcesStack.addArrangedSubview(makeSourceRow(name: "微信导出记录（只读）", badge: "已支持 · pdf/docx/xlsx/pptx/md/txt/json/csv 脱敏导入", control: wechatSwitch, enabled: true))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "DSH", badge: "即将支持", control: dshSwitch, enabled: false))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "Claude Code", badge: "即将支持", control: claudeSwitch, enabled: false))
 
@@ -315,6 +320,7 @@ public final class ImportSettingsView: NSView {
     private func renderState() {
         codexSwitch.state = (settings.sources["codex"]?.enabled ?? false) ? .on : .off
         antigravitySwitch.state = (settings.sources["antigravity"]?.enabled ?? false) ? .on : .off
+        wechatSwitch.state = (settings.sources["wechat"]?.enabled ?? false) ? .on : .off
         dshSwitch.state = .off
         dshSwitch.isEnabled = false
         claudeSwitch.state = .off
@@ -337,7 +343,8 @@ public final class ImportSettingsView: NSView {
         let total = recordCounts["total"] ?? 0
         let codexCnt = recordCounts["Codex"] ?? 0
         let agyCnt = recordCounts["Antigravity"] ?? 0
-        recordCountLabel.stringValue = "当前本地库索引统计：共 \(total) 条（Codex: \(codexCnt) 条 · Antigravity: \(agyCnt) 条）"
+        let wechatCnt = recordCounts["wechat"] ?? recordCounts["WeChat"] ?? 0
+        recordCountLabel.stringValue = "当前本地库索引统计：共 \(total) 条（Codex: \(codexCnt) · Antigravity: \(agyCnt) · 微信导出: \(wechatCnt)）"
     }
 
     private func renderDirectoryList(
@@ -415,6 +422,10 @@ public final class ImportSettingsView: NSView {
         var agy = settings.sources["antigravity"] ?? SourceToggleSpec(enabled: false, supported: true, label: "Antigravity（反重力）")
         agy.enabled = (antigravitySwitch.state == .on)
         settings.sources["antigravity"] = agy
+
+        var wechat = settings.sources["wechat"] ?? SourceToggleSpec(enabled: false, supported: true, label: "微信导出记录（只读）")
+        wechat.enabled = (wechatSwitch.state == .on)
+        settings.sources["wechat"] = wechat
 
         persistSettings(notice: "已保存来源开关设置。")
     }

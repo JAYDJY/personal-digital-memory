@@ -79,6 +79,7 @@ public final class CloudArchiveView: NSView {
     private let freedSpaceBadge = NSTextField(labelWithString: "")
     private let queueBadgeLabel = NSTextField(labelWithString: "")
     private let targetBaiduCheckbox = NSButton(checkboxWithTitle: "百度网盘", target: nil, action: nil)
+    private let targetQuarkCheckbox = NSButton(checkboxWithTitle: "夸克网盘", target: nil, action: nil)
     private let targetGDriveCheckbox = NSButton(checkboxWithTitle: "Google Drive", target: nil, action: nil)
     private let syncQueueButton = NSButton(title: "立即执行队列同步", target: nil, action: nil)
     private let queueRefreshButton = NSButton(title: "刷新", target: nil, action: nil)
@@ -211,7 +212,7 @@ public final class CloudArchiveView: NSView {
     private func warmupProxyAndAutoVerifyIfNeeded() {
         guard cloudConfig.enabled else { return }
         let backend = PythonBridgeBackend(config: bridgeConfig)
-        if (cloudConfig.provider == "gdrive_rclone" || cloudConfig.provider == "baidu"), !hasWarmedCloudProxy {
+        if (cloudConfig.provider == "gdrive_rclone" || cloudConfig.provider == "baidu" || cloudConfig.provider == "quark"), !hasWarmedCloudProxy {
             hasWarmedCloudProxy = true
             DispatchQueue.global(qos: .utility).async {
                 backend.warmupCloudProxy()
@@ -988,7 +989,7 @@ public final class CloudArchiveView: NSView {
         targetLabel.textColor = .secondaryLabelColor
         targetLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        for cb in [targetBaiduCheckbox, targetGDriveCheckbox] {
+        for cb in [targetBaiduCheckbox, targetQuarkCheckbox, targetGDriveCheckbox] {
             cb.controlSize = .small
             cb.font = NSFont.systemFont(ofSize: 11)
             cb.target = self
@@ -998,6 +999,7 @@ public final class CloudArchiveView: NSView {
 
         targetRow.addArrangedSubview(targetLabel)
         targetRow.addArrangedSubview(targetBaiduCheckbox)
+        targetRow.addArrangedSubview(targetQuarkCheckbox)
         targetRow.addArrangedSubview(targetGDriveCheckbox)
 
         let queueRow = NSStackView()
@@ -1244,6 +1246,9 @@ public final class CloudArchiveView: NSView {
         if cloudConfig.provider == "baidu" {
             authorizeGDriveButton.title = "一键授权百度网盘"
             authorizeGDriveButton.isEnabled = true
+        } else if cloudConfig.provider == "quark" {
+            authorizeGDriveButton.title = "配置夸克 Cookie"
+            authorizeGDriveButton.isEnabled = true
         } else if cloudConfig.provider == "gdrive_rclone" {
             authorizeGDriveButton.title = "一键授权 Google Drive"
             authorizeGDriveButton.isEnabled = true
@@ -1322,6 +1327,7 @@ public final class CloudArchiveView: NSView {
 
         let effectiveTargets = cloudConfig.syncTargets.isEmpty ? [cloudConfig.provider] : cloudConfig.syncTargets
         targetBaiduCheckbox.state = effectiveTargets.contains("baidu") ? .on : .off
+        targetQuarkCheckbox.state = effectiveTargets.contains("quark") ? .on : .off
         targetGDriveCheckbox.state = effectiveTargets.contains("gdrive_rclone") ? .on : .off
     }
 
@@ -1354,11 +1360,21 @@ public final class CloudArchiveView: NSView {
         let snapText = item.shortSnapshotId
         let provs = item.remoteProviders.isEmpty ? [item.remoteProvider] : item.remoteProviders
         let providerLabel: String
-        if provs.contains("baidu") && provs.contains("gdrive_rclone") {
-            providerLabel = "百度 + GDrive"
+        if provs.count > 1 {
+            let shortNames = provs.map { p -> String in
+                switch p {
+                case "baidu": return "百度"
+                case "quark": return "夸克"
+                case "gdrive_rclone": return "GDrive"
+                case "local_rclone": return "本机"
+                default: return p
+                }
+            }
+            providerLabel = shortNames.joined(separator: " + ")
         } else {
             switch provs.first ?? item.remoteProvider {
             case "baidu": providerLabel = "百度网盘"
+            case "quark": providerLabel = "夸克网盘"
             case "gdrive_rclone": providerLabel = "Google Drive"
             case "local_rclone": providerLabel = "本机Rclone"
             default: providerLabel = provs.joined(separator: "+")
@@ -1453,6 +1469,7 @@ public final class CloudArchiveView: NSView {
         cfg.pauseOnLowBattery = (pauseLowBatteryCheckbox.state == .on)
         var targets: [String] = []
         if targetBaiduCheckbox.state == .on { targets.append("baidu") }
+        if targetQuarkCheckbox.state == .on { targets.append("quark") }
         if targetGDriveCheckbox.state == .on { targets.append("gdrive_rclone") }
         cfg.syncTargets = targets
         return cfg
@@ -1461,21 +1478,33 @@ public final class CloudArchiveView: NSView {
     @objc private func handleSyncTargetsChanged() {
         var targets: [String] = []
         if targetBaiduCheckbox.state == .on { targets.append("baidu") }
+        if targetQuarkCheckbox.state == .on { targets.append("quark") }
         if targetGDriveCheckbox.state == .on { targets.append("gdrive_rclone") }
         if targets.isEmpty {
             // 至少保留当前主网盘勾选
             if cloudConfig.provider == "gdrive_rclone" {
                 targetGDriveCheckbox.state = .on
                 targets = ["gdrive_rclone"]
+            } else if cloudConfig.provider == "quark" {
+                targetQuarkCheckbox.state = .on
+                targets = ["quark"]
             } else {
                 targetBaiduCheckbox.state = .on
                 targets = ["baidu"]
             }
         }
         cloudConfig.syncTargets = targets
+        let names = targets.map { t -> String in
+            switch t {
+            case "baidu": return "百度网盘"
+            case "quark": return "夸克网盘"
+            case "gdrive_rclone": return "Google Drive"
+            default: return t
+            }
+        }
         let hint = targets.count >= 2
-            ? "已开启双云冗余同步（百度网盘 + Google Drive），点「立即执行队列同步」将自动补齐双份加密备份。"
-            : "已将同步目标设为「\(targets.first == "baidu" ? "百度网盘" : "Google Drive")」并自动保存。"
+            ? "已开启多云冗余同步（\(names.joined(separator: " + "))），点「立即执行队列同步」将自动补齐多份加密备份。"
+            : "已将同步目标设为「\(names.first ?? "百度网盘")」并自动保存。"
         autoSaveConfig(successHint: hint)
     }
 
@@ -1532,23 +1561,34 @@ public final class CloudArchiveView: NSView {
         hasWarmedCloudProxy = false
         if selected.id == "baidu" {
             let curName = remoteNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if curName.isEmpty || curName == "gdrive" || curName == "local_archive" {
+            if curName.isEmpty || curName == "gdrive" || curName == "local_archive" || curName == "quark" {
                 cloudConfig.remoteName = "baidu"
                 remoteNameField.stringValue = "baidu"
             }
             let curPath = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if curPath.isEmpty || curPath == "PersonalDigitalMemory/restic_repo" {
+            if curPath.isEmpty || curPath == "PersonalDigitalMemory/restic_repo" || curPath == "/PersonalDigitalMemory/restic_repo" {
                 cloudConfig.remotePath = "/apps/个人数字记忆/restic_repo"
                 remotePathField.stringValue = "/apps/个人数字记忆/restic_repo"
             }
+        } else if selected.id == "quark" {
+            let curName = remoteNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curName.isEmpty || curName == "gdrive" || curName == "baidu" || curName == "local_archive" {
+                cloudConfig.remoteName = "quark"
+                remoteNameField.stringValue = "quark"
+            }
+            let curPath = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curPath.isEmpty || curPath.hasPrefix("/apps/") || curPath == "PersonalDigitalMemory/restic_repo" {
+                cloudConfig.remotePath = "/PersonalDigitalMemory/restic_repo"
+                remotePathField.stringValue = "/PersonalDigitalMemory/restic_repo"
+            }
         } else if selected.id == "gdrive_rclone" {
             let curName = remoteNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if curName.isEmpty || curName == "baidu" {
+            if curName.isEmpty || curName == "baidu" || curName == "quark" {
                 cloudConfig.remoteName = "gdrive"
                 remoteNameField.stringValue = "gdrive"
             }
             let curPath = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if curPath.isEmpty || curPath.hasPrefix("/apps/") {
+            if curPath.isEmpty || curPath.hasPrefix("/apps/") || curPath == "/PersonalDigitalMemory/restic_repo" {
                 cloudConfig.remotePath = "PersonalDigitalMemory/restic_repo"
                 remotePathField.stringValue = "PersonalDigitalMemory/restic_repo"
             }
@@ -1586,8 +1626,13 @@ public final class CloudArchiveView: NSView {
     }
 
     @objc private func handleAuthorizeGDriveClicked() {
-        if collectConfigFromUI().provider == "baidu" {
+        let curProvider = collectConfigFromUI().provider
+        if curProvider == "baidu" {
             handleAuthorizeBaiduClicked()
+            return
+        }
+        if curProvider == "quark" {
+            handleConfigureQuarkClicked()
             return
         }
         let remoteName = remoteNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1825,6 +1870,65 @@ public final class CloudArchiveView: NSView {
         }
     }
 
+    private func handleConfigureQuarkClicked() {
+        let backend = PythonBridgeBackend(config: bridgeConfig)
+        let status = backend.getQuarkAuthStatus()
+
+        let alert = NSAlert()
+        alert.messageText = "配置夸克网盘 Cookie（国内直连）"
+        let currentHint = status.authorized
+            ? "✅ 当前已配置夸克账号（\(status.nickname.isEmpty ? "已保存 Cookie" : status.nickname)），如需更换或续期可在下方粘贴新 Cookie。"
+            : "在浏览器打开 pan.quark.cn 登录后，按 F12 → 网络(Network) 任选一条请求，复制请求头中的 Cookie 粘贴到下方即可。"
+        alert.informativeText = """
+        \(currentHint)
+
+        • 仅读写远端目录（默认 /PersonalDigitalMemory/restic_repo），全部快照先经 Restic 端到端加密后上传；
+        • Cookie 仅存于本机 0600 独立文件（quark_auth.json），绝不写入 SQLite 或上传至第三方服务器。
+        """
+        alert.addButton(withTitle: "保存并校验连通性")
+        alert.addButton(withTitle: "打开夸克网盘网页")
+        alert.addButton(withTitle: "取消")
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 68))
+        let cookieField = NSSecureTextField(frame: NSRect(x: 0, y: 12, width: 420, height: 48))
+        cookieField.placeholderString = "粘贴 pan.quark.cn 完整 Cookie（含 __pus / __puus）"
+        accessory.addSubview(cookieField)
+        alert.accessoryView = accessory
+
+        let response = alert.runModal()
+        if response == .alertSecondButtonReturn {
+            if let url = URL(string: "https://pan.quark.cn/") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        guard response == .alertFirstButtonReturn else { return }
+
+        let cookie = cookieField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cookie.isEmpty {
+            setStatusBanner("Cookie 不能为空，请先从浏览器复制 pan.quark.cn 的 Cookie。", color: .systemOrange)
+            return
+        }
+
+        authorizeGDriveButton.isEnabled = false
+        setStatusBanner("正在保存并校验夸克网盘 Cookie…", color: .systemBlue)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resp = backend.configureQuarkNetdisk(cookie: cookie, verify: true)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.authorizeGDriveButton.isEnabled = true
+                if resp.ok {
+                    self.setStatusBanner(resp.message.isEmpty ? "夸克网盘 Cookie 校验通过！" : resp.message, color: .systemGreen)
+                    self.handleTestRemoteClicked()
+                } else {
+                    let msg = resp.error ?? (resp.message.isEmpty ? "夸克网盘 Cookie 校验失败" : resp.message)
+                    self.setStatusBanner("夸克网盘授权失败：\(msg)", color: .systemRed)
+                }
+            }
+        }
+    }
+
     @objc private func handleTestRemoteClicked() {
         let cfg = collectConfigFromUI()
         let backend = PythonBridgeBackend(config: bridgeConfig)
@@ -1926,46 +2030,98 @@ public final class CloudArchiveView: NSView {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let enqRes = backend.enqueueWhitelistedVersions(online: onlineOverride)
             let enqueuedCount = enqRes.enqueuedCount
+            let initialTotal = enqRes.queuedCount
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.queuePendingCount = enqRes.queuedCount
+                self.queuePendingCount = initialTotal
                 self.renderStatsAndQueue()
-                if enqRes.queuedCount > 0 {
-                    self.beginBackgroundTask(key: "queue_sync", label: "上传中(\(enqRes.queuedCount)项)")
-                    self.setStatusBanner("白名单筛选完成（新增 \(enqueuedCount) 项，待传 \(enqRes.queuedCount) 项），正在能效核加密上传…", color: .systemBlue)
+                if initialTotal > 0 {
+                    self.beginBackgroundTask(key: "queue_sync", label: "上传中(0/\(initialTotal))")
+                    self.setStatusBanner("白名单筛选完成（新增 \(enqueuedCount) 项，待传 \(initialTotal) 项），正在逐项加密上传…", color: .systemBlue)
                 }
             }
-            let resp = backend.processCloudArchiveQueue(force: false, online: onlineOverride)
+
+            // 逐项流式消费队列（limit=1），每完成 1 项立即刷新 UI 列表与进度胶囊，彻底杜绝批量超时与黑盒干等
+            var totalProcessed = 0
+            var totalFailed = 0
+            var lastResp = CloudArchiveQueueResponse(ok: true, action: "process_cloud_archive_queue", message: "队列为空，无需上传。")
+            let maxBatches = max(1, min(initialTotal + 5, 200))
+            var batchIdx = 0
+            while batchIdx < maxBatches {
+                batchIdx += 1
+                let stepResp = backend.processCloudArchiveQueue(force: false, online: onlineOverride, limit: 1)
+                lastResp = stepResp
+                if !stepResp.ok {
+                    break
+                }
+                totalProcessed += stepResp.processedCount
+                totalFailed += stepResp.failedCount
+
+                let remaining = stepResp.remainingCount
+                let doneNow = totalProcessed
+                let deferredNow = stepResp.deferredReason
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.queuePendingCount = remaining
+                    if remaining > 0 && (deferredNow == nil || deferredNow!.isEmpty) {
+                        let denom = max(initialTotal, doneNow + remaining)
+                        self.beginBackgroundTask(key: "queue_sync", label: "上传中(\(doneNow)/\(denom))")
+                        self.setStatusBanner("正在能效核加密上传：已完成 \(doneNow)/\(denom) 项，剩余 \(remaining) 项…", color: .systemBlue)
+                    }
+                    if stepResp.processedCount > 0 {
+                        self.reloadFromBackend()
+                    } else {
+                        self.renderStatsAndQueue()
+                    }
+                }
+
+                if remaining == 0 || (deferredNow != nil && !deferredNow!.isEmpty) || (stepResp.processedCount == 0 && stepResp.failedCount == 0) {
+                    break
+                }
+            }
+
+            let summaryResp = CloudArchiveQueueResponse(
+                ok: lastResp.ok,
+                action: lastResp.action,
+                processedCount: totalProcessed,
+                failedCount: totalFailed,
+                remainingCount: lastResp.remainingCount,
+                deferredReason: lastResp.deferredReason,
+                message: lastResp.message,
+                error: lastResp.error
+            )
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isQueueSyncInFlight = false
                 self.syncQueueButton.isEnabled = true
                 self.syncQueueButton.title = "立即执行队列同步"
                 self.endBackgroundTask(key: "queue_sync")
-                if resp.ok {
-                    self.queuePendingCount = resp.remainingCount
-                    if resp.remainingCount == 0 {
+                if summaryResp.ok {
+                    self.queuePendingCount = summaryResp.remainingCount
+                    if summaryResp.remainingCount == 0 {
                         self.autoRetryAttempt = 0
                         self.cancelAutoRetryTimer()
                     }
                     let msg: String
-                    if let reason = resp.deferredReason, !reason.isEmpty, resp.remainingCount > 0 {
-                        msg = "队列已暂停（\(reason)）：新增入队 \(enqueuedCount) 项，待续传 \(resp.remainingCount) 项。"
-                    } else if resp.failedCount > 0 {
-                        msg = "队列同步完成（含失败）：新增入队 \(enqueuedCount) 项，已上传 \(resp.processedCount) 项，失败 \(resp.failedCount) 项，剩余 \(resp.remainingCount) 项。"
-                    } else if !resp.message.isEmpty {
-                        msg = resp.message
+                    if let reason = summaryResp.deferredReason, !reason.isEmpty, summaryResp.remainingCount > 0 {
+                        msg = "队列已暂停（\(reason)）：新增入队 \(enqueuedCount) 项，已上传 \(summaryResp.processedCount) 项，待续传 \(summaryResp.remainingCount) 项。"
+                    } else if summaryResp.failedCount > 0 {
+                        msg = "队列同步完成（含失败）：新增入队 \(enqueuedCount) 项，已上传 \(summaryResp.processedCount) 项，失败 \(summaryResp.failedCount) 项，剩余 \(summaryResp.remainingCount) 项。"
+                    } else if summaryResp.processedCount > 0 {
+                        msg = "队列同步完成：新增入队 \(enqueuedCount) 项，已成功上传 \(summaryResp.processedCount) 项，剩余 \(summaryResp.remainingCount) 项。"
+                    } else if !summaryResp.message.isEmpty {
+                        msg = summaryResp.message
                     } else {
-                        msg = "队列同步完成：新增入队 \(enqueuedCount) 项，已上传 \(resp.processedCount) 项，剩余 \(resp.remainingCount) 项。"
+                        msg = "队列同步完成：当前全部白名单版本均已同步至目标云盘。"
                     }
-                    self.setStatusBanner(msg, color: (resp.deferredReason == nil && resp.failedCount == 0) ? .systemGreen : .systemOrange)
+                    self.setStatusBanner(msg, color: (summaryResp.deferredReason == nil && summaryResp.failedCount == 0) ? .systemGreen : .systemOrange)
                     self.reloadFromBackend()
                     self.onCloudArchiveMutated?()
                 } else {
-                    self.setStatusBanner("队列同步失败：\(resp.error ?? resp.message)", color: .systemRed)
+                    self.setStatusBanner("队列同步失败：\(summaryResp.error ?? summaryResp.message)", color: .systemRed)
                     self.scheduleAutoRetryIfNeeded()
                 }
-                completion?(enqueuedCount, resp)
+                completion?(enqueuedCount, summaryResp)
             }
         }
     }

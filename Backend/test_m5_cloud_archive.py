@@ -398,7 +398,7 @@ class TestM5CloudArchive(unittest.TestCase):
         self.assertEqual(p3["remaining_queued"], 0)
 
     def test_quark_and_baidu_placeholder_adapters(self) -> None:
-        """验证夸克网盘与百度网盘预留适配器骨架、状态说明及安全拦截。"""
+        """验证夸克网盘（M8）与百度网盘（M7-4）适配器已激活注册，且在未授权时安全拦截不外传。"""
         adapters = {a["provider"]: a for a in cloud_archive.list_cloud_adapters()}
         self.assertIn("gdrive_rclone", adapters)
         self.assertIn("local_rclone", adapters)
@@ -407,35 +407,39 @@ class TestM5CloudArchive(unittest.TestCase):
 
         self.assertTrue(adapters["gdrive_rclone"]["supported"])
         self.assertTrue(adapters["local_rclone"]["supported"])
-        self.assertFalse(adapters["quark"]["supported"])
-        self.assertEqual(adapters["quark"]["status"], "planned")
-        self.assertFalse(adapters["baidu"]["supported"])
-        self.assertEqual(adapters["baidu"]["status"], "planned")
+        self.assertTrue(adapters["quark"]["supported"])
+        self.assertEqual(adapters["quark"]["status"], "active")
+        self.assertTrue(adapters["baidu"]["supported"])
+        self.assertEqual(adapters["baidu"]["status"], "active")
 
-        ver = self._capture_sample_file("placeholder_test.md", b"placeholder adapter test\n")
-
-        for prov in ("quark", "baidu"):
-            cloud_archive.save_cloud_archive_config(
-                self.db_path,
-                {
-                    "enabled": True,
-                    "provider": prov,
-                    "allowed_upload_dirs": [str(self.watch_dir)],
-                },
-            )
-            t_res = cloud_archive.test_cloud_remote(self.db_path)
-            self.assertFalse(t_res["ok"])
-            self.assertFalse(t_res["supported"])
-            self.assertEqual(t_res["provider"], prov)
-            self.assertEqual(t_res["status"], "planned")
-            self.assertEqual(t_res["reason"], "adapter_not_yet_enabled")
-            self.assertTrue(t_res["message"])
-
-            enq = cloud_archive.enqueue_cloud_archive(
-                self.db_path, ver["version_id"], pmset_output=AC_POWER_PMSET
-            )
-            self.assertFalse(enq["ok"])
-            self.assertEqual(enq["reason"], "adapter_not_yet_enabled")
+        old_baidu_env = os.environ.get("PDM_BAIDU_OAUTH_FILE")
+        old_quark_env = os.environ.get("PDM_QUARK_AUTH_FILE")
+        os.environ["PDM_BAIDU_OAUTH_FILE"] = str(self.db_path.parent / "missing_baidu_oauth.json")
+        os.environ["PDM_QUARK_AUTH_FILE"] = str(self.db_path.parent / "missing_quark_auth.json")
+        try:
+            for prov, expected_reason in (("quark", "quark_not_authorized"), ("baidu", "baidu_not_authorized")):
+                cloud_archive.save_cloud_archive_config(
+                    self.db_path,
+                    {
+                        "enabled": True,
+                        "provider": prov,
+                        "allowed_upload_dirs": [str(self.watch_dir)],
+                    },
+                )
+                t_res = cloud_archive.test_cloud_remote(self.db_path)
+                self.assertFalse(t_res["ok"])
+                self.assertEqual(t_res["provider"], prov)
+                self.assertEqual(t_res["reason"], expected_reason)
+                self.assertTrue(t_res["message"])
+        finally:
+            if old_baidu_env is None:
+                os.environ.pop("PDM_BAIDU_OAUTH_FILE", None)
+            else:
+                os.environ["PDM_BAIDU_OAUTH_FILE"] = old_baidu_env
+            if old_quark_env is None:
+                os.environ.pop("PDM_QUARK_AUTH_FILE", None)
+            else:
+                os.environ["PDM_QUARK_AUTH_FILE"] = old_quark_env
 
     def test_bridge_cli_all_ten_m5_cloud_actions(self) -> None:
         """通过真实 bridge.py CLI 验证全部 10 个 M5-C 协议动作（--action 与子命令模式）。"""

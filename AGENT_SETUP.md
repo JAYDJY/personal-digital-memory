@@ -168,7 +168,9 @@ open -a "Google Chrome" "chrome://extensions/" 2>/dev/null || true
    - **完全磁盘访问权限**（用于只读同步 Chrome/Safari/Edge 历史）：可在终端运行 `open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"` 直达设置页，点 `+` 添加 `/Applications/个人数字记忆.app`。
    - **辅助功能权限**（用于记录窗口具体文档名与网页标题）：可在终端运行 `open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"` 直达设置页，点 `+` 添加 `/Applications/个人数字记忆.app`。
 5. **多云加密归档（可选，默认关闭）**
-   - 原生支持 **百度网盘（开放平台国内直连）** 与 **Google Drive**，且支持勾选双云同时上传实现 3-2-1 异地双活冗余；在 **「云归档」** 标签页按引导完成一键 OAuth 授权并勾选上传白名单目录即可（凭据仅存本机安全文件，绝不入库）。
+   - 原生支持 **夸克网盘（国内直连）**、**百度网盘（开放平台国内直连）** 与 **Google Drive**，且支持任意勾选三云同时上传实现 3-2-1 异地多活冗余与 SVIP 智能择优取回；在 **「云归档」** 标签页按引导完成授权并勾选上传白名单目录即可（凭据仅存本机 `0600` 独立安全文件，绝不入库）。
+6. **微信轻量协同（可选，隐私合规只读模式）**
+   - 在 **「文件历史」** 标签页可一键勾选 **微信接收文档**（仅追踪 13 种办公文档白名单，绝不触碰微信加密数据库）；在 **「授权导入」** 标签页可开启 **微信导出记录（只读）**，支持 `pdf/docx/doc/xlsx/pptx/rtf/md/txt/json/csv/html` 全格式脱敏导入。
 
 ---
 
