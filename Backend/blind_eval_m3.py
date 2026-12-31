@@ -252,8 +252,8 @@ def _build_blind_corpus(root: Path) -> tuple[Path, dict[str, Path]]:
     collector.import_events(tampered_jsonl, db_path)
     cfg = {
         "sources": {
-            "antigravity": {"enabled": True, "dirs": [str(folder_a), str(folder_b), str(tamper_dir), str(deleted_dir)]},
-            "codex": {"enabled": False, "dirs": []},
+            "antigravity": {"enabled": True, "dirs": [str(folder_a), str(folder_b), str(tamper_dir), str(deleted_dir), str(agy_dir)]},
+            "codex": {"enabled": False, "dirs": [str(codex_dir)]},
         },
         "excluded_dirs": [],
     }

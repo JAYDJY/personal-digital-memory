@@ -63,6 +63,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
     private var selectedEvidenceIds: Set<String> = []
     private var lastGatherResponse: ReviewGatherResponse?
     private var currentReviewMarkdown: String = ""
+    private var gatherRequestSeq: Int = 0
+    private var synthRequestSeq: Int = 0
 
     private let rangeValues: [(label: String, days: Int)] = [
         ("近 7 天", 7),
@@ -71,7 +73,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         ("全部时间", 0)
     ]
 
-    public var onOpenFileHistory: ((String) -> Void)?
+    public var onOpenFileHistory: ((String, String?) -> Void)?
     public var onMonthlySpendUpdated: ((Double) -> Void)?
 
     public init(bridgeConfig: BridgeConfig) {
@@ -87,6 +89,27 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
 
     public func updateBridgeConfig(_ newConfig: BridgeConfig) {
         self.bridgeConfig = newConfig
+    }
+
+    public func invalidateStaleResults() {
+        gatherRequestSeq += 1
+        synthRequestSeq += 1
+        stopThinkingProgressUI()
+        gatheredItems = []
+        selectedEvidenceIds = []
+        lastGatherResponse = nil
+        currentReviewMarkdown = ""
+        for sub in evidenceListStack.arrangedSubviews {
+            evidenceListStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        groupSummaryLabel.isHidden = true
+        gatherButton.isEnabled = true
+        synthesizeButton.isEnabled = false
+        copyReviewButton.isEnabled = false
+        evidenceStatsLabel.textColor = .secondaryLabelColor
+        evidenceStatsLabel.stringValue = "数据已更新或清理，请重新点击「① 检索核验证据」"
+        reviewPreviewView.setMarkdown("数据已变更，原有复盘与证据已清空。请重新点击上方「① 检索核验证据」。")
     }
 
     public func applyModelConfig(_ cfg: ModelBudgetConfig) {
@@ -504,7 +527,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
             reviewMetaLabel.stringValue = "已勾选 \(count) 条真实证据 · 当前模式：纯本地结构化汇总（零费用、不联网）。"
         } else if engine == "ollama" {
             reviewMetaLabel.textColor = .systemBlue
-            reviewMetaLabel.stringValue = "已勾选 \(count) 条真实证据 · 将调用本机 Ollama（\(modelPicker.selectedModelId)），零云端费用。"
+            reviewMetaLabel.stringValue = "已勾选 \(count) 条真实证据 · 将调用本机 Ollama（\(modelPicker.selectedModelId)），发送脱敏片段，零云端费用。"
         } else {
             let prov = selectedQuickProvider()
             let estCost = lastGatherResponse?.estimatedCostCny ?? 0.004
@@ -512,7 +535,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
             let keyTip = hasKey ? "钥匙串 Key 已就绪" : "⚠ 未配置 \(prov) Key（将自动降级本地汇总）"
             reviewMetaLabel.textColor = hasKey ? .systemGreen : .systemOrange
             reviewMetaLabel.stringValue = String(
-                format: "已勾选 %d 条证据 · 云端 %@ / %@ · 预估约 ¥%.4f（%@，受预算上限保护）",
+                format: "已勾选 %d 条证据 · 云端 %@ / %@（始终脱敏）· 预估约 ¥%.4f（%@，受预算保护）",
                 count, prov, modelPicker.selectedModelId, estCost, keyTip
             )
         }
@@ -573,6 +596,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         let days = (rangeIdx >= 0 && rangeIdx < rangeValues.count) ? rangeValues[rangeIdx].days : 30
         let proj = projectPopup.titleOfSelectedItem
 
+        gatherRequestSeq += 1
+        let reqSeq = gatherRequestSeq
         gatherButton.isEnabled = false
         synthesizeButton.isEnabled = false
         evidenceStatsLabel.textColor = .secondaryLabelColor
@@ -582,7 +607,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let resp = backend.reviewGather(query: q, days: days, project: proj, limit: 45)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, reqSeq == self.gatherRequestSeq else { return }
                 self.gatherButton.isEnabled = true
                 if !resp.ok {
                     self.evidenceStatsLabel.textColor = .systemRed
@@ -591,7 +616,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
                 }
                 self.lastGatherResponse = resp
                 self.gatheredItems = resp.items
-                self.selectedEvidenceIds = Set(resp.items.filter { $0.selectedDefault }.map { $0.evidenceId })
+                self.selectedEvidenceIds = Set(resp.items.filter { $0.selectedDefault && $0.verified }.map { $0.evidenceId })
                 if !resp.availableProjects.isEmpty {
                     self.updateAvailableProjects(resp.availableProjects)
                 }
@@ -667,10 +692,10 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         checkbox.setContentHuggingPriority(.required, for: .horizontal)
 
         let kindTag = item.kind == "file_version" ? "文档演变" : item.source
-        let verifyStr = item.verified ? "✓ 已核验" : "待核验"
+        let verifyStr = item.verified ? "✓ 已核验" : "⚠ 未核验"
         let meta = NSTextField(labelWithString: "\(kindTag) · \(item.displayTime) · \(verifyStr)")
         meta.font = NSFont.systemFont(ofSize: 10.5)
-        meta.textColor = item.verified ? .systemGreen : .secondaryLabelColor
+        meta.textColor = item.verified ? .systemGreen : .systemOrange
         meta.lineBreakMode = .byTruncatingTail
         meta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -695,7 +720,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         btnRow.addArrangedSubview(detailBtn)
 
         if item.kind == "file_version", let fp = item.sourceFile, !fp.isEmpty {
-            let diffBtn = EvidenceActionButton(title: "跳文件历史对比", item: item)
+            let jumpTitle = item.versionCount <= 1 ? "在文件历史查看" : "跳文件历史对比"
+            let diffBtn = EvidenceActionButton(title: jumpTitle, item: item)
             diffBtn.bezelStyle = .rounded
             diffBtn.controlSize = .mini
             diffBtn.contentTintColor = .controlAccentColor
@@ -767,7 +793,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
 
     @objc private func handleJumpToFileHistory(_ sender: NSButton) {
         guard let btn = sender as? EvidenceActionButton, let fp = btn.item.sourceFile else { return }
-        onOpenFileHistory?(fp)
+        onOpenFileHistory?(fp, btn.item.versionId)
     }
 
     @objc private func handleSynthesizeClicked() {
@@ -798,6 +824,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         streamingThinkingText = ""
         streamingContentText = ""
         lastStreamRenderTime = 0
+        synthRequestSeq += 1
+        let reqSeq = synthRequestSeq
         synthStartTime = Date()
         startThinkingProgressUI(modelLabel: model ?? "纯本地汇总")
         reviewMetaLabel.textColor = .secondaryLabelColor
@@ -815,12 +843,13 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
                 days: days,
                 onStreamProgress: { [weak self] evt in
                     DispatchQueue.main.async {
-                        self?.handleStreamProgressEvent(evt)
+                        guard let self, reqSeq == self.synthRequestSeq else { return }
+                        self.handleStreamProgressEvent(evt)
                     }
                 }
             )
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, reqSeq == self.synthRequestSeq else { return }
                 self.stopThinkingProgressUI()
                 self.synthesizeButton.isEnabled = true
                 self.gatherButton.isEnabled = true

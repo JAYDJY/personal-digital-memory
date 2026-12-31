@@ -141,7 +141,8 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         ("窗口停留", "window_focus"),
         ("快速手记", "quick_note"),
         ("文档演变", "file_version"),
-        ("AI对话", "ai_chat")
+        ("AI对话", "ai_chat"),
+        ("聊天记录", "wechat_chat")
     ]
 
     // MARK: - 顶部隐私总控与筛选控件
@@ -1341,7 +1342,9 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
             return ("手记", .systemOrange)
         case "file_version", "document", "file":
             return ("文档", .systemGreen)
-        case "ai_chat", "event", "chat", "ai":
+        case "wechat", "wechat_chat", "chat", "message":
+            return ("聊天", .systemTeal)
+        case "ai_chat", "ai_event", "event", "ai":
             return ("AI对话", .systemPink)
         default:
             return (kind.isEmpty ? "事件" : kind, .secondaryLabelColor)
@@ -1352,7 +1355,13 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         var merged = counts
         if merged.isEmpty {
             for item in items {
-                merged[item.kind, default: 0] += 1
+                let srcLower = item.sourceApp.lowercased()
+                let isWeChat = srcLower.contains("wechat") || item.sourceApp.contains("微信")
+                if isWeChat && (item.kind == "ai_chat" || item.kind == "event") {
+                    merged["wechat_chat", default: 0] += 1
+                } else {
+                    merged[item.kind, default: 0] += 1
+                }
             }
         }
 
@@ -1361,13 +1370,15 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         let noteCount = merged["quick_note"] ?? 0
         let docCount = (merged["file_version"] ?? 0) + (merged["document"] ?? 0)
         let winCount = merged["window_focus"] ?? 0
-        let aiCount = (merged["ai_chat"] ?? 0) + (merged["event"] ?? 0)
+        let chatCount = (merged["wechat_chat"] ?? 0) + (merged["wechat"] ?? 0) + (merged["chat"] ?? 0)
+        let aiCount = (merged["ai_chat"] ?? 0) + (merged["ai_event"] ?? 0) + (merged["event"] ?? 0)
 
         var parts: [String] = []
         if webCount > 0 { parts.append("网页 \(webCount)") }
         if clipCount > 0 { parts.append("剪贴板 \(clipCount)") }
         if noteCount > 0 { parts.append("手记 \(noteCount)") }
         if docCount > 0 { parts.append("文档 \(docCount)") }
+        if chatCount > 0 { parts.append("聊天 \(chatCount)") }
         if aiCount > 0 { parts.append("AI对话 \(aiCount)") }
         if winCount > 0 { parts.append("窗口 \(winCount)") }
 
@@ -1416,7 +1427,14 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     private func parseISOToLocalDate(_ iso: String) -> Date? {
         let cleaned = iso.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
-        return Self.isoParserFrac.date(from: cleaned) ?? Self.isoParserStd.date(from: cleaned)
+        if let dt = Self.isoParserFrac.date(from: cleaned) ?? Self.isoParserStd.date(from: cleaned) {
+            return dt
+        }
+        if cleaned.contains(" ") {
+            let normalized = cleaned.replacingOccurrences(of: " ", with: "T", options: [], range: cleaned.range(of: " "))
+            return Self.isoParserFrac.date(from: normalized) ?? Self.isoParserStd.date(from: normalized)
+        }
+        return nil
     }
 
     private func formatTimestamp(_ iso: String) -> String {

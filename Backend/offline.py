@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 from typing import Any
 
 from project_timeline import (
@@ -46,6 +47,49 @@ def _get_collector() -> Any:
     return runtime_collector
 
 
+def _apply_visible_events_filter(conn: sqlite3.Connection) -> None:
+    """Apply collector.filter_visible_events(conn) TEMP VIEW mask if provided."""
+    try:
+        collector_mod = _get_collector()
+    except ImportError:
+        return
+    filter_fn = getattr(collector_mod, "filter_visible_events", None)
+    if callable(filter_fn):
+        filter_fn(conn)
+
+
+def _compute_data_version(db_path: str | os.PathLike[str]) -> str:
+    """Compute a lightweight deterministic data version token for stale-response protection (Item 13)."""
+    parts: list[str] = []
+    try:
+        p = Path(os.path.expanduser(os.fspath(db_path)))
+        st = p.stat()
+        parts.append(f"m{st.st_mtime_ns}:s{st.st_size}")
+    except OSError:
+        return "empty"
+    try:
+        with closing(sqlite3.connect(db_path)) as conn:
+            tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "events" in tables:
+                ev = conn.execute("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM main.events").fetchone()
+                if ev:
+                    parts.append(f"e{ev[0]}_{ev[1]}")
+            if "file_versions" in tables:
+                fv = conn.execute("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM file_versions").fetchone()
+                if fv:
+                    parts.append(f"v{fv[0]}_{fv[1]}")
+            if "import_config" in tables:
+                cfg = conn.execute("SELECT MAX(updated_at) FROM import_config").fetchone()
+                if cfg and cfg[0]:
+                    parts.append(f"c{cfg[0]}")
+    except sqlite3.Error:
+        pass
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
 try:
     from source_plugins import extract_text_from_verified_raw
 except ImportError:
@@ -74,7 +118,11 @@ def _parse_trace_result(
     fallback_text: Any,
     plugin_hint: str | None = None,
 ) -> tuple[bool, str | None]:
-    """Extract (is_valid, quote_text) from collector.trace_event return value."""
+    """Extract (is_valid, quote_text) from collector.trace_event return value.
+
+    - Strictly rejects invalid/unauthorized traces (never falls back to whole file or DB text).
+    - Prefers sanitized single-record quote fields returned by collector.trace_event.
+    """
     fallback = (
         fallback_text
         if isinstance(fallback_text, str)
@@ -88,10 +136,14 @@ def _parse_trace_result(
         valid = bool(trace_result.get("valid", False))
         if not valid:
             return False, None
+        for key in ("sanitized_quote", "quote", "sanitized_text"):
+            val = trace_result.get(key)
+            if isinstance(val, str):
+                return True, val
         raw_text = _extract_text_from_raw_line(trace_result.get("raw_line"), plugin_hint=plugin_hint)
         if raw_text is not None:
             return True, raw_text
-        for key in ("quote", "text", "event_text"):
+        for key in ("text", "event_text"):
             val = trace_result.get(key)
             if isinstance(val, str):
                 return True, val
@@ -100,10 +152,14 @@ def _parse_trace_result(
     valid = bool(getattr(trace_result, "valid", False))
     if not valid:
         return False, None
+    for attr in ("sanitized_quote", "quote", "sanitized_text"):
+        val = getattr(trace_result, attr, None)
+        if isinstance(val, str):
+            return True, val
     raw_text = _extract_text_from_raw_line(getattr(trace_result, "raw_line", None), plugin_hint=plugin_hint)
     if raw_text is not None:
         return True, raw_text
-    for attr in ("quote", "text", "event_text"):
+    for attr in ("text", "event_text"):
         val = getattr(trace_result, attr, None)
         if isinstance(val, str):
             return True, val
@@ -182,11 +238,12 @@ def _split_uid(uid: str) -> tuple[str, str] | None:
     return source, raw_id
 
 
-def _select_events_sql(conn: sqlite3.Connection) -> str:
+def _select_events_sql(conn: sqlite3.Connection, *, table_alias: str | None = None) -> str:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
-    parts = ["source", "id", "text"]
+    prefix = f"{table_alias}." if table_alias else ""
+    parts = [f"{prefix}source", f"{prefix}id", f"{prefix}text"]
     for opt_col in ("title", "cwd", "timestamp", "project", "plugin", "source_file"):
-        parts.append(opt_col if opt_col in cols else f"NULL AS {opt_col}")
+        parts.append(f"{prefix}{opt_col}" if opt_col in cols else f"NULL AS {opt_col}")
     return ", ".join(parts)
 
 
@@ -331,6 +388,7 @@ def _load_event_rows(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='events'"
             ).fetchone()
             if tbl is not None:
+                _apply_visible_events_filter(conn)
                 select_cols = _select_events_sql(conn)
                 db_rows = conn.execute(f"SELECT {select_cols} FROM events").fetchall()
                 events_ok = True
@@ -359,69 +417,107 @@ def select_id(
     uid: str,
     *,
     target_tz: tzinfo | None = None,
+    request_seq: int | None = None,
+    data_version: str | None = None,
 ) -> dict[str, Any]:
     """Resolve an explicit 'source:id' selection and re-verify its raw evidence.
 
+    - Applies collector.filter_visible_events(conn) TEMP VIEW mask before reading events.
     - Re-runs collector.trace_event(db_path, source, raw_id) on every call.
     - Returns FOUND with verified quote only when evidence_valid is True.
-    - Returns UNKNOWN (never leaking quote) if record is missing or evidence fails.
+    - Returns UNKNOWN (never leaking quote) if record is missing, unauthorized, or evidence fails.
     """
+    t0 = time.perf_counter()
+    dv = data_version or _compute_data_version(db_path)
+
+    def _decorate(res: dict[str, Any], *, verify_ms: float = 0.0) -> dict[str, Any]:
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        out = dict(res)
+        out["data_version"] = dv
+        out["selected_id"] = uid.strip() if isinstance(uid, str) else None
+        out["timing_ms"] = {
+            "local_ms": total_ms,
+            "fts_ms": 0.0,
+            "resolve_ms": 0.0,
+            "verify_ms": round(verify_ms, 2),
+            "hit": out.get("status") in ("FOUND", "ASK"),
+        }
+        if request_seq is not None:
+            out["request_seq"] = request_seq
+        return out
+
     parsed = _split_uid(uid)
     if parsed is None:
-        return _unknown_result()
+        return _decorate(_unknown_result())
 
     source, raw_id = parsed
     try:
         with closing(sqlite3.connect(db_path)) as conn:
-            select_cols = _select_events_sql(conn)
-            row = conn.execute(
-                f"SELECT {select_cols} FROM events WHERE source = ? AND id = ?",
-                (source, raw_id),
+            tbl = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='events'"
             ).fetchone()
+            row = None
+            if tbl is not None:
+                _apply_visible_events_filter(conn)
+                select_cols = _select_events_sql(conn)
+                row = conn.execute(
+                    f"SELECT {select_cols} FROM events WHERE source = ? AND id = ?",
+                    (source, raw_id),
+                ).fetchone()
     except sqlite3.OperationalError:
-        return _unknown_result()
+        return _decorate(_unknown_result())
 
     if row is None:
         # 兼容从 file_versions 表按 'source:version_id' 复核
         _, fv_meta_by_uid = _load_file_version_rows(db_path)
         fv_entry = fv_meta_by_uid.get(uid.strip())
         if fv_entry is None:
-            return _unknown_result()
+            return _decorate(_unknown_result())
+        tv0 = time.perf_counter()
         is_valid, quote_text = _verify_file_version_evidence(fv_entry)
+        verify_ms = (time.perf_counter() - tv0) * 1000.0
         if is_valid and quote_text is not None:
             entry = build_timeline_entry(fv_entry["search_row"], target_tz=target_tz)
-            return {
+            return _decorate(
+                {
+                    "status": "FOUND",
+                    "ids": [str(fv_entry["search_row"]["id"])],
+                    "evidence_valid": True,
+                    "quote": quote_text,
+                    "question": None,
+                    "project": entry["project"],
+                    "timestamp": entry["timestamp"],
+                    "timeline": [entry],
+                },
+                verify_ms=verify_ms,
+            )
+        return _decorate(_unknown_result(), verify_ms=verify_ms)
+
+    rec_source, rec_id, db_text = row[0], row[1], row[2]
+    row_dict, full_uid = _row_dict_from_db_tuple(row)
+    collector_mod = _get_collector()
+    tv0 = time.perf_counter()
+    trace_result = collector_mod.trace_event(db_path, rec_source, rec_id)
+    is_valid, quote_text = _parse_trace_result(trace_result, db_text, plugin_hint=row_dict.get("plugin"))
+    verify_ms = (time.perf_counter() - tv0) * 1000.0
+
+    if is_valid and quote_text is not None:
+        entry = build_timeline_entry(row_dict, target_tz=target_tz)
+        return _decorate(
+            {
                 "status": "FOUND",
-                "ids": [str(fv_entry["search_row"]["id"])],
+                "ids": [full_uid],
                 "evidence_valid": True,
                 "quote": quote_text,
                 "question": None,
                 "project": entry["project"],
                 "timestamp": entry["timestamp"],
                 "timeline": [entry],
-            }
-        return _unknown_result()
+            },
+            verify_ms=verify_ms,
+        )
 
-    rec_source, rec_id, db_text = row[0], row[1], row[2]
-    row_dict, full_uid = _row_dict_from_db_tuple(row)
-    collector_mod = _get_collector()
-    trace_result = collector_mod.trace_event(db_path, rec_source, rec_id)
-    is_valid, quote_text = _parse_trace_result(trace_result, db_text, plugin_hint=row_dict.get("plugin"))
-
-    if is_valid and quote_text is not None:
-        entry = build_timeline_entry(row_dict, target_tz=target_tz)
-        return {
-            "status": "FOUND",
-            "ids": [full_uid],
-            "evidence_valid": True,
-            "quote": quote_text,
-            "question": None,
-            "project": entry["project"],
-            "timestamp": entry["timestamp"],
-            "timeline": [entry],
-        }
-
-    return _unknown_result()
+    return _decorate(_unknown_result(), verify_ms=verify_ms)
 
 
 _FTS_SCHEMA_VERSION = "m6_fts5_trigram_v1"
@@ -447,7 +543,7 @@ def _ensure_search_index(conn: sqlite3.Connection) -> bool:
             return False
 
         ev_cnt_row = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM events"
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM main.events"
         ).fetchone()
         ev_cnt = int(ev_cnt_row[0]) if ev_cnt_row else 0
         ev_max = int(ev_cnt_row[1]) if ev_cnt_row else 0
@@ -467,9 +563,9 @@ def _ensure_search_index(conn: sqlite3.Connection) -> bool:
             if state_row is not None and state_row[0] == expected_state:
                 return True
 
-        # 需要初始化或增量同步
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_source ON events(source)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_id ON events(id)")
+        # 需要初始化或增量同步（始终基于 main.events，撤权后保留隐藏脱敏索引）
+        conn.execute("CREATE INDEX IF NOT EXISTS main.idx_events_source ON events(source)")
+        conn.execute("CREATE INDEX IF NOT EXISTS main.idx_events_id ON events(id)")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS events_fts_meta (
@@ -537,27 +633,27 @@ def _ensure_search_index(conn: sqlite3.Connection) -> bool:
 
         select_cols = _select_events_sql(conn)
         if fts_cnt == 0:
-            to_index = conn.execute(f"SELECT rowid, {select_cols} FROM events").fetchall()
+            to_index = conn.execute(f"SELECT rowid, {select_cols} FROM main.events").fetchall()
         elif fts_cnt < ev_cnt and fts_max < ev_max:
             # 优先走 O(Δ) 尾部增量写入
             to_index = conn.execute(
-                f"SELECT rowid, {select_cols} FROM events WHERE rowid > ?",
+                f"SELECT rowid, {select_cols} FROM main.events WHERE rowid > ?",
                 (fts_max,),
             ).fetchall()
             if fts_cnt + len(to_index) != ev_cnt:
                 # 若中间存在被修改/删除后补齐的缺口，则按差集对齐
                 conn.execute(
-                    "DELETE FROM events_fts_v1 WHERE rowid NOT IN (SELECT rowid FROM events)"
+                    "DELETE FROM events_fts_v1 WHERE rowid NOT IN (SELECT rowid FROM main.events)"
                 )
                 to_index = conn.execute(
-                    f"SELECT rowid, {select_cols} FROM events WHERE rowid NOT IN (SELECT rowid FROM events_fts_v1)"
+                    f"SELECT rowid, {select_cols} FROM main.events WHERE rowid NOT IN (SELECT rowid FROM events_fts_v1)"
                 ).fetchall()
         else:
             conn.execute(
-                "DELETE FROM events_fts_v1 WHERE rowid NOT IN (SELECT rowid FROM events)"
+                "DELETE FROM events_fts_v1 WHERE rowid NOT IN (SELECT rowid FROM main.events)"
             )
             to_index = conn.execute(
-                f"SELECT rowid, {select_cols} FROM events WHERE rowid NOT IN (SELECT rowid FROM events_fts_v1)"
+                f"SELECT rowid, {select_cols} FROM main.events WHERE rowid NOT IN (SELECT rowid FROM events_fts_v1)"
             ).fetchall()
 
         if to_index:
@@ -602,7 +698,7 @@ def _fetch_events_by_rowids(
     *,
     allowed_sources: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, tuple[Any, Any, Any, dict[str, Any]]]]:
-    """按候选 rowid 批量精确拉取 events 行，避免全表 fetchall()。"""
+    """按候选 rowid 批量精确拉取可见 events 行（兼容 TEMP VIEW 遮蔽未授权行）。"""
     if not rowids:
         return [], {}
     rows: list[dict[str, Any]] = []
@@ -613,12 +709,16 @@ def _fetch_events_by_rowids(
         chunk = unique_rids[i : i + chunk_size]
         placeholders = ",".join("?" for _ in chunk)
         params: list[Any] = list(chunk)
-        sql = f"SELECT {select_cols} FROM events WHERE rowid IN ({placeholders})"
+        sql = (
+            f"SELECT {select_cols} FROM events v "
+            f"INNER JOIN main.events m ON v.source = m.source AND v.id = m.id "
+            f"WHERE m.rowid IN ({placeholders})"
+        )
         if allowed_sources:
             src_ph = ",".join("?" for _ in allowed_sources)
-            sql += f" AND source IN ({src_ph})"
+            sql += f" AND v.source IN ({src_ph})"
             params.extend(allowed_sources)
-        sql += " ORDER BY rowid ASC"
+        sql += " ORDER BY m.rowid ASC"
         for db_row in conn.execute(sql, params).fetchall():
             row_dict, uid = _row_dict_from_db_tuple(db_row)
             rows.append(row_dict)
@@ -666,20 +766,21 @@ def _prefilter_tier1_rowids(
     target_project_key: str | None = plan["target_project_key"]
     kw_project_key: str | None = plan["kw_project_key"]
 
-    # 1. 显式 ID 过滤：直接走 idx_events_id / 主键
+    # 1. 显式 ID 过滤：直接走 idx_events_id / 主键，并受 TEMP VIEW 可见性约束
     if id_filters:
         lowered_ids = list(dict.fromkeys(fid.strip().lower() for fid in id_filters if fid.strip()))
         if not lowered_ids:
             return []
         ph = ",".join("?" for _ in lowered_ids)
         sql = (
-            f"SELECT rowid FROM events WHERE lower(id) IN ({ph}) "
-            f"OR lower(source || ':' || id) IN ({ph})"
+            "SELECT m.rowid FROM events v "
+            "INNER JOIN main.events m ON v.source = m.source AND v.id = m.id "
+            f"WHERE (lower(v.id) IN ({ph}) OR lower(v.source || ':' || v.id) IN ({ph}))"
         )
         params: list[Any] = [*lowered_ids, *lowered_ids]
         if allowed_sources:
             src_ph = ",".join("?" for _ in allowed_sources)
-            sql += f" AND source IN ({src_ph})"
+            sql += f" AND v.source IN ({src_ph})"
             params.extend(allowed_sources)
         return [int(r[0]) for r in conn.execute(sql, params).fetchall()]
 
@@ -712,7 +813,9 @@ def _prefilter_tier1_rowids(
             return [
                 int(r[0])
                 for r in conn.execute(
-                    f"SELECT rowid FROM events WHERE source IN ({src_ph})",
+                    "SELECT m.rowid FROM events v "
+                    "INNER JOIN main.events m ON v.source = m.source AND v.id = m.id "
+                    f"WHERE v.source IN ({src_ph})",
                     allowed_sources,
                 ).fetchall()
             ]
@@ -923,6 +1026,7 @@ def _query_via_fts_index(
     q: str,
     *,
     project: str | None = None,
+    source: str | None = None,
     order: str | None = None,
     target_tz: tzinfo | None = None,
     include_file_versions: bool = True,
@@ -930,24 +1034,35 @@ def _query_via_fts_index(
     dict[str, Any],
     dict[str, tuple[Any, Any, Any, dict[str, Any]]],
     dict[str, dict[str, Any]],
+    float,
+    float,
 ] | None:
     """使用 SQLite FTS5 + 索引预筛选并裁剪候选集后执行 smart_search.resolve()。
 
+    FTS5 索引构建使用 main.events，读取 events 前调用 collector.filter_visible_events(conn) 遮蔽未授权记录。
     若数据库不可用/只读无法建索引/查询无法安全裁剪，返回 None 以无缝回退至全表路径。
     """
     try:
+        t_fts0 = time.perf_counter()
         with closing(sqlite3.connect(db_path)) as conn:
             if not _ensure_search_index(conn):
                 return None
 
-            select_cols = _select_events_sql(conn)
+            _apply_visible_events_filter(conn)
+            select_cols = _select_events_sql(conn, table_alias="v")
             distinct_sources = [
                 str(r[0])
                 for r in conn.execute("SELECT DISTINCT source FROM events").fetchall()
                 if r[0] is not None
             ]
-            plan = parse_query_plan(q, project=project, known_sources=distinct_sources)
+            plan = parse_query_plan(
+                q,
+                project=project,
+                source=source,
+                known_sources=distinct_sources,
+            )
             if plan["is_empty"]:
+                fts_ms = (time.perf_counter() - t_fts0) * 1000.0
                 return (
                     {
                         "status": "UNKNOWN",
@@ -962,6 +1077,8 @@ def _query_via_fts_index(
                     },
                     {},
                     {},
+                    fts_ms,
+                    0.0,
                 )
 
             source_groups = plan["source_groups"]
@@ -978,6 +1095,7 @@ def _query_via_fts_index(
 
             # 如果指定了来源约束但 events 中无任何匹配来源，仍需检查 file_versions
             if source_groups and allowed_sources == []:
+                fts_ms = (time.perf_counter() - t_fts0) * 1000.0
                 if not fv_rows:
                     return (
                         {
@@ -993,9 +1111,20 @@ def _query_via_fts_index(
                         },
                         {},
                         fv_meta_by_uid,
+                        fts_ms,
+                        0.0,
                     )
-                resolved = resolve(q, fv_rows, project=project, order=order, target_tz=target_tz)
-                return resolved, {}, fv_meta_by_uid
+                t_res0 = time.perf_counter()
+                resolved = resolve(
+                    q,
+                    fv_rows,
+                    project=project,
+                    source=source,
+                    order=order,
+                    target_tz=target_tz,
+                )
+                resolve_ms = (time.perf_counter() - t_res0) * 1000.0
+                return resolved, {}, fv_meta_by_uid, fts_ms, resolve_ms
 
             # Tier-1 预筛选
             t1_rids = _prefilter_tier1_rowids(conn, plan, allowed_sources)
@@ -1008,20 +1137,26 @@ def _query_via_fts_index(
                 t1_rids,
                 allowed_sources=allowed_sources,
             )
+            fts_ms = (time.perf_counter() - t_fts0) * 1000.0
+            resolve_ms = 0.0
             combined_rows = [*ev_rows, *fv_rows] if fv_rows else ev_rows
             if combined_rows:
+                t_res0 = time.perf_counter()
                 resolved = resolve(
                     q,
                     combined_rows,
                     project=project,
+                    source=source,
                     order=order,
                     target_tz=target_tz,
                 )
+                resolve_ms += (time.perf_counter() - t_res0) * 1000.0
                 if resolved.get("status") != "UNKNOWN" and resolved.get("ids"):
-                    return resolved, meta_by_uid, fv_meta_by_uid
+                    return resolved, meta_by_uid, fv_meta_by_uid, fts_ms, resolve_ms
 
             # Tier-2 预筛选（仅当有关键词且 Tier-1 未命中时触发）
             if plan["kw"]:
+                t_fts2 = time.perf_counter()
                 t2_rids = _prefilter_tier2_rowids(conn, plan)
                 if t2_rids:
                     ev_rows_t2, meta_t2 = _fetch_events_by_rowids(
@@ -1030,16 +1165,22 @@ def _query_via_fts_index(
                         t2_rids,
                         allowed_sources=allowed_sources,
                     )
+                    fts_ms += (time.perf_counter() - t_fts2) * 1000.0
                     combined_t2 = [*ev_rows_t2, *fv_rows] if fv_rows else ev_rows_t2
                     if combined_t2:
+                        t_res2 = time.perf_counter()
                         resolved_t2 = resolve(
                             q,
                             combined_t2,
                             project=project,
+                            source=source,
                             order=order,
                             target_tz=target_tz,
                         )
-                        return resolved_t2, meta_t2, fv_meta_by_uid
+                        resolve_ms += (time.perf_counter() - t_res2) * 1000.0
+                        return resolved_t2, meta_t2, fv_meta_by_uid, fts_ms, resolve_ms
+                else:
+                    fts_ms += (time.perf_counter() - t_fts2) * 1000.0
 
             return (
                 {
@@ -1055,6 +1196,8 @@ def _query_via_fts_index(
                 },
                 {},
                 fv_meta_by_uid,
+                fts_ms,
+                resolve_ms,
             )
     except sqlite3.OperationalError:
         return None
@@ -1066,6 +1209,7 @@ def query(
     selected_id: str | None = None,
     *,
     project: str | None = None,
+    source: str | None = None,
     order: str | None = None,
     target_tz: tzinfo | None = None,
     enable_vector: bool = False,
@@ -1073,10 +1217,42 @@ def query(
     vector_threshold: float = 0.72,
     include_file_versions: bool = True,
     use_fts_index: bool = True,
+    request_seq: int | None = None,
+    data_version: str | None = None,
 ) -> dict[str, Any]:
     """Query SQLite events (and optional file_versions), resolve candidates, and verify evidence."""
     if isinstance(selected_id, str) and selected_id.strip():
-        return select_id(db_path, selected_id, target_tz=target_tz)
+        return select_id(
+            db_path,
+            selected_id,
+            target_tz=target_tz,
+            request_seq=request_seq,
+            data_version=data_version,
+        )
+
+    t0 = time.perf_counter()
+    dv = data_version or _compute_data_version(db_path)
+    fts_ms = 0.0
+    resolve_ms = 0.0
+    verify_ms = 0.0
+
+    def _finalize(res: dict[str, Any]) -> dict[str, Any]:
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        out = dict(res)
+        out["data_version"] = dv
+        out["project_filter"] = project
+        out["source_filter"] = source
+        out["selected_id"] = None
+        out["timing_ms"] = {
+            "local_ms": total_ms,
+            "fts_ms": round(fts_ms, 2),
+            "resolve_ms": round(resolve_ms, 2),
+            "verify_ms": round(verify_ms, 2),
+            "hit": out.get("status") in ("FOUND", "ASK"),
+        }
+        if request_seq is not None:
+            out["request_seq"] = request_seq
+        return out
 
     resolved: dict[str, Any] | None = None
     meta_by_uid: dict[str, tuple[Any, Any, Any, dict[str, Any]]] = {}
@@ -1087,12 +1263,13 @@ def query(
             db_path,
             q,
             project=project,
+            source=source,
             order=order,
             target_tz=target_tz,
             include_file_versions=include_file_versions,
         )
         if indexed_out is not None:
-            resolved, meta_by_uid, fv_meta_by_uid = indexed_out
+            resolved, meta_by_uid, fv_meta_by_uid, fts_ms, resolve_ms = indexed_out
             # 若显式开启向量召回且词法/拼音预筛选均未命中，回退全量集合交由 Tier-3 向量召回
             if (
                 (enable_vector or embed_fn is not None)
@@ -1103,40 +1280,46 @@ def query(
     if resolved is None:
         loaded = _load_event_rows(db_path, include_file_versions=include_file_versions)
         if loaded is None:
-            return _unknown_result()
+            return _finalize(_unknown_result())
         rows, meta_by_uid, fv_meta_by_uid = loaded
 
+        t_res0 = time.perf_counter()
         resolved = resolve(
             q,
             rows,
             project=project,
+            source=source,
             order=order,
             target_tz=target_tz,
             enable_vector=enable_vector,
             embed_fn=embed_fn,
             vector_threshold=vector_threshold,
         )
+        resolve_ms += (time.perf_counter() - t_res0) * 1000.0
     matched_ids: list[str] = list(resolved.get("ids", []))
     timeline: list[dict[str, Any]] = list(resolved.get("timeline", []))
     resolved_project = resolved.get("project")
     resolved_timestamp = resolved.get("timestamp")
 
     if not matched_ids or resolved.get("status") == "UNKNOWN":
-        return _unknown_result()
+        return _finalize(_unknown_result())
 
     collector_mod = _get_collector()
     verifications: list[tuple[str, bool, str | None]] = []
+    tv0 = time.perf_counter()
     for uid in matched_ids:
         if uid in meta_by_uid:
-            source, raw_id, db_text, row_dict = meta_by_uid[uid]
-            trace_result = collector_mod.trace_event(db_path, source, raw_id)
+            rec_source, raw_id, db_text, row_dict = meta_by_uid[uid]
+            trace_result = collector_mod.trace_event(db_path, rec_source, raw_id)
             is_valid, quote_text = _parse_trace_result(trace_result, db_text, plugin_hint=row_dict.get("plugin"))
             verifications.append((uid, is_valid, quote_text))
         elif uid in fv_meta_by_uid:
             is_valid, quote_text = _verify_file_version_evidence(fv_meta_by_uid[uid])
             verifications.append((uid, is_valid, quote_text))
         else:
-            return _unknown_result()
+            verify_ms = (time.perf_counter() - tv0) * 1000.0
+            return _finalize(_unknown_result())
+    verify_ms = (time.perf_counter() - tv0) * 1000.0
 
     valid_count = sum(1 for _, is_valid, _ in verifications if is_valid)
 
@@ -1144,22 +1327,24 @@ def query(
     if len(matched_ids) == 1:
         uid, is_valid, quote_text = verifications[0]
         if is_valid and quote_text is not None:
-            return {
-                "status": "FOUND",
-                "ids": [uid],
-                "evidence_valid": True,
-                "quote": quote_text,
-                "question": None,
-                "project": resolved_project,
-                "timestamp": resolved_timestamp,
-                "timeline": timeline,
-            }
-        return _unknown_result()
+            return _finalize(
+                {
+                    "status": "FOUND",
+                    "ids": [uid],
+                    "evidence_valid": True,
+                    "quote": quote_text,
+                    "question": None,
+                    "project": resolved_project,
+                    "timestamp": resolved_timestamp,
+                    "timeline": timeline,
+                }
+            )
+        return _finalize(_unknown_result())
 
     # Multiple candidates from resolve: never auto-collapse into a single FOUND match,
     # and never include event text in the disambiguation question.
     if valid_count == 0:
-        return _unknown_result()
+        return _finalize(_unknown_result())
 
     timeline_by_uid = {str(item.get("id")): item for item in timeline}
     candidate_refs: list[tuple[str, Any, Any, str | None, str | None]] = []
@@ -1172,16 +1357,18 @@ def query(
         tl_item = timeline_by_uid.get(uid, {})
         candidate_refs.append((uid, src, raw_id, tl_item.get("project"), tl_item.get("timestamp")))
 
-    return {
-        "status": "ASK",
-        "ids": matched_ids,
-        "evidence_valid": valid_count == len(matched_ids),
-        "quote": None,
-        "question": _build_safe_disambiguation_question(candidate_refs),
-        "project": resolved_project,
-        "timestamp": resolved_timestamp,
-        "timeline": timeline,
-    }
+    return _finalize(
+        {
+            "status": "ASK",
+            "ids": matched_ids,
+            "evidence_valid": valid_count == len(matched_ids),
+            "quote": None,
+            "question": _build_safe_disambiguation_question(candidate_refs),
+            "project": resolved_project,
+            "timestamp": resolved_timestamp,
+            "timeline": timeline,
+        }
+    )
 
 
 def project_timeline(

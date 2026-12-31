@@ -140,7 +140,7 @@ public final class ModelBudgetSettingsView: NSView {
         // 0. 顶部原则提示
         let banner = makeCardBox(fillColor: NSColor.systemGreen.withAlphaComponent(0.08))
         let bannerLbl = NSTextField(
-            wrappingLabelWithString: "无感兜底与费用透明：默认平时 100% 纯本地秒搜（不联网、不占内存、零费用）；仅当纯本地搜不到（UNKNOWN）时，才自动叫醒本地 Ollama（用完立即卸载）或已开启且未超预算的云端模型兜底，且所有结果仍须通过 SHA-256 原文校验。"
+            wrappingLabelWithString: "无感兜底、始终脱敏与费用透明：默认平时 100% 纯本地秒搜（不联网、不占内存、零费用）；仅当纯本地搜不到（UNKNOWN）时，才自动叫醒本地 Ollama（用完立即卸载）或已开启且未超预算的云端模型兜底，发往模型的片段始终脱敏且所有结果仍须通过 SHA-256 原文校验。"
         )
         bannerLbl.font = NSFont.systemFont(ofSize: 12)
         embed(bannerLbl, in: banner)

@@ -320,7 +320,8 @@ class TestM8QuarkNetdisk(unittest.TestCase):
         self.assertEqual(mode, 0o600)
 
         pub = quark_netdisk.public_auth_status(self.auth_path)
-        self.assertTrue(pub["authorized"])
+        self.assertTrue(pub["has_cookie"])
+        self.assertFalse(pub["authorized"], "尚未验证的 Cookie 只代表已保存")
         self.assertTrue(pub["has_session_keys"])
         self.assertNotIn("abc123", json.dumps(pub))
         self.assertNotIn("old_val", json.dumps(pub))

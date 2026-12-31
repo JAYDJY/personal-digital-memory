@@ -3,6 +3,14 @@ import Darwin
 import Foundation
 
 public final class SearchWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
+    public static var appVersionString: String {
+        if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+           !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return v.trimmingCharacters(in: .whitespacesAndNewlines) + " · " + (Bundle.main.infoDictionary?["PDMMilestone"] as? String ?? "")
+        }
+        return "0.8.1"
+    }
+
     private var config: BridgeConfig
     private var lastQuery: String = ""
     private var lastAskResponse: BridgeResponse?
@@ -11,6 +19,11 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private var selectedProject: String = "全部项目"
     private var availableProjects: [String] = []
     private var timelineOrder: String = "desc"
+    private var dataVersion: Int = 0
+    private var pendingSearch: PythonBridgeBackend?
+    private var searchRequestSeq: Int = 0
+    private var timelineRequestSeq: Int = 0
+    private var activityRequestSeq: Int = 0
 
     // Top Navigation
     private let modeSegmented = NSSegmentedControl(
@@ -30,6 +43,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private let modelBudgetSettingsView: ModelBudgetSettingsView
     private let mcpSettingsView: MCPSettingsView
     public let cloudArchiveView: CloudArchiveView
+    private var tabHostConstraints: [Int: [NSLayoutConstraint]] = [:]
 
     // M7-3 原生行为监听、快速手记弹窗与 Chrome 扩展本机接收端
     private let clipboardMonitor = ClipboardMonitor()
@@ -123,7 +137,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             backing: .buffered,
             defer: false
         )
-        window.title = "个人数字记忆 · M8"
+        window.title = "个人数字记忆 · v\(Self.appVersionString)"
         window.minSize = NSSize(width: 720, height: 560)
         window.isReleasedWhenClosed = false
         window.center()
@@ -133,22 +147,22 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
         setupTitlebarResourceMonitor()
 
-        smartReviewView.onOpenFileHistory = { [weak self] _ in
-            self?.openFileHistory()
+        smartReviewView.onOpenFileHistory = { [weak self] filePath, versionId in
+            self?.openFileHistory(selectingFilePath: filePath, versionId: versionId)
         }
         smartReviewView.onMonthlySpendUpdated = { [weak self] spend in
             self?.cachedMonthlySpendCny = spend
             self?.sampleAndRenderResourceMonitor(forceDiskRescan: false)
         }
         fileHistoryView.onVersionDataMutated = { [weak self] in
+            self?.smartReviewView.invalidateStaleResults()
             self?.refreshTimelineAndProjects()
             self?.cloudArchiveView.reloadFromBackend()
         }
         // 启动即挂载文件历史 kqueue 无痕自动监听（无需先点进「文件历史」标签页）
         fileHistoryView.reloadFromBackend()
         importSettingsView.onDataMutated = { [weak self] in
-            self?.refreshTimelineAndProjects()
-            self?.mcpSettingsView.reloadFromBackend()
+            self?.handleDataMutated(invalidateSearchResults: true)
         }
         modelBudgetSettingsView.onModelConfigChanged = { [weak self] cfg in
             self?.updateModeBadge(modelConfig: cfg)
@@ -184,6 +198,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             proc.terminate()
         }
         webClipperProcess = nil
+        fileHistoryView.clearSelectionAndPreview()
     }
 
     required init?(coder: NSCoder) {
@@ -211,6 +226,63 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     public func openFileHistory() {
         showAndFocus()
         switchTab(index: 2)
+    }
+
+    public func openFileHistory(selectingFilePath filePath: String, versionId: String?) {
+        showAndFocus()
+        switchTab(index: 2)
+        fileHistoryView.selectFileAndVersionAfterReload(filePath: filePath, versionId: versionId)
+    }
+
+    /// 数据变更/清理/撤权后统一通知搜索、候选、时间线、复盘和预览，废弃所有在途旧请求
+    public func handleDataMutated(invalidateSearchResults: Bool = true) {
+        pendingSearch?.cancelSearch()
+        pendingSearch = nil
+        dataVersion += 1
+        searchRequestSeq += 1
+        timelineRequestSeq += 1
+        activityRequestSeq += 1
+
+        if invalidateSearchResults {
+            lastAskResponse = nil
+            currentSelectedId = nil
+            currentQuoteText = ""
+            currentSourceFile = nil
+            currentCwd = nil
+            currentSessionId = nil
+            currentSourceName = nil
+            searchButton.isEnabled = true
+            deepAISearchButton.isEnabled = true
+            renderIdleState()
+        }
+
+        smartReviewView.invalidateStaleResults()
+        fileHistoryView.invalidateStalePreview()
+        refreshTimelineAndProjects()
+        reloadActivityTimeline()
+        mcpSettingsView.reloadFromBackend()
+    }
+
+    /// 供自动化测试验证乱序响应防覆盖：开始新搜索序号
+    public func beginSearchRequestForTesting() -> (seq: Int, dataVersion: Int) {
+        searchRequestSeq += 1
+        return (searchRequestSeq, dataVersion)
+    }
+
+    /// 供自动化测试验证乱序响应防覆盖：仅接收最新序号与数据版本的响应，旧结果直接丢弃
+    @discardableResult
+    public func applySearchResponseForTesting(
+        seq: Int,
+        dataVersion: Int,
+        response: BridgeResponse,
+        selectedId: String? = nil
+    ) -> Bool {
+        guard seq == self.searchRequestSeq && dataVersion == self.dataVersion else {
+            return false
+        }
+        render(response: response, selectedId: selectedId)
+        window?.contentView?.layoutSubtreeIfNeeded()
+        return true
     }
 
     public func openActivityTimeline() {
@@ -306,7 +378,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
                 } else {
                     self.showTransientNotice("已重建本地虚构演示库与原始证据文件。")
                     self.importSettingsView.reloadFromBackend()
-                    self.refreshTimelineAndProjects()
+                    self.handleDataMutated(invalidateSearchResults: true)
                     if !self.lastQuery.isEmpty {
                         self.runSearch(query: self.lastQuery, selectedId: self.currentSelectedId)
                     }
@@ -360,17 +432,18 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         headerRow.spacing = 6
 
         let titleLabel = NSTextField(labelWithString: "个人数字记忆")
-        titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         modeSegmented.selectedSegment = 0
         modeSegmented.segmentStyle = .rounded
         modeSegmented.controlSize = .small
-        modeSegmented.font = NSFont.systemFont(ofSize: 11)
+        modeSegmented.font = NSFont.systemFont(ofSize: 10.5)
+        modeSegmented.segmentDistribution = .fit
         modeSegmented.target = self
         modeSegmented.action = #selector(handleModeSegmentChanged)
-        modeSegmented.setContentCompressionResistancePriority(.required, for: .horizontal)
+        modeSegmented.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         modeBadge.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
         modeBadge.alignment = .center
@@ -395,18 +468,35 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         rootStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        // 2. Main content host (6 Tabs)
+        // 2. Main content host (8 Tabs)
         setupSearchTab()
-        rootStack.addArrangedSubview(searchTabContainer)
-        searchTabContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
-        searchTabContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
-
-        for settingsPanel in [smartReviewView, fileHistoryView, activityTimelineView, importSettingsView, modelBudgetSettingsView, mcpSettingsView, cloudArchiveView] as [NSView] {
-            settingsPanel.translatesAutoresizingMaskIntoConstraints = false
-            rootStack.addArrangedSubview(settingsPanel)
-            settingsPanel.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
-            settingsPanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
-            settingsPanel.isHidden = true
+        let allTabs: [NSView] = [
+            searchTabContainer,
+            smartReviewView,
+            fileHistoryView,
+            activityTimelineView,
+            importSettingsView,
+            modelBudgetSettingsView,
+            mcpSettingsView,
+            cloudArchiveView
+        ]
+        rootStack.detachesHiddenViews = true
+        for (idx, tabView) in allTabs.enumerated() {
+            tabView.translatesAutoresizingMaskIntoConstraints = false
+            rootStack.addArrangedSubview(tabView)
+            var constraints: [NSLayoutConstraint] = [
+                tabView.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
+            ]
+            if idx == 0 {
+                tabView.setContentHuggingPriority(.defaultLow, for: .vertical)
+            } else {
+                constraints.append(tabView.heightAnchor.constraint(greaterThanOrEqualToConstant: 420))
+                tabView.isHidden = true
+            }
+            tabHostConstraints[idx] = constraints
+            if idx == 0 {
+                NSLayoutConstraint.activate(constraints)
+            }
         }
 
         // 3. Collapsible Path Config Box
@@ -915,7 +1005,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             btn.controlSize = .small
             row.addArrangedSubview(btn)
         }
-        row.widthAnchor.constraint(greaterThanOrEqualToConstant: 560).isActive = true
+        row.widthAnchor.constraint(greaterThanOrEqualToConstant: 480).isActive = true
         return row
     }
 
@@ -943,18 +1033,31 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     private func switchTab(index: Int) {
         modeSegmented.selectedSegment = index
-        searchTabContainer.isHidden = (index != 0)
-        smartReviewView.isHidden = (index != 1)
-        fileHistoryView.isHidden = (index != 2)
-        activityTimelineView.isHidden = (index != 3)
-        importSettingsView.isHidden = (index != 4)
-        modelBudgetSettingsView.isHidden = (index != 5)
-        mcpSettingsView.isHidden = (index != 6)
-        cloudArchiveView.isHidden = (index != 7)
+        let allTabs: [NSView] = [
+            searchTabContainer,
+            smartReviewView,
+            fileHistoryView,
+            activityTimelineView,
+            importSettingsView,
+            modelBudgetSettingsView,
+            mcpSettingsView,
+            cloudArchiveView
+        ]
+        for (i, tabView) in allTabs.enumerated() {
+            let active = (i == index)
+            if !active, let cs = tabHostConstraints[i] {
+                NSLayoutConstraint.deactivate(cs)
+            }
+            tabView.isHidden = !active
+        }
+        if let cs = tabHostConstraints[index] {
+            NSLayoutConstraint.activate(cs)
+        }
 
         switch index {
         case 0:
             refreshTimelineAndProjects()
+            window?.makeFirstResponder(searchField)
         case 1:
             smartReviewView.updateAvailableProjects(availableProjects)
         case 2:
@@ -1226,11 +1329,14 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     public func reloadActivityTimeline(preserveStatus: Bool = false) {
         let days = activityTimelineView.currentSelectedDays
         let kind = activityTimelineView.currentSelectedKind
+        activityRequestSeq += 1
+        let reqSeq = activityRequestSeq
+        let reqDataVer = dataVersion
         let backend = PythonBridgeBackend(config: config)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let resp = backend.buildWorkflowSessions(days: days, kindFilter: kind)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, reqSeq == self.activityRequestSeq, reqDataVer == self.dataVersion else { return }
                 if resp.ok {
                     let msg: String? = preserveStatus
                         ? nil
@@ -1246,13 +1352,16 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     // MARK: - Timeline & Project Filter
 
     public func refreshTimelineAndProjects() {
+        timelineRequestSeq += 1
+        let reqSeq = timelineRequestSeq
+        let reqDataVer = dataVersion
         let backend = PythonBridgeBackend(config: config)
         let proj = (selectedProject == "全部项目") ? nil : selectedProject
         let currentOrder = timelineOrder
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let tl = backend.timeline(project: proj, source: nil, order: currentOrder, limit: 100)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, reqSeq == self.timelineRequestSeq, reqDataVer == self.dataVersion else { return }
                 if tl.ok {
                     self.updateProjectControls(projects: tl.projects)
                     self.renderTimelineItems(tl.items)
@@ -1341,25 +1450,49 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         lastQuery = trimmed
         currentSelectedId = selectedId
+        searchRequestSeq += 1
+        let reqSeq = searchRequestSeq
+        let reqDataVer = dataVersion
+        let reqProject = selectedProject
+        let startTime = CFAbsoluteTimeGetCurrent()
 
         if selectedId == nil {
             lastAskResponse = nil
         }
 
-        searchButton.isEnabled = false
-        deepAISearchButton.isEnabled = false
+        // 不阻塞连续输入或切项目，旧请求回执会按序号自动丢弃
         statusBadge.stringValue = forceAI ? "正在调用 AI 模型深搜与原文校验..." : "检索与证据校验中..."
         statusBadge.textColor = forceAI ? .systemBlue : .secondaryLabelColor
 
         let backend = PythonBridgeBackend(config: config)
-        let proj = (selectedId == nil && selectedProject != "全部项目") ? selectedProject : nil
+        pendingSearch?.cancelSearch()
+        pendingSearch = backend
+        let proj = (selectedId == nil && reqProject != "全部项目") ? reqProject : nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let response = backend.search(query: trimmed, selectedId: selectedId, project: proj, forceAI: forceAI)
+            let response = backend.search(query: trimmed, selectedId: selectedId, project: proj, forceAI: forceAI) { [weak self] line in
+                guard line == "LOCAL_MISS" else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.pendingSearch === backend else { return }
+                    self.statusBadge.stringValue = "本地未命中，正在扩展检索。按 Esc 取消"
+                }
+            }
+            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self,
+                      reqSeq == self.searchRequestSeq,
+                      reqDataVer == self.dataVersion,
+                      (selectedId != nil || reqProject == self.selectedProject) else {
+                    return
+                }
                 self.searchButton.isEnabled = true
                 self.deepAISearchButton.isEnabled = true
+                self.pendingSearch = nil
                 self.render(response: response, selectedId: selectedId)
+                if !self.metaLabel.stringValue.isEmpty {
+                    let timed = "\(self.metaLabel.stringValue)  |  耗时 \(elapsedMs) ms"
+                    self.metaLabel.stringValue = timed
+                    self.metaLabel.toolTip = timed
+                }
             }
         }
     }
@@ -1367,7 +1500,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private func renderIdleState() {
         statusBadge.stringValue = "就绪 · 离线模式"
         statusBadge.textColor = .systemBlue
-        metaLabel.stringValue = "M6 免开发依赖正式版 · 支持本地混合检索、文件历史版本、只读 MCP 共享与可选云归档"
+        metaLabel.stringValue = "v\(Self.appVersionString) · 支持本地混合检索、文件历史版本、只读 MCP 共享与可选云归档"
         messageLabel.stringValue = """
         请输入关键词检索，或点击上方标签页体验完整功能：
         1. 点击「土豆兄弟」→ 返回 ASK，列出 Codex 与 Antigravity 来源（不泄露正文），点选后校验并展示原文；「黑神话悟空 / 原神」为无记录拒答示例（严格返回 UNKNOWN，绝不编造）。
@@ -1848,6 +1981,14 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     // MARK: - NSTextFieldDelegate & NSWindowDelegate
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)), let active = pendingSearch {
+            searchRequestSeq += 1
+            pendingSearch = nil
+            active.cancelSearch()
+            renderIdleState()
+            statusBadge.stringValue = "检索已取消"
+            return true
+        }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             handleSearchClicked()
             return true
@@ -1857,6 +1998,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         stopResourceMonitoring()
+        fileHistoryView.clearSelectionAndPreview()
         sender.orderOut(nil)
         return false
     }

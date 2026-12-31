@@ -25,9 +25,16 @@ public final class FileHistoryView: NSView {
     private var selectedVersionId: String?
     private var currentPreview: FileVersionPreviewResponse?
     private var currentDiff: FileVersionDiffResponse?
+    private var pendingSelectFilePath: String?
+    private var pendingSelectVersionId: String?
+    private var reloadRequestSeq: Int = 0
+    private var versionsRequestSeq: Int = 0
+    private var previewRequestSeq: Int = 0
+    private var diffRequestSeq: Int = 0
 
     // M7-2 原生 macOS FSEvents 递归目录监听：一个流覆盖整个目录树，内存预筛后缀/黑名单/锁文件，空闲零 CPU
     private var fsEventStream: FSEventStreamRef?
+    private var watchedRoots: [String: UInt64] = [:]
     private let fsEventQueue = DispatchQueue(label: "com.titan.pdm.fsevents", qos: .utility)
     private var pendingChangedPaths: Set<String> = []
     private let pendingPathsLock = NSLock()
@@ -116,6 +123,44 @@ public final class FileHistoryView: NSView {
 
     deinit {
         stopAutoWatchers()
+        cleanupPreviewCache()
+    }
+
+    public func selectFileAndVersionAfterReload(filePath: String, versionId: String?) {
+        pendingSelectFilePath = Self.canonicalPath(filePath)
+        pendingSelectVersionId = versionId
+        reloadFromBackend()
+    }
+
+    public func invalidateStalePreview() {
+        clearSelectionAndPreview()
+        reloadFromBackend()
+    }
+
+    public func clearSelectionAndPreview() {
+        versionsRequestSeq += 1
+        previewRequestSeq += 1
+        diffRequestSeq += 1
+        selectedFilePath = nil
+        versions = []
+        versionsTotal = 0
+        versionsOffset = 0
+        selectedVersionId = nil
+        currentPreview = nil
+        currentDiff = nil
+        quickLookView?.previewItem = nil
+        quickLookView?.isHidden = true
+        detailScrollView.isHidden = false
+        detailSummaryLabel.stringValue = ""
+        detailTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+        cleanupPreviewCache()
+        renderVersionTimeline()
+        updateActionButtonsState()
+    }
+
+    public func cleanupPreviewCache() {
+        quickLookView?.previewItem = nil
+        PythonBridgeBackend.clearPreviews()
     }
 
     public func updateBridgeConfig(_ newConfig: BridgeConfig) {
@@ -124,15 +169,52 @@ public final class FileHistoryView: NSView {
     }
 
     public func reloadFromBackend() {
+        reloadFromBackend(refreshingPath: nil)
+    }
+
+    private func reloadFromBackend(refreshingPath: String?) {
+        reloadRequestSeq += 1
+        let reqSeq = reloadRequestSeq
         let backend = PythonBridgeBackend(config: bridgeConfig)
         let fOffset = filesOffset
         let pSize = pageSize
         let activeOnly = activeOnlyFilter
+        let targetPath = pendingSelectFilePath
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let watchResp = backend.getWatchConfig()
-            let filesResp = backend.listVersionedFiles(limit: pSize, offset: fOffset, activeOnly: activeOnly)
+            var filesResp = backend.listVersionedFiles(limit: pSize, offset: fOffset, activeOnly: activeOnly)
+            var switchedToAllHistory = false
+            var resolvedOffset = fOffset
+            var targetMissingNotice: String?
+
+            if let targetPath, !targetPath.isEmpty {
+                let inCurrent = filesResp.ok && filesResp.files.contains(where: { Self.canonicalPath($0.filePath) == targetPath })
+                if !inCurrent {
+                    let allResp = backend.listVersionedFiles(limit: 2000, offset: 0, activeOnly: false)
+                    if allResp.ok, let idx = allResp.files.firstIndex(where: { Self.canonicalPath($0.filePath) == targetPath }) {
+                        switchedToAllHistory = activeOnly
+                        let pageStart = (idx / pSize) * pSize
+                        resolvedOffset = pageStart
+                        let slice = Array(allResp.files[pageStart..<min(allResp.files.count, pageStart + pSize)])
+                        filesResp = VersionedFilesResponse(
+                            ok: true,
+                            action: allResp.action,
+                            files: slice,
+                            total: allResp.total,
+                            untrackedCount: allResp.untrackedCount,
+                            backend: allResp.backend,
+                            repoPath: allResp.repoPath,
+                            error: nil
+                        )
+                    } else {
+                        let name = URL(fileURLWithPath: targetPath).lastPathComponent
+                        targetMissingNotice = "未找到「\(name)」的历史版本（可能已被撤权或尚未捕获）。"
+                    }
+                }
+            }
+
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, reqSeq == self.reloadRequestSeq else { return }
                 if watchResp.ok {
                     self.watchConfig = watchResp.config
                     self.repoStatus = watchResp.repoStatus
@@ -140,6 +222,12 @@ public final class FileHistoryView: NSView {
                 } else if let err = watchResp.error, !err.isEmpty {
                     self.setStatusBanner("读取监听配置提示：\(err)", color: .secondaryLabelColor)
                 }
+
+                if switchedToAllHistory {
+                    self.activeOnlyFilter = false
+                    self.filesFilterPopup.selectItem(at: 1)
+                }
+                self.filesOffset = resolvedOffset
 
                 if filesResp.ok {
                     self.files = filesResp.files
@@ -161,21 +249,38 @@ public final class FileHistoryView: NSView {
                 }
 
                 self.renderTopBar()
+
+                if let targetPath, !targetPath.isEmpty {
+                    self.pendingSelectFilePath = nil
+                    if let matched = self.files.first(where: { Self.canonicalPath($0.filePath) == targetPath }) {
+                        self.selectedFilePath = matched.filePath
+                        self.versionsOffset = 0
+                        self.renderFileList()
+                        if switchedToAllHistory {
+                            self.setStatusBanner("目标文件不在当前开启范围内，已自动切换至「全部历史记录」并定位。", color: .systemBlue)
+                        }
+                        self.loadVersions(for: matched.filePath)
+                        return
+                    } else {
+                        self.pendingSelectVersionId = nil
+                        if let notice = targetMissingNotice {
+                            self.setStatusBanner(notice, color: .systemOrange)
+                        }
+                    }
+                }
+
                 self.renderFileList()
 
                 if let currentPath = self.selectedFilePath,
                    self.files.contains(where: { $0.filePath == currentPath }) {
-                    self.loadVersions(for: currentPath)
+                    if currentPath != refreshingPath { self.loadVersions(for: currentPath) }
                 } else if let first = self.files.first {
                     self.selectedFilePath = first.filePath
                     self.versionsOffset = 0
+                    self.renderFileList()
                     self.loadVersions(for: first.filePath)
                 } else {
-                    self.selectedFilePath = nil
-                    self.versions = []
-                    self.selectedVersionId = nil
-                    self.renderVersionTimeline()
-                    self.renderDetailContent()
+                    self.clearSelectionAndPreview()
                 }
             }
         }
@@ -942,9 +1047,10 @@ public final class FileHistoryView: NSView {
             btn.font = NSFont.systemFont(ofSize: 11, weight: isSelected ? .semibold : .regular)
             btn.contentTintColor = isSelected ? .controlAccentColor : .labelColor
             btn.lineBreakMode = .byTruncatingMiddle
+            btn.cell?.wraps = true
             btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             btn.toolTip = "\(file.filePath)\n项目：\(file.project) | 版本数：\(file.versionCount) | 最新：\(file.latestCapturedAt)"
-            btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+            btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             filesListStack.addArrangedSubview(btn)
             btn.widthAnchor.constraint(equalTo: filesListStack.widthAnchor).isActive = true
         }
@@ -956,8 +1062,8 @@ public final class FileHistoryView: NSView {
         diffToPopup.removeAllItems()
 
         let vTotal = max(versionsTotal, versions.count)
-        let vTotalPages = max(1, (vTotal + pageSize - 1) / pageSize)
-        let vCurPage = min(vTotalPages, (versionsOffset / pageSize) + 1)
+        let vTotalPages = vTotal == 0 ? 0 : max(1, (vTotal + pageSize - 1) / pageSize)
+        let vCurPage = vTotal == 0 ? 0 : min(vTotalPages, (versionsOffset / pageSize) + 1)
         versionsPageLabel.stringValue = "第 \(vCurPage)/\(vTotalPages) 页（共 \(vTotal) 版）"
         versionsPrevButton.isEnabled = (versionsOffset > 0)
         versionsNextButton.isEnabled = (versionsOffset + versions.count < vTotal)
@@ -975,6 +1081,13 @@ public final class FileHistoryView: NSView {
         diffFromPopup.isEnabled = canCompare
         diffToPopup.isEnabled = canCompare
         compareButton.isEnabled = canCompare
+        diffFromPopup.isHidden = !canCompare
+        diffToPopup.isHidden = !canCompare
+        compareButton.isHidden = !canCompare
+        detailModeSegmented.setEnabled(canCompare, forSegment: 2)
+        if !canCompare && detailModeSegmented.selectedSegment == 2 {
+            detailModeSegmented.selectedSegment = 0
+        }
 
         if versions.isEmpty {
             let empty = NSTextField(labelWithString: "选择左侧文件后，此处将展示该文件的 A → B → C 历史版本时间线。")
@@ -1313,17 +1426,37 @@ public final class FileHistoryView: NSView {
     // MARK: - 数据加载动作
 
     private func loadVersions(for filePath: String) {
+        versionsRequestSeq += 1
+        let reqSeq = versionsRequestSeq
         let backend = PythonBridgeBackend(config: bridgeConfig)
         let vOffset = versionsOffset
         let pSize = pageSize
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let resp = backend.listFileVersions(filePath: filePath, limit: pSize, offset: vOffset)
             DispatchQueue.main.async {
-                guard let self, self.selectedFilePath == filePath else { return }
+                guard let self, reqSeq == self.versionsRequestSeq, self.selectedFilePath == filePath else { return }
                 if resp.ok {
+                    // A background refresh can finish after the user starts comparing.
+                    // Keep the chosen pair only for an unchanged page of immutable IDs.
+                    let keepComparison = self.pendingSelectVersionId == nil
+                        && self.detailModeSegmented.selectedSegment == 2
+                        && resp.versions.count >= 2
+                        && self.versions.map({ $0.versionId }) == resp.versions.map({ $0.versionId })
                     self.versions = resp.versions
                     self.versionsTotal = max(resp.total, resp.versions.count)
-                    if let first = resp.versions.first {
+                    if keepComparison {
+                        return
+                    }
+                    self.diffRequestSeq += 1
+                    let desiredVid = self.pendingSelectVersionId
+                    self.pendingSelectVersionId = nil
+                    if let desiredVid, let matchedVer = resp.versions.first(where: { $0.versionId == desiredVid }) {
+                        self.selectedVersionId = matchedVer.versionId
+                        self.currentDiff = nil
+                        self.detailModeSegmented.selectedSegment = 0
+                        self.renderVersionTimeline()
+                        self.loadPreview(for: matchedVer.versionId)
+                    } else if let first = resp.versions.first {
                         self.selectedVersionId = first.versionId
                         self.currentDiff = nil
                         self.detailModeSegmented.selectedSegment = 0
@@ -1333,6 +1466,8 @@ public final class FileHistoryView: NSView {
                         self.selectedVersionId = nil
                         self.currentPreview = nil
                         self.currentDiff = nil
+                        self.quickLookView?.previewItem = nil
+                        self.quickLookView?.isHidden = true
                         self.renderVersionTimeline()
                         self.renderDetailContent()
                     }
@@ -1344,13 +1479,21 @@ public final class FileHistoryView: NSView {
     }
 
     private func loadPreview(for versionId: String) {
+        previewRequestSeq += 1
+        let reqSeq = previewRequestSeq
         let backend = PythonBridgeBackend(config: bridgeConfig)
         currentPreview = nil
+        quickLookView?.previewItem = nil
         renderDetailContent()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let resp = backend.previewFileVersion(versionId: versionId)
             DispatchQueue.main.async {
-                guard let self, self.selectedVersionId == versionId else { return }
+                guard let self, reqSeq == self.previewRequestSeq, self.selectedVersionId == versionId else {
+                    if let stalePath = resp.previewFilePath, !stalePath.isEmpty {
+                        PythonBridgeBackend.discardPreview(stalePath)
+                    }
+                    return
+                }
                 self.currentPreview = resp
                 if self.detailModeSegmented.selectedSegment == 0 || self.detailModeSegmented.selectedSegment == 1 {
                     self.renderDetailContent()
@@ -1599,6 +1742,7 @@ public final class FileHistoryView: NSView {
     }
 
     private func stopAutoWatchers() {
+        watchedRoots.removeAll()
         autoScanWorkItem?.cancel()
         autoScanWorkItem = nil
         if let stream = fsEventStream {
@@ -1613,9 +1757,6 @@ public final class FileHistoryView: NSView {
     }
 
     private func rebuildAutoWatchers() {
-        stopAutoWatchers()
-        guard !watchConfig.watchDirs.isEmpty else { return }
-
         let fm = FileManager.default
         var roots: [String] = []
         for rawDir in watchConfig.watchDirs {
@@ -1626,6 +1767,15 @@ public final class FileHistoryView: NSView {
                 roots.append(expanded)
             }
         }
+        // A list refresh after capture must not cancel saves already queued
+        // by the active stream. Rebind only if watched directories change.
+        var identities: [String: UInt64] = [:]
+        for root in roots {
+            let attrs = try? fm.attributesOfItem(atPath: root)
+            identities[root] = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        }
+        if fsEventStream != nil && identities == watchedRoots { return }
+        stopAutoWatchers()
         guard !roots.isEmpty else { return }
 
         var context = FSEventStreamContext(
@@ -1667,7 +1817,12 @@ public final class FileHistoryView: NSView {
             return
         }
         FSEventStreamSetDispatchQueue(stream, fsEventQueue)
-        FSEventStreamStart(stream)
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return
+        }
+        watchedRoots = identities
         fsEventStream = stream
     }
 
@@ -1688,8 +1843,14 @@ public final class FileHistoryView: NSView {
             self?.runAutoWatchScan()
         }
         autoScanWorkItem = work
-        // 1.5s 防抖：等待 TextEdit / Office / iCloud 彻底完成落盘与元数据写入后再只读捕获，避免冲突弹窗
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        // Coalesce plain text saves. Keep the longer quiet period for Office
+        // packages and bulk writes; staging still checks for concurrent changes.
+        pendingPathsLock.lock()
+        let singlePath = pendingChangedPaths.count == 1 ? pendingChangedPaths.first : nil
+        pendingPathsLock.unlock()
+        let suffix = singlePath.map { ($0 as NSString).pathExtension.lowercased() } ?? ""
+        let delay = ["md", "txt"].contains(suffix) ? 0.35 : 1.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func runAutoWatchScan() {
@@ -1712,7 +1873,15 @@ public final class FileHistoryView: NSView {
                         "FSEvents 递归监听已捕获 \(resp.capturedVersions) 个新保存版本（精准增量捕获）。",
                         color: .systemGreen
                     )
-                    self.reloadFromBackend()
+                    // This selected file is already visible and has just been
+                    // captured. Do not serialize its timeline behind two list calls.
+                    var refreshingPath: String?
+                    if let path = self.selectedFilePath, self.pendingSelectFilePath == nil,
+                       batch.contains(where: { Self.canonicalPath($0) == Self.canonicalPath(path) }) {
+                        refreshingPath = path
+                        self.loadVersions(for: path)
+                    }
+                    self.reloadFromBackend(refreshingPath: refreshingPath)
                     self.onVersionDataMutated?()
                 }
                 // 若扫描期间又有新变更入队，自动续跑一次
@@ -1984,11 +2153,15 @@ public final class FileHistoryView: NSView {
     }
 
     @objc private func handleCompareClicked() {
-        guard let fromId = diffFromPopup.selectedItem?.representedObject as? String,
+        guard versions.count >= 2,
+              let fromId = diffFromPopup.selectedItem?.representedObject as? String,
               let toId = diffToPopup.selectedItem?.representedObject as? String,
               !fromId.isEmpty, !toId.isEmpty else {
             return
         }
+        diffRequestSeq += 1
+        let reqSeq = diffRequestSeq
+        let targetFile = selectedFilePath
         detailModeSegmented.selectedSegment = 2
         compareButton.isEnabled = false
         detailSummaryLabel.stringValue = "正在计算两版差异..."
@@ -1997,7 +2170,7 @@ public final class FileHistoryView: NSView {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let resp = backend.diffFileVersions(fromVersionId: fromId, toVersionId: toId)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, reqSeq == self.diffRequestSeq, self.selectedFilePath == targetFile else { return }
                 self.compareButton.isEnabled = (self.versions.count >= 2)
                 self.currentDiff = resp
                 self.renderDetailContent()

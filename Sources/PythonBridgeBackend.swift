@@ -4,6 +4,17 @@ import Foundation
 /// - M1 兼容：python3 bridge.py --db <本地库路径> --query <中文> [--id 来源:id]
 /// - M2 动作：python3 bridge.py --db <本地库路径> --action <search|import_sources|list_config|save_config|clear_records|timeline> ...
 public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
+    private let searchLock = NSLock()
+    private var runningSearch: Process?
+    private var cancelled = false
+
+    func cancelSearch() {
+        searchLock.lock()
+        defer { searchLock.unlock() }
+        cancelled = true
+        if let process = runningSearch, process.isRunning { process.terminate() }
+    }
+
     public let config: BridgeConfig
     public let timeoutSeconds: TimeInterval
 
@@ -116,7 +127,7 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
 
     // MARK: - M2 统一 JSON 协议
 
-    public func search(query: String, selectedId: String?, project: String? = nil, forceAI: Bool = false) -> BridgeResponse {
+    public func search(query: String, selectedId: String?, project: String? = nil, forceAI: Bool = false, progress: ((String) -> Void)? = nil) -> BridgeResponse {
         var extraArgs = ["--action", "search", "--query", query]
         if let selectedId, !selectedId.isEmpty {
             extraArgs.append(contentsOf: ["--id", selectedId])
@@ -127,7 +138,7 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         if forceAI {
             extraArgs.append(contentsOf: ["--payload", "{\"force_ai\":true}"])
         }
-        switch runBridgeProcess(extraArgs: extraArgs) {
+        switch runBridgeProcess(extraArgs: extraArgs, onStderrLine: progress) {
         case .success(let stdout, let stderr):
             return Self.parseBridgeOutput(stdout, stderrFallback: stderr)
         case .failure(let message):
@@ -167,6 +178,22 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         case .failure(let message):
             return ConfigResponse(ok: false, error: message)
         }
+    }
+
+    public func previewImport() -> (ok:Bool, message:String) {
+        switch runBridgeProcess(extraArgs: ["--action","preview_import"],timeoutOverride: 120) {
+        case .success(let data,_):
+            let obj = parseJSONObject(from: data)
+            return (obj?["ok"] as? Bool ?? false, obj?["message"] as? String ?? "无法生成预览")
+        case .failure(let message): return (false,message)
+        }
+    }
+
+    public func countRecords(source:String) -> Int {
+        if case .success(let data,_) = runBridgeProcess(extraArgs: ["--action","count_records","--payload",serializeDict(["source":source])]) {
+            return parseJSONObject(from:data)?["count"] as? Int ?? -1
+        }
+        return -1
     }
 
     public func importSources() -> ImportResultResponse {
@@ -691,8 +718,8 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
     }
 
-    public func verifyCloudArchive(versionId: String) -> VerifyCloudArchiveResponse {
-        let payloadString = serializeDict(["version_id": versionId])
+    public func verifyCloudArchive(versionId: String, provider: String = "") -> VerifyCloudArchiveResponse {
+        let payloadString = serializeDict(["version_id": versionId,"provider":provider])
         switch runBridgeProcess(extraArgs: ["--action", "verify_cloud_archive", "--payload", payloadString], timeoutOverride: 120.0) {
         case .success(let stdout, _):
             do {
@@ -782,6 +809,14 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
             }
         case .failure(let message):
             return BaiduOAuthActionResponse(ok: false, message: message, error: message)
+        }
+    }
+
+    public func clearQuarkAuth() -> QuarkAuthActionResponse {
+        switch runBridgeProcess(extraArgs:["--action","clear_quark_auth"]) {
+        case .success(let data,_):
+            return (try? decodeJSON(QuarkAuthActionResponse.self,from:data)) ?? QuarkAuthActionResponse(ok:false,message:"清除状态未知")
+        case .failure(let message): return QuarkAuthActionResponse(ok:false,message:message)
         }
     }
 
@@ -1017,6 +1052,34 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
     }
 
+    private static let previewDirectory: URL = {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("PDM-QuickLook")
+        let dir = base.appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
+        try? fm.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        for old in (try? fm.contentsOfDirectory(at:base,includingPropertiesForKeys:nil)) ?? [] {
+            if let pid = Int32(old.lastPathComponent.components(separatedBy:"-")[0]), pid > 0, kill(pid,0) != 0 && errno == ESRCH {
+                try? fm.removeItem(at:old)
+            }
+        }
+        return dir
+    }()
+
+    static func discardPreview(_ path: String) {
+        let folder = URL(fileURLWithPath:path).resolvingSymlinksInPath().deletingLastPathComponent()
+        if folder.lastPathComponent.hasPrefix("pdm-preview-"),
+           folder.deletingLastPathComponent().path == previewDirectory.resolvingSymlinksInPath().path {
+            try? FileManager.default.removeItem(at:folder)
+        }
+    }
+
+    static func clearPreviews() {
+        let fm = FileManager.default
+        for file in (try? fm.contentsOfDirectory(at:previewDirectory,includingPropertiesForKeys:nil)) ?? [] {
+            try? fm.removeItem(at:file)
+        }
+    }
+
     private func runBridgeProcess(
         extraArgs: [String],
         timeoutOverride: TimeInterval? = nil,
@@ -1042,12 +1105,19 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         if ProcessInfo.processInfo.environment["PDM_FORCE_BUNDLED"] == "1" && !hasRuntime {
             return .failure("强制内置运行时模式：应用包缺少 Python。")
         }
-        let executablePath = hasRuntime ? bundledPython! : "/usr/bin/python3"
+        let executablePath = hasRuntime ? bundledPython! : (ProcessInfo.processInfo.environment["PDM_TEST_PYTHON"] ?? "/usr/bin/python3")
         process.executableURL = URL(fileURLWithPath: executablePath)
         var args: [String] = ["-B"]
         args.append(config.bridgeScriptPath)
         args.append(contentsOf: ["--db", expandedDBPath])
         args.append(contentsOf: extraArgs)
+        let payloadPipe = Pipe()
+        var input: Data?
+        if let index = args.firstIndex(of:"--payload"), args.indices.contains(index + 1) {
+            input = Data(args[index+1].utf8)
+            args[index+1] = "-"
+            process.standardInput = payloadPipe
+        }
         process.arguments = args
 
         // 保持离线、UTF-8，并禁止在签名 .app 包内写入 __pycache__
@@ -1057,6 +1127,7 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
         env.removeValue(forKey: "PYTHONHOME")
         env.removeValue(forKey: "PYTHONPATH")
+        env["PDM_PREVIEW_DIR"] = Self.previewDirectory.path
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["LC_ALL"] = "en_US.UTF-8"
@@ -1086,12 +1157,27 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
             semaphore.signal()
         }
 
+        let searching = extraArgs.prefix(2).elementsEqual(["--action","search"])
         do {
-            try process.run()
+            if searching {
+                searchLock.lock()
+                defer { searchLock.unlock() }
+                if cancelled { return .failure("检索已取消") }
+                runningSearch = process
+                try process.run()
+            } else {
+                try process.run()
+            }
         } catch {
             return .failure("无法启动 python3 bridge.py：\(error.localizedDescription)")
         }
 
+        if let input {
+            DispatchQueue.global().async {
+                try? payloadPipe.fileHandleForWriting.write(contentsOf:input)
+                try? payloadPipe.fileHandleForWriting.close()
+            }
+        }
         // 并发排空 stdout/stderr，避免输出超过 macOS 64 KB Pipe 缓冲区导致 wait 死锁
         var stdoutData = Data()
         var stderrData = Data()
@@ -1460,7 +1546,7 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
             bridgePath,
             "--db", dbPath,
             "--action", "serve_web_clipper",
-            "--payload", serializeDict(["port": port])
+            "--payload", serializeDict(["port": port, "owner_pid": Int(ProcessInfo.processInfo.processIdentifier)])
         ]
         var env = ProcessInfo.processInfo.environment
         env["PYTHONDONTWRITEBYTECODE"] = "1"

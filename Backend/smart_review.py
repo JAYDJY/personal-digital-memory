@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import os
 from pathlib import Path
 import re
@@ -23,6 +23,8 @@ from typing import Any
 
 import collector
 import model_budget
+import offline
+import tier_search
 import workflow_timeline
 
 
@@ -48,27 +50,128 @@ _BROAD_REVIEW_HINTS = (
 )
 
 
-def _parse_iso_dt(raw: str | None) -> datetime | None:
+def _local_tz() -> tzinfo:
+    return datetime.now().astimezone().tzinfo or timezone.utc
+
+
+def _apply_visible_events_filter(conn: sqlite3.Connection) -> None:
+    """Apply collector.filter_visible_events(conn) TEMP VIEW mask if provided."""
+    filter_fn = getattr(collector, "filter_visible_events", None)
+    if callable(filter_fn):
+        filter_fn(conn)
+
+
+def _parse_iso_dt(raw: str | None, *, default_tz: tzinfo | None = None) -> datetime | None:
+    """解析时间字符串：无时区时间采用确认的来源/本地时区（绝不误当 UTC），带偏移时间按原始偏移解析。"""
     text = (raw or "").strip()
     if not text:
         return None
-    normalized = text.replace("Z", "+00:00")
+    normalized = text.replace("Z", "+00:00").replace("z", "+00:00")
+    fallback_tz = default_tz or _local_tz()
     for fmt in (None, "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
             dt = datetime.fromisoformat(normalized) if fmt is None else datetime.strptime(normalized[:19], fmt)
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.replace(tzinfo=fallback_tz)
             return dt.astimezone(timezone.utc)
         except ValueError:
             continue
     return None
 
 
-def _format_short_time(raw: str | None) -> str:
-    dt = _parse_iso_dt(raw)
+def _format_short_time(
+    raw: str | None,
+    *,
+    default_tz: tzinfo | None = None,
+    target_tz: tzinfo | None = None,
+) -> str:
+    dt = _parse_iso_dt(raw, default_tz=default_tz)
     if dt is None:
         return (raw or "").strip()[:19] or "未知时间"
-    return dt.astimezone().strftime("%Y-%m-%d %H:%M")
+    return dt.astimezone(target_tz or _local_tz()).strftime("%Y-%m-%d %H:%M")
+
+
+def _extract_safe_trace_quote(
+    trace: Any,
+    fallback_text: str,
+    *,
+    plugin_hint: str | None = None,
+) -> tuple[bool, str | None, str | None]:
+    """统一复用 offline._parse_trace_result 提取单条脱敏核验结果与不可读原因。"""
+    is_valid, quote = offline._parse_trace_result(trace, fallback_text, plugin_hint=plugin_hint)
+    if is_valid and quote is not None:
+        return True, quote, None
+    status = str(getattr(trace, "status", "") or (trace.get("status") if isinstance(trace, dict) else "") or "unverified")
+    reason_map = {
+        "file_missing": "源文件缺失，无法核验原文",
+        "content_changed": "源文件内容已变更（SHA-256 校验失败）",
+        "range_invalid": "源文件字节范围失效，无法定位单条原文",
+        "missing_evidence": "缺少原文回溯摘要，无法核验",
+        "not_found": "记录不存在或已撤销授权",
+        "unauthorized": "来源或项目未授权，已拒绝读取",
+    }
+    return False, None, reason_map.get(status, f"原文核验未通过（{status}）")
+
+
+def _check_file_version_readability(
+    db_path: Path,
+    version_row: dict[str, Any],
+    cloud_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """区分有摘要(has_digest)、历史核验(historical_verified)、当前可读(currently_readable)。
+
+    绝不自动下载纯云端冷文件；双端均无法恢复时不得标成通过或默认勾选。
+    """
+    sha = str(version_row.get("sha256") or "").strip()
+    has_digest = bool(sha)
+    meta = tier_search._resolve_version_tier_meta(version_row, cloud_rows)
+    storage_tier = meta["storage_tier"]
+    historical_verified = bool(meta["verified"])
+
+    if storage_tier == "cold_cloud":
+        return {
+            "has_digest": has_digest,
+            "historical_verified": historical_verified,
+            "currently_readable": False,
+            "verified": False,
+            "verification_status": "cold_cloud_metadata_only",
+            "unreadable_reason": "本地副本已释放为纯云端冷数据，未自动下载，仅保留离线元数据",
+            "storage_tier": storage_tier,
+        }
+
+    # 本地热/双份版本：仅做本地只读 SHA-256 核验，绝不触发云端下载
+    local_ok, _ = tier_search._verify_hot_version_bytes(db_path, version_row)
+    if local_ok:
+        return {
+            "has_digest": has_digest,
+            "historical_verified": historical_verified,
+            "currently_readable": True,
+            "verified": True,
+            "verification_status": "verified_readable",
+            "unreadable_reason": None,
+            "storage_tier": storage_tier,
+        }
+
+    if historical_verified:
+        return {
+            "has_digest": has_digest,
+            "historical_verified": True,
+            "currently_readable": False,
+            "verified": False,
+            "verification_status": "unverified_unavailable",
+            "unreadable_reason": "本地副本不可读或校验失败，仅存历史云端核验记录，未自动下载",
+            "storage_tier": storage_tier,
+        }
+
+    return {
+        "has_digest": has_digest,
+        "historical_verified": False,
+        "currently_readable": False,
+        "verified": False,
+        "verification_status": "unverified_unavailable",
+        "unreadable_reason": "本地快照不可读且无当前可用已校验云副本，双端均无法恢复",
+        "storage_tier": storage_tier,
+    }
 
 
 def _extract_query_terms(query: str) -> list[str]:
@@ -205,6 +308,7 @@ def gather_review_evidence(
     terms = _extract_query_terms(q)
     broad = _is_broad_review_query(q, terms)
 
+    export_cache = {}
     raw_items: list[dict[str, Any]] = []
     available_projects: set[str] = set()
 
@@ -215,18 +319,16 @@ def gather_review_evidence(
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
 
-        # 1) 采集 events 表真实记录并逐条做确定性原文核验
+        # 1) 采集 events 表可见记录并逐条调用 collector.trace_event 做授权与脱敏核验
         if "events" in tables:
+            _apply_visible_events_filter(conn)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
             has_project = "project" in cols
             has_ts = "timestamp" in cols
             has_title = "title" in cols
             has_source_file = "source_file" in cols
-            has_byte_start = "byte_start" in cols
-            has_byte_end = "byte_end" in cols
             has_sha = "raw_sha256" in cols
-            has_line_start = "line_start" in cols
-            has_line_end = "line_end" in cols
+            has_plugin = "plugin" in cols
 
             select_cols = ["source", "id", "text"]
             for c, present in [
@@ -234,16 +336,17 @@ def gather_review_evidence(
                 ("timestamp", has_ts),
                 ("title", has_title),
                 ("source_file", has_source_file),
-                ("byte_start", has_byte_start),
-                ("byte_end", has_byte_end),
                 ("raw_sha256", has_sha),
-                ("line_start", has_line_start),
-                ("line_end", has_line_end),
+                ("plugin", has_plugin),
             ]:
                 if present:
                     select_cols.append(c)
 
-            order_clause = "ORDER BY COALESCE(timestamp, '') DESC, rowid DESC" if has_ts else "ORDER BY rowid DESC"
+            order_clause = (
+                "ORDER BY COALESCE(timestamp, '') DESC, source ASC, id ASC"
+                if has_ts
+                else "ORDER BY source ASC, id ASC"
+            )
             rows = conn.execute(
                 f"SELECT {', '.join(select_cols)} FROM events {order_clause} LIMIT 600"
             ).fetchall()
@@ -276,25 +379,38 @@ def gather_review_evidence(
                 if not broad and score <= 0.0:
                     continue
 
+                has_digest = bool(str(row_dict.get("raw_sha256") or "").strip())
                 verified = False
+                safe_quote: str | None = None
+                unreadable_reason: str | None = None
                 try:
-                    trace = collector._verify_evidence_record(
-                        source=str(row_dict.get("source") or ""),
-                        event_id=str(row_dict.get("id") or ""),
-                        event_text=text,
-                        source_file=src_file or None,
-                        byte_start=row_dict.get("byte_start"),
-                        byte_end=row_dict.get("byte_end"),
-                        expected_sha256=row_dict.get("raw_sha256"),
-                        line_start=row_dict.get("line_start"),
-                        line_end=row_dict.get("line_end"),
+                    trace = collector.trace_event(
+                        db_file,
+                        str(row_dict.get("source") or ""),
+                        str(row_dict.get("id") or ""), export_cache=export_cache,
                     )
-                    verified = bool(trace.valid)
+                    verified, safe_quote, unreadable_reason = _extract_safe_trace_quote(
+                        trace,
+                        text,
+                        plugin_hint=row_dict.get("plugin"),
+                    )
                 except Exception:
                     verified = False
+                    safe_quote = None
+                    unreadable_reason = "原文核验过程异常，已拒绝直接引用"
 
                 uid = f"{row_dict['source']}:{row_dict['id']}"
-                snippet = " ".join(text.split())[:220]
+                if verified and safe_quote is not None:
+                    display_body = safe_quote
+                    snippet = " ".join(display_body.split())[:220]
+                    full_text = display_body[:2000]
+                    v_status = "verified_readable"
+                else:
+                    # 原文不可用时不把未核验正文当作事实，仅提供离线元数据与不可读原因
+                    snippet = f"（原文不可用：{unreadable_reason or '核验未通过'}）"
+                    full_text = snippet
+                    v_status = "unverified_unavailable"
+
                 raw_items.append(
                     {
                         "evidence_id": f"event:{uid}",
@@ -304,7 +420,7 @@ def gather_review_evidence(
                         "source": str(row_dict.get("source") or "local"),
                         "title": title or f"{proj or '记录'} · {uid}",
                         "snippet": snippet,
-                        "full_text": text[:2000],
+                        "full_text": full_text,
                         "timestamp": ts_raw,
                         "display_time": _format_short_time(ts_raw),
                         "sort_ts": dt.timestamp() if dt else 0.0,
@@ -312,17 +428,30 @@ def gather_review_evidence(
                         "version_id": None,
                         "version_count": 0,
                         "verified": verified,
+                        "has_digest": has_digest,
+                        "historical_verified": False,
+                        "currently_readable": verified,
+                        "verification_status": v_status,
+                        "unreadable_reason": unreadable_reason,
+                        "selected_default": verified,
                         "match_score": score + (1.0 if verified else 0.0),
                     }
                 )
 
-        # 2) 采集 file_versions 表真实文档演变记录（按 file_path 聚合）
+        # 2) 采集 file_versions 表真实文档演变记录（区分有摘要、历史核验、当前可读，不自动下载冷文件）
         if "file_versions" in tables:
+            ca_by_vid: dict[str, list[dict[str, Any]]] = {}
+            if "cloud_archives" in tables:
+                for ca_r in conn.execute("SELECT * FROM cloud_archives").fetchall():
+                    cad = dict(ca_r)
+                    cvid = str(cad.get("version_id") or "").strip()
+                    if cvid:
+                        ca_by_vid.setdefault(cvid, []).append(cad)
+
+            fv_cols = {r[1] for r in conn.execute("PRAGMA table_info(file_versions)").fetchall()}
             vrows = conn.execute(
                 """
-                SELECT version_id, file_path, file_name, version_num, sha256,
-                       size_bytes, captured_at, trigger_type, note, gap_detected, gap_reason
-                FROM file_versions
+                SELECT * FROM file_versions
                 ORDER BY captured_at DESC, version_num DESC
                 LIMIT 400
                 """
@@ -345,7 +474,7 @@ def gather_review_evidence(
                 if cutoff_dt is not None and dt is not None and dt < cutoff_dt:
                     continue
 
-                proj = Path(fp).parent.name or "文档历史"
+                proj = (str(latest.get("project") or "").strip() if "project" in fv_cols else "") or Path(fp).parent.name or "文档历史"
                 available_projects.add(proj)
                 if proj_filter and proj.lower() != proj_filter.lower():
                     continue
@@ -360,31 +489,47 @@ def gather_review_evidence(
                 )
                 note_part = f"；备注：{' / '.join(notes[-2:])}" if notes else ""
                 gap_part = f"；含 {gaps} 处缺口提示" if gaps > 0 else ""
-                summary_line = f"文档《{fname}》发生版本演变 {ver_span}，最新大小 {int(latest.get('size_bytes') or 0)} B{note_part}{gap_part}"
+                sz_raw = latest.get("size_bytes")
+                sz_desc = f"{int(sz_raw)} B" if isinstance(sz_raw, int) and sz_raw >= 0 else "未知大小"
+                summary_line = f"文档《{fname}》发生版本演变 {ver_span}，最新大小 {sz_desc}{note_part}{gap_part}"
 
                 haystack = f"{proj} {fname} {fp} {summary_line}"
                 score = _score_text_match(haystack, terms)
                 if not broad and score <= 0.0 and "文档" not in q and "版本" not in q and "变化" not in q:
                     continue
 
+                vid_str = str(latest["version_id"])
+                read_state = _check_file_version_readability(db_file, latest, ca_by_vid.get(vid_str, []))
+                reason_suffix = (
+                    f"\n不可读原因：{read_state['unreadable_reason']}"
+                    if read_state["unreadable_reason"]
+                    else ""
+                )
+
                 raw_items.append(
                     {
-                        "evidence_id": f"version:{latest['version_id']}",
-                        "uid": str(latest["version_id"]),
+                        "evidence_id": f"version:{vid_str}",
+                        "uid": vid_str,
                         "kind": "file_version",
                         "project": proj,
                         "source": "文件历史",
                         "title": f"{fname}（{ver_span}）",
                         "snippet": summary_line,
-                        "full_text": f"文件路径：{fp}\n{summary_line}\n最新 SHA-256：{latest.get('sha256', '')}",
+                        "full_text": f"文件路径：{fp}\n{summary_line}\n最新 SHA-256：{latest.get('sha256', '')}{reason_suffix}",
                         "timestamp": ts_raw,
                         "display_time": _format_short_time(ts_raw),
                         "sort_ts": dt.timestamp() if dt else 0.0,
                         "source_file": fp,
-                        "version_id": str(latest["version_id"]),
+                        "version_id": vid_str,
                         "version_count": len(vlist_sorted),
-                        "verified": bool(latest.get("sha256")),
-                        "match_score": score + 1.2,
+                        "verified": read_state["verified"],
+                        "has_digest": read_state["has_digest"],
+                        "historical_verified": read_state["historical_verified"],
+                        "currently_readable": read_state["currently_readable"],
+                        "verification_status": read_state["verification_status"],
+                        "unreadable_reason": read_state["unreadable_reason"],
+                        "selected_default": read_state["verified"],
+                        "match_score": score + (1.2 if read_state["verified"] else 0.2),
                     }
                 )
 
@@ -402,6 +547,7 @@ def gather_review_evidence(
             available_projects.add(proj)
             ts_raw = str(ait.get("timestamp") or ait.get("occurred_at") or "").strip()
             dt = _parse_iso_dt(ts_raw)
+            is_act_verified = bool(ait.get("verified", True))
             raw_items.append(
                 {
                     "evidence_id": str(ait.get("evidence_id") or f"activity:{ait.get('event_id', '')}"),
@@ -418,7 +564,13 @@ def gather_review_evidence(
                     "source_file": str(ait.get("url") or ""),
                     "version_id": None,
                     "version_count": 0,
-                    "verified": bool(ait.get("verified", True)),
+                    "verified": is_act_verified,
+                    "has_digest": bool(ait.get("content_sha256")),
+                    "historical_verified": False,
+                    "currently_readable": is_act_verified,
+                    "verification_status": "verified_readable" if is_act_verified else "unverified_unavailable",
+                    "unreadable_reason": None if is_act_verified else "行为记录不可读",
+                    "selected_default": is_act_verified,
                     "match_score": float(ait.get("match_score") or 1.0),
                 }
             )
@@ -438,6 +590,7 @@ def gather_review_evidence(
     group_map: dict[str, dict[str, Any]] = {}
     for idx, it in enumerate(selected_items, start=1):
         ref_code = f"E{idx}"
+        is_verified = bool(it.get("verified", False))
         entry = {
             "evidence_id": it["evidence_id"],
             "ref_code": ref_code,
@@ -453,8 +606,13 @@ def gather_review_evidence(
             "source_file": it["source_file"],
             "version_id": it["version_id"],
             "version_count": it["version_count"],
-            "verified": bool(it["verified"]),
-            "selected_default": True,
+            "verified": is_verified,
+            "has_digest": bool(it.get("has_digest", False)),
+            "historical_verified": bool(it.get("historical_verified", False)),
+            "currently_readable": bool(it.get("currently_readable", is_verified)),
+            "verification_status": str(it.get("verification_status") or ("verified_readable" if is_verified else "unverified_unavailable")),
+            "unreadable_reason": it.get("unreadable_reason"),
+            "selected_default": bool(it.get("selected_default", is_verified)),
         }
         final_items.append(entry)
 
@@ -520,67 +678,102 @@ def _rehydrate_selected_evidence(
     db_path: str | os.PathLike[str],
     selected_evidence: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """对用户勾选的证据做本地数据库二次复核，确保喂给大模型的正文均来自本地真实库。"""
+    """严格按 evidence_id 从本地 SQLite 重新取证并复核，绝不信任前端传入的正文、来源或核验标记。"""
     db_file = Path(os.path.expanduser(os.fspath(db_path)))
-    if not selected_evidence:
+    if not selected_evidence or not db_file.is_file() or db_file.stat().st_size == 0:
         return []
+
     rehydrated: list[dict[str, Any]] = []
-    conn: sqlite3.Connection | None = None
-    tables: set[str] = set()
-    if db_file.is_file() and db_file.stat().st_size > 0:
-        conn = sqlite3.connect(db_file)
+    seen_ids: set[str] = set()
+
+    with closing(sqlite3.connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "events" in tables:
+            _apply_visible_events_filter(conn)
 
-    try:
+        ca_by_vid: dict[str, list[dict[str, Any]]] = {}
+        if "cloud_archives" in tables:
+            for ca_r in conn.execute("SELECT * FROM cloud_archives").fetchall():
+                cad = dict(ca_r)
+                cvid = str(cad.get("version_id") or "").strip()
+                if cvid:
+                    ca_by_vid.setdefault(cvid, []).append(cad)
+
         for idx, item in enumerate(selected_evidence[:45], start=1):
             if not isinstance(item, dict):
                 continue
             ref_code = str(item.get("ref_code") or f"E{idx}").strip()
             ev_id = str(item.get("evidence_id") or "").strip()
-            kind = str(item.get("kind") or "event").strip()
-            proj = str(item.get("project") or "未分类").strip()
-            source = str(item.get("source") or "local").strip()
-            display_time = str(item.get("display_time") or item.get("timestamp") or "").strip()
-            snippet = str(item.get("snippet") or "").strip()
-            full_text = str(item.get("full_text") or snippet).strip()
-            verified = bool(item.get("verified", False))
+            if not ev_id or ev_id in seen_ids:
+                continue
+            seen_ids.add(ev_id)
 
-            if conn is not None and ev_id.startswith("event:") and "events" in tables:
+            if ev_id.startswith("event:") and "events" in tables:
                 uid = ev_id[len("event:") :]
-                if ":" in uid:
-                    src, rid = uid.split(":", 1)
-                    row = conn.execute(
-                        "SELECT source, id, text, project, timestamp, source_file, byte_start, byte_end, raw_sha256, line_start, line_end FROM events WHERE source = ? AND id = ? LIMIT 1",
-                        (src, rid),
-                    ).fetchone()
-                    if row is None:
-                        continue
-                    rd = dict(row)
-                    full_text = str(rd.get("text") or "")[:1200]
+                if ":" not in uid:
+                    continue
+                src, rid = uid.split(":", 1)
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
+                sel = ["source", "id", "text"]
+                for opt in ("project", "timestamp", "source_file", "raw_sha256", "plugin"):
+                    if opt in cols:
+                        sel.append(opt)
+                row = conn.execute(
+                    f"SELECT {', '.join(sel)} FROM events WHERE source = ? AND id = ? LIMIT 1",
+                    (src, rid),
+                ).fetchone()
+                if row is None:
+                    continue
+                rd = dict(row)
+                db_text = str(rd.get("text") or "")
+                proj = str(rd.get("project") or "未分类").strip() or "未分类"
+                source = str(rd.get("source") or src)
+                display_time = _format_short_time(str(rd.get("timestamp") or ""))
+                has_digest = bool(str(rd.get("raw_sha256") or "").strip())
+                try:
+                    trace = collector.trace_event(db_file, source, str(rd.get("id") or rid))
+                    verified, safe_quote, unreadable_reason = _extract_safe_trace_quote(
+                        trace,
+                        db_text,
+                        plugin_hint=rd.get("plugin"),
+                    )
+                except Exception:
+                    verified = False
+                    safe_quote = None
+                    unreadable_reason = "原文核验异常"
+
+                if verified and safe_quote is not None:
+                    full_text = safe_quote[:1200]
                     snippet = " ".join(full_text.split())[:220]
-                    proj = str(rd.get("project") or proj or "未分类").strip()
-                    source = str(rd.get("source") or source)
-                    display_time = _format_short_time(str(rd.get("timestamp") or ""))
-                    try:
-                        trace = collector._verify_evidence_record(
-                            source=str(rd.get("source") or ""),
-                            event_id=str(rd.get("id") or ""),
-                            event_text=str(rd.get("text") or ""),
-                            source_file=rd.get("source_file"),
-                            byte_start=rd.get("byte_start"),
-                            byte_end=rd.get("byte_end"),
-                            expected_sha256=rd.get("raw_sha256"),
-                            line_start=rd.get("line_start"),
-                            line_end=rd.get("line_end"),
-                        )
-                        verified = bool(trace.valid)
-                    except Exception:
-                        verified = False
-            elif conn is not None and ev_id.startswith("version:") and "file_versions" in tables:
+                    v_status = "verified_readable"
+                else:
+                    full_text = ""
+                    snippet = f"（原文不可用：{unreadable_reason or '核验未通过'}）"
+                    v_status = "unverified_unavailable"
+
+                rehydrated.append(
+                    {
+                        "ref_code": ref_code,
+                        "evidence_id": ev_id,
+                        "kind": "event",
+                        "project": proj,
+                        "source": source,
+                        "display_time": display_time,
+                        "snippet": snippet,
+                        "full_text": full_text,
+                        "verified": verified,
+                        "has_digest": has_digest,
+                        "historical_verified": False,
+                        "currently_readable": verified,
+                        "verification_status": v_status,
+                        "unreadable_reason": unreadable_reason,
+                    }
+                )
+            elif ev_id.startswith("version:") and "file_versions" in tables:
                 vid = ev_id[len("version:") :]
                 row = conn.execute(
-                    "SELECT version_id, file_path, file_name, version_num, sha256, size_bytes, captured_at, note, gap_detected FROM file_versions WHERE version_id = ? LIMIT 1",
+                    "SELECT * FROM file_versions WHERE version_id = ? LIMIT 1",
                     (vid,),
                 ).fetchone()
                 if row is None:
@@ -588,31 +781,77 @@ def _rehydrate_selected_evidence(
                 rd = dict(row)
                 fname = str(rd.get("file_name") or "")
                 fp = str(rd.get("file_path") or "")
-                proj = Path(fp).parent.name if fp else proj
+                proj = str(rd.get("project") or "").strip() or (Path(fp).parent.name if fp else "文档历史")
                 display_time = _format_short_time(str(rd.get("captured_at") or ""))
                 note = str(rd.get("note") or "").strip()
-                full_text = f"文档《{fname}》（{fp}）版本 v{rd.get('version_num')}，大小 {rd.get('size_bytes')} B" + (
+                sz_raw = rd.get("size_bytes")
+                sz_desc = f"{int(sz_raw)} B" if isinstance(sz_raw, int) and sz_raw >= 0 else "未知大小"
+                full_text = f"文档《{fname}》（{fp}）版本 v{rd.get('version_num')}，大小 {sz_desc}" + (
                     f"，备注：{note}" if note else ""
                 )
                 snippet = full_text[:220]
-                verified = bool(rd.get("sha256"))
-
-            rehydrated.append(
-                {
-                    "ref_code": ref_code,
-                    "evidence_id": ev_id,
-                    "kind": kind,
-                    "project": proj,
-                    "source": source,
-                    "display_time": display_time,
-                    "snippet": snippet,
-                    "full_text": full_text,
-                    "verified": verified,
-                }
-            )
-    finally:
-        if conn is not None:
-            conn.close()
+                read_state = _check_file_version_readability(db_file, rd, ca_by_vid.get(vid, []))
+                rehydrated.append(
+                    {
+                        "ref_code": ref_code,
+                        "evidence_id": ev_id,
+                        "kind": "file_version",
+                        "project": proj,
+                        "source": "文件历史",
+                        "display_time": display_time,
+                        "snippet": snippet,
+                        "full_text": full_text if read_state["currently_readable"] else "",
+                        "verified": read_state["verified"],
+                        "has_digest": read_state["has_digest"],
+                        "historical_verified": read_state["historical_verified"],
+                        "currently_readable": read_state["currently_readable"],
+                        "verification_status": read_state["verification_status"],
+                        "unreadable_reason": read_state["unreadable_reason"],
+                    }
+                )
+            elif ev_id.startswith("activity:") and "activity_events" in tables:
+                act_id = ev_id[len("activity:") :]
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(activity_events)").fetchall()}
+                if "event_id" not in cols:
+                    continue
+                row = conn.execute(
+                    "SELECT * FROM activity_events WHERE event_id = ? LIMIT 1",
+                    (act_id,),
+                ).fetchone()
+                if row is None:
+                    continue
+                rd = dict(row)
+                act_kind = str(rd.get("kind") or "activity").strip()
+                proj = str(rd.get("project") or "未分类").strip() or "未分类"
+                source_app = str(rd.get("source_app") or "").strip()
+                title = str(rd.get("title") or "").strip()
+                content = str(rd.get("content") or "").strip()
+                url = str(rd.get("url") or "").strip()
+                display_time = _format_short_time(str(rd.get("occurred_at") or ""))
+                body_parts = [p for p in (title, url, content[:1000]) if p]
+                full_text = "\n".join(body_parts)
+                snippet = " ".join((content or title or url).split())[:220]
+                if not full_text:
+                    continue
+                rehydrated.append(
+                    {
+                        "ref_code": ref_code,
+                        "evidence_id": ev_id,
+                        "kind": act_kind,
+                        "project": proj,
+                        "source": source_app or act_kind,
+                        "display_time": display_time,
+                        "snippet": snippet,
+                        "full_text": full_text,
+                        "verified": True,
+                        "has_digest": bool(str(rd.get("content_sha256") or "").strip()),
+                        "historical_verified": False,
+                        "currently_readable": True,
+                        "verification_status": "verified_readable",
+                        "unreadable_reason": None,
+                    }
+                )
+            # 未知 evidence_id 前缀或库中不存在的记录一律丢弃，绝不信任前端输入
     return rehydrated
 
 
@@ -629,11 +868,22 @@ def synthesize_review(
     days: int = 30,
     stream_progress: bool = False,
 ) -> dict[str, Any]:
-    """智能复盘第二段：严格基于已勾选并复核的一手证据调用选定模型生成结构化复盘。"""
+    """智能复盘第二段：严格基于按 ID 重新核验且当前可读的一手脱敏证据生成结构化复盘。"""
     q = (query or "").strip() or "整理当前已选证据的工作进展、文档变化与关键决策"
-    checked = _rehydrate_selected_evidence(db_path, selected_evidence)
+    all_checked = _rehydrate_selected_evidence(db_path, selected_evidence)
+    checked = [it for it in all_checked if it.get("currently_readable") and it.get("verified")]
+    skipped_unverified = [it for it in all_checked if not (it.get("currently_readable") and it.get("verified"))]
+    unverified_reasons = [
+        f"{it['ref_code']}: {it.get('unreadable_reason') or '当前不可读或核验未通过'}"
+        for it in skipped_unverified
+    ]
 
     if not checked:
+        detail_lines = (
+            "\n".join(f"- {r}" for r in unverified_reasons)
+            if unverified_reasons
+            else "请先在左侧至少勾选 1 条经过本地核验且当前可读的一手证据，再点击生成复盘。"
+        )
         return {
             "ok": True,
             "fallback_to_local": True,
@@ -643,8 +893,10 @@ def synthesize_review(
             "tokens": 0,
             "cost_cny": 0.0,
             "evidence_count": 0,
-            "answer_markdown": "### 无法生成复盘\n\n请先在左侧至少勾选 1 条经过本地核验的一手证据，再点击生成复盘。",
-            "message": "未勾选有效证据，已拒绝无根据生成（防幻觉）。",
+            "skipped_unverified_count": len(skipped_unverified),
+            "unverified_reasons": unverified_reasons,
+            "answer_markdown": f"### 无法生成复盘\n\n未检测到当前可读且核验通过的一手证据（未核验/冷数据/已撤权内容不得作为事实）：\n\n{detail_lines}",
+            "message": "未勾选当前可读且核验通过的有效证据，已拒绝无根据生成（防幻觉）。",
             "usage": model_budget.load_usage_stats(db_path),
         }
 
@@ -674,24 +926,22 @@ def synthesize_review(
             "tokens": 0,
             "cost_cny": 0.0,
             "evidence_count": len(checked),
+            "skipped_unverified_count": len(skipped_unverified),
+            "unverified_reasons": unverified_reasons,
             "answer_markdown": local_md,
             "message": f"已基于勾选的 {len(checked)} 条真实证据完成纯本地结构化汇总（零费用、不联网）。",
             "usage": model_budget.load_usage_stats(db_path),
         }
 
-    # 外发云端前对每条证据正文做最小化脱敏（剥离 Bearer / sk- 密钥片段）
+    # 模型输入始终脱敏（本机 Ollama 与云端模型统一执行最小化脱敏，绝不送未脱敏敏感片段）
     for_cloud = engine == "cloud" or (engine == "auto" and bool((api_key or "").strip()))
+    max_len = 280 if for_cloud else 420
     evidence_blocks: list[str] = []
     for it in checked:
-        body = (
-            model_budget._sanitize_cloud_snippet(it["full_text"], max_len=280)
-            if for_cloud
-            else it["full_text"][:420]
-        )
+        body = model_budget._sanitize_cloud_snippet(it["full_text"], max_len=max_len)
         kind_label = "文档版本演变" if it["kind"] == "file_version" else it["source"]
-        v_tag = "已核验" if it["verified"] else "待核验"
         evidence_blocks.append(
-            f"[{it['ref_code']}] ({it['project']} | {kind_label} | {it['display_time']} | {v_tag})\n{body}"
+            f"[{it['ref_code']}] ({it['project']} | {kind_label} | {it['display_time']} | 已核验)\n{body}"
         )
 
     sys_prompt = (
@@ -712,6 +962,8 @@ def synthesize_review(
         + "\n\n".join(evidence_blocks)
     )
 
+    from source_plugins import redact_sensitive_text
+    user_prompt = redact_sensitive_text(user_prompt)
     llm_res = model_budget.call_llm_chat(
         db_path,
         sys_prompt,

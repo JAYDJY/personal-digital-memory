@@ -13,13 +13,17 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import hashlib
+import io
 import json
 import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,12 @@ class ParseResult:
     line_number: int
     partial_line: bool = False
     invalid_lines: int = 0
+    error_code: str | None = None
+    error_message: str | None = None
+    detected_source: str | None = None
+    classification_confidence: str | None = None
+    total_items: int = 0
+    skipped_items: int = 0
 
 
 def compute_sha256(data: bytes) -> str:
@@ -61,9 +71,14 @@ def compute_sha256(data: bytes) -> str:
 
 
 def _file_mtime_iso(file_path: Path) -> str:
-    """将文件 mtime 转为 UTC ISO-8601 字符串，用作缺省时间戳。"""
+    """将文件 mtime 转为 UTC ISO-8601 字符串，用作缺省时间戳（绝不跟随符号链接）。"""
     try:
-        ts = file_path.stat().st_mtime
+        st = os.lstat(file_path)
+        import stat as _stat
+
+        if not _stat.S_ISREG(st.st_mode):
+            return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts = st.st_mtime
     except OSError:
         return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -77,6 +92,12 @@ _SOURCE_OWNER_ALIASES: dict[str, str] = {
     "wechat": "wechat",
     "weixin": "wechat",
     "微信": "wechat",
+    "documents": "documents",
+    "document": "documents",
+    "docs": "documents",
+    "doc": "documents",
+    "普通文档": "documents",
+    "文档": "documents",
     "dsh": "dsh",
     "claude": "claude_code",
     "claude_code": "claude_code",
@@ -92,10 +113,15 @@ def normalize_source_key(raw: Any) -> str | None:
     return _SOURCE_OWNER_ALIASES.get(cleaned, cleaned)
 
 
+def _open_source(path):
+    from collector import _open_checked
+    return _open_checked(path)
+
+
 def detect_jsonl_source_owner(file_path: Path) -> str | None:
     """只读轻量嗅探 JSONL 文件的来源归属（用于共享授权目录避免跨插件误吞）。"""
     try:
-        with open(file_path, "rb") as f:
+        with _open_source(file_path) as f:
             for _ in range(16):
                 raw = f.readline()
                 if not raw:
@@ -179,7 +205,10 @@ def extract_text_from_verified_raw(raw_text: str, plugin_hint: str | None = None
 
     用于 offline.py 证据校验通过后的文本还原，支持精简 JSONL、Codex rollout JSONL、
     Antigravity JSONL 与 Markdown 片段。
+    wechat / documents 多记录或二进制导出文件禁止回退整文件文本，必须走 parse_export 单条定位。
     """
+    if plugin_hint in ("wechat", "documents"):
+        return None
     if not isinstance(raw_text, str) or not raw_text.strip():
         return None
 
@@ -259,7 +288,7 @@ class CodexSourcePlugin(ReadOnlySourcePlugin):
         timestamp: str | None = None
         cwd: str | None = None
         try:
-            with open(file_path, "rb") as f:
+            with _open_source(file_path) as f:
                 for _ in range(32):
                     raw = f.readline()
                     if not raw or not raw.endswith(b"\n"):
@@ -313,7 +342,7 @@ class CodexSourcePlugin(ReadOnlySourcePlugin):
         offset = start_offset
         line_no = start_line
 
-        with open(abs_path, "rb") as f:
+        with _open_source(abs_path) as f:
             f.seek(start_offset)
             while True:
                 line_start_byte = f.tell()
@@ -506,7 +535,7 @@ class AntigravitySourcePlugin(ReadOnlySourcePlugin):
         offset = start_offset
         line_no = start_line
 
-        with open(abs_path, "rb") as f:
+        with _open_source(abs_path) as f:
             f.seek(start_offset)
             while True:
                 line_start_byte = f.tell()
@@ -618,7 +647,7 @@ class AntigravitySourcePlugin(ReadOnlySourcePlugin):
         file_stem = file_path.stem
         default_ts = _file_mtime_iso(file_path)
 
-        with open(abs_path, "rb") as f:
+        with _open_source(abs_path) as f:
             raw_bytes = f.read()
 
         if not raw_bytes:
@@ -784,31 +813,197 @@ def list_plugins() -> list[dict[str, Any]]:
     ]
 
 
+_SECRET_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])("
+    r"sk-[A-Za-z0-9_-]{16,}|"
+    r"ghp_[A-Za-z0-9]{20,}|"
+    r"gho_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|"
+    r"AKIA[0-9A-Z]{16}|"
+    r"AIza[0-9A-Za-z_-]{20,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}"
+    r")(?![A-Za-z0-9_])"
+)
+
+# 18 位中国居民身份证号（兼容中文相邻、空格、连字符分组 6-8-4）
+_CN_ID_CARD_RE = re.compile(
+    r"(?<![\dA-Za-z])"
+    r"([1-9]\d{3})\d{2}[\s-]?"
+    r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[\s-]?"
+    r"\d{2}(\d[\dXx])"
+    r"(?![\dA-Za-z])"
+)
+
+# 16-19 位银行卡号（纯数字或 4-4-4-4[(-| )1-3] 分组）
+_BANK_CARD_RE = re.compile(
+    r"(?<![\dA-Za-z])"
+    r"(?:\d{16,19}|\d{4}(?:[\s-]\d{4}){3}(?:[\s-]\d{1,3})?)"
+    r"(?![\dA-Za-z])"
+)
+
+_NON_CARD_PREFIX_RE = re.compile(
+    r"(?:公告编号|公告号|公告|备案号|公网安备|ICP备|文号|批号|订单号|订单编号|业务编号|合同编号|发票号|运单号|单号|流水号|ISBN|ISSN)[:：\s#-]*$",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_CARD_PREFIX_RE = re.compile(
+    r"(?:银行卡|储蓄卡|信用卡|借记卡|卡号)[:：\s#-]*$"
+)
+
+# 11 位中国大陆手机号（兼容中文相邻、+86/86 前缀、空格或连字符 3-4-4 分隔）
+_CN_PHONE_RE = re.compile(
+    r"(?<![\dA-Za-z])"
+    r"(?P<cc>\+?86[\s-]?)?"
+    r"(?P<p1>1[3-9]\d)[\s-]?\d{4}[\s-]?(?P<p3>\d{4})"
+    r"(?![\dA-Za-z])"
+)
+
+# 常见电子邮箱（要求域名含点号，不误伤 @dataclass / @提及）
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"
+)
+
 _WECHAT_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b"), "[已脱敏密钥]"),
-    (re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)"), r"\1****\2"),
-    (re.compile(r"(?<!\d)(\d{4})\d{8,11}(\d{4})(?!\d)"), r"\1********\2"),
-)
-
-_WECHAT_TXT_HEADER_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # 格式1: 张三 2026-12-30 14:20:11  或  张三 2026/12/30 14:20
-    re.compile(r"^([^\r\n:：]{1,40}?)\s+(\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)\s*$"),
-    # 格式2: 2026-12-30 14:20:11 张三:  或  [2026-12-30 14:20:11] 张三
-    re.compile(r"^\[?(\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)\]?\s+([^\r\n:：]{1,40}?)\s*[:：]?\s*$"),
+    (_SECRET_TOKEN_RE, "[已脱敏密钥]"),
 )
 
 
-def _sanitize_wechat_text(text: str) -> str:
-    """对微信导出文本执行轻量隐私脱敏（屏蔽手机号中间位、银行卡号与常见密钥）。"""
+def _redact_bank_card_match(match: re.Match[str]) -> str:
+    raw_token = match.group(0)
+    digits = re.sub(r"[\s-]+", "", raw_token)
+    if not (16 <= len(digits) <= 19):
+        return raw_token
+    prefix_ctx = match.string[max(0, match.start() - 24) : match.start()]
+    if _NON_CARD_PREFIX_RE.search(prefix_ctx):
+        return raw_token
+    # 年份开头的 16-19 位编号（如 2026123000012345）多为业务/公告编号，除非显式标注卡号
+    if digits[:2] in ("19", "20") and not _EXPLICIT_CARD_PREFIX_RE.search(prefix_ctx):
+        return raw_token
+    return f"{digits[:4]}********{digits[-4:]}"
+
+
+def _redact_phone_match(match: re.Match[str]) -> str:
+    prefix_ctx = match.string[max(0, match.start() - 24) : match.start()]
+    if _NON_CARD_PREFIX_RE.search(prefix_ctx):
+        return match.group(0)
+    cc = match.group("cc") or ""
+    p1 = match.group("p1")
+    p3 = match.group("p3")
+    if cc:
+        cc_clean = cc.strip()
+        return f"{cc_clean} {p1}****{p3}" if cc_clean else f"{p1}****{p3}"
+    return f"{p1}****{p3}"
+
+
+def _redact_email_match(match: re.Match[str]) -> str:
+    local_part = match.group(1)
+    domain_part = match.group(2)
+    return f"{local_part[0]}***@{domain_part}"
+
+
+def redact_sensitive_text(text: str) -> str:
+    """统一隐私脱敏（正文、发送人、会话名、标题、摘要共用）。
+
+    覆盖密钥、身份证号、银行卡号、手机号（含中文相邻/空格/连字符）与邮箱，
+    同时避免对普通日期、版本号、公告编号与业务编号过度打码。
+    """
     out = str(text or "").strip()
     if not out:
         return ""
-    for pat, repl in _WECHAT_SECRET_PATTERNS:
-        out = pat.sub(repl, out)
+    out = _SECRET_TOKEN_RE.sub("[已脱敏密钥]", out)
+    out = _CN_ID_CARD_RE.sub(r"\1************\2", out)
+    out = _BANK_CARD_RE.sub(_redact_bank_card_match, out)
+    out = _CN_PHONE_RE.sub(_redact_phone_match, out)
+    out = _EMAIL_RE.sub(_redact_email_match, out)
     return out
 
 
-def _normalize_wechat_ts(raw_ts: Any, fallback: str) -> str:
+def _sanitize_wechat_text(text: str) -> str:
+    """兼容旧调用名的微信脱敏入口，统一委托 redact_sensitive_text。"""
+    return redact_sensitive_text(text)
+
+
+_WECHAT_NOISE_PLACEHOLDERS: frozenset[str] = frozenset(
+    {
+        "[图片]",
+        "[动画表情]",
+        "[语音]",
+        "[视频]",
+        "[撤回了一条消息]",
+        "你撤回了一条消息",
+        "撤回了一条消息",
+        "[系统消息]",
+    }
+)
+
+
+def _is_wechat_noise_message(content: str) -> bool:
+    """统一判断微信图片/表情/撤回等纯系统占位噪音（TXT/CSV/JSON/HTML 共用）。"""
+    return content.strip() in _WECHAT_NOISE_PLACEHOLDERS
+
+
+_WECHAT_TXT_HEADER_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # 格式1: 张三 2026-12-30 14:20:11  或  张三 2026/12/30 14:20  或带 ISO/时区偏移
+    re.compile(
+        r"^([^\r\n:：]{1,60}?)\s+"
+        r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s*$"
+    ),
+    # 格式2: 2026-12-30 14:20:11 张三:  或  [2026-12-30 14:20:11+08:00] 张三
+    re.compile(
+        r"^\[?(\d{4}[-/]\d{1,2}[-/]\d{1,2}[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\]?\s+"
+        r"([^\r\n:：]{1,60}?)\s*[:：]?\s*$"
+    ),
+)
+
+_FIXED_TZ_OFFSET_RE = re.compile(
+    r"^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_OFFSET_TS_RE = re.compile(
+    r"^(\d{4})-(\d{1,2})-(\d{1,2})[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?\s*(Z|[+-]\d{2}:?\d{2}|[+-]\d{2})$",
+    re.IGNORECASE,
+)
+
+_NAIVE_TS_RE = re.compile(
+    r"^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?)?$"
+)
+
+
+def _resolve_timezone(timezone_name: str = "") -> tzinfo:
+    """解析来源时区名称；为空时使用本机当前时区。"""
+    tz_str = (timezone_name or "").strip()
+    if not tz_str:
+        return datetime.now().astimezone().tzinfo or timezone.utc
+    upper = tz_str.upper()
+    if upper in ("UTC", "Z", "GMT"):
+        return timezone.utc
+    m = _FIXED_TZ_OFFSET_RE.match(tz_str)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        hours = int(m.group(2))
+        minutes = int(m.group(3) or "0")
+        if hours <= 23 and minutes <= 59:
+            return timezone(timedelta(hours=sign * hours, minutes=sign * minutes))
+    try:
+        return ZoneInfo(tz_str)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        return datetime.now().astimezone().tzinfo or timezone.utc
+
+
+def _parse_offset_str(offset_str: str) -> tzinfo:
+    s = offset_str.strip().upper()
+    if s == "Z":
+        return timezone.utc
+    sign = 1 if s[0] == "+" else -1
+    rest = s[1:].replace(":", "")
+    hours = int(rest[:2])
+    minutes = int(rest[2:4]) if len(rest) >= 4 else 0
+    return timezone(timedelta(hours=sign * hours, minutes=sign * minutes))
+
+
+def _normalize_timestamp(raw_ts: Any, fallback: str, timezone_name: str = "") -> str:
+    """将各类时间戳规范化为 UTC ISO-8601（保留原偏移；无时区时间按来源时区解析）。"""
     if isinstance(raw_ts, (int, float)) and raw_ts > 1_000_000_000:
         sec = raw_ts / 1000.0 if raw_ts > 10_000_000_000 else float(raw_ts)
         return datetime.fromtimestamp(sec, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -817,74 +1012,244 @@ def _normalize_wechat_ts(raw_ts: Any, fallback: str) -> str:
         if not s:
             return fallback
         if s.isdigit() and len(s) in (10, 13):
-            return _normalize_wechat_ts(int(s), fallback)
+            return _normalize_timestamp(int(s), fallback, timezone_name=timezone_name)
         s_norm = s.replace("/", "-")
-        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ"):
+
+        m_off = _EXPLICIT_OFFSET_TS_RE.match(s_norm)
+        if m_off:
             try:
-                dt = datetime.strptime(s_norm, fmt).replace(tzinfo=timezone.utc)
-                return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                year, month, day = int(m_off.group(1)), int(m_off.group(2)), int(m_off.group(3))
+                hour, minute = int(m_off.group(4)), int(m_off.group(5))
+                second = int(m_off.group(6) or "0")
+                tz = _parse_offset_str(m_off.group(8))
+                dt = datetime(year, month, day, hour, minute, second, tzinfo=tz)
+                return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             except ValueError:
-                continue
+                pass
+
+        m_naive = _NAIVE_TS_RE.match(s_norm)
+        if m_naive:
+            try:
+                year, month, day = int(m_naive.group(1)), int(m_naive.group(2)), int(m_naive.group(3))
+                hour = int(m_naive.group(4) or "0")
+                minute = int(m_naive.group(5) or "0")
+                second = int(m_naive.group(6) or "0")
+                default_tz = _resolve_timezone(timezone_name)
+                dt = datetime(year, month, day, hour, minute, second, tzinfo=default_tz)
+                return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except ValueError:
+                pass
+
         return s
     return fallback
 
 
-class WeChatSourcePlugin(ReadOnlySourcePlugin):
-    """M8 微信导出/复制聊天记录只读导入插件（绝不触碰微信加密数据库）。
+def _normalize_wechat_ts(raw_ts: Any, fallback: str, timezone_name: str = "") -> str:
+    """兼容旧调用名的微信时间戳规范化入口。"""
+    return _normalize_timestamp(raw_ts, fallback, timezone_name=timezone_name)
 
-    支持用户主动导出的 4 种主流格式：
-    - `.json`：WeChatMsg / MemoTrace / PyWxDump 导出的消息列表或 `{messages/records/data: [...]}`
-    - `.csv`：带表头的聊天导出 CSV（兼容中英文常见列名）
-    - `.txt`：微信桌面端「多选 → 复制」的纯文本聊天记录
-    - `.html` / `.htm`：聊天导出 HTML（自动剥离标签提取正文）
-    """
 
-    name = "wechat"
-    display_name = "微信导出记录（只读）"
-    supported_extensions = (
-        ".docx",
-        ".doc",
-        ".pdf",
-        ".xlsx",
-        ".pptx",
-        ".rtf",
-        ".md",
-        ".json",
-        ".csv",
-        ".txt",
-        ".html",
-        ".htm",
-    )
-
-    def can_handle_file(self, file_path: Path) -> bool:
-        suffix = file_path.suffix.lower()
-        if suffix not in self.supported_extensions:
-            return False
-        lower_name = file_path.name.lower()
-        if lower_name.startswith(".") or lower_name.endswith(".tmp"):
-            return False
-        # 避免误吞项目里的 package.json / tsconfig.json 等非微信 JSON
-        if suffix == ".json" and lower_name in (
-            "package.json",
-            "package-lock.json",
-            "tsconfig.json",
-            "manifest.json",
-            "composer.json",
-            "settings.json",
-        ):
-            return False
-        return True
-
-    def _chat_session_name(self, file_path: Path) -> str:
-        stem = file_path.stem.strip()
-        return stem or "wechat_export"
-
-    def _extract_json(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
+def _decode_text_bytes(raw: bytes) -> str:
+    """按 UTF-8(含 BOM) -> GB18030 -> UTF-8(replace) 顺序稳健解码中文文本。"""
+    for enc in ("utf-8-sig", "gb18030"):
         try:
-            obj = json.loads(raw_bytes.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError:
-            return ParseResult(records=[], offset=len(raw_bytes), line_number=0, invalid_lines=1)
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
 
+
+def _path_identity_key(path: Path) -> str:
+    """由传入 path 生成稳定的路径标识（不跟随符号链接、不暴露原始文件名中的敏感串）。"""
+    return hashlib.sha256(os.fspath(path).encode("utf-8")).hexdigest()[:12]
+
+
+def _short_digest(*parts: str, length: int = 8) -> str:
+    joined = "\x1f".join(parts)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:length]
+
+
+def _dedup_event_id(base_id: str, seen: dict[str, int]) -> str:
+    count = seen.get(base_id, 0) + 1
+    seen[base_id] = count
+    return base_id if count == 1 else f"{base_id}#{count}"
+
+
+def _safe_explicit_id(raw_id: str) -> str:
+    cleaned = raw_id.strip()
+    if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", cleaned):
+        return cleaned
+    return _short_digest(cleaned, length=12)
+
+
+_SUPPORTED_EXPORT_EXTENSIONS: tuple[str, ...] = (
+    ".docx",
+    ".doc",
+    ".pdf",
+    ".xlsx",
+    ".pptx",
+    ".rtf",
+    ".md",
+    ".markdown",
+    ".json",
+    ".csv",
+    ".txt",
+    ".html",
+    ".htm",
+)
+
+_DOCUMENT_ONLY_EXTENSIONS: frozenset[str] = frozenset(
+    {".docx", ".doc", ".pdf", ".xlsx", ".pptx", ".rtf", ".md", ".markdown"}
+)
+
+_PROJECT_CONFIG_JSON_NAMES: frozenset[str] = frozenset(
+    {
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "manifest.json",
+        "composer.json",
+        "settings.json",
+    }
+)
+
+
+def classify_export_source(path: Path, raw: bytes) -> dict[str, Any]:
+    """导入前预览：基于路径后缀与原始字节判断建议来源（wechat / documents / codex / antigravity）与不确定度。
+
+    规则：
+    - 办公文档与 Markdown 默认归类为 documents（不自动算微信聊天）。
+    - 纯文本 TXT 仅在命中微信聊天头或日期分隔线时归为 wechat；普通日记/笔记归为 documents。
+    - 分类不确定时标明 uncertain=True 供用户改选。
+    """
+    p = Path(path)
+    suffix = p.suffix.lower()
+
+    if suffix == ".jsonl":
+        sample_lines = raw[:16384].splitlines()[:16]
+        for line in sample_lines:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if obj.get("type") in ("session_meta", "response_item", "event_msg"):
+                return {
+                    "suggested_source": "codex",
+                    "confidence": "high",
+                    "uncertain": False,
+                    "reason": "检测到 Codex rollout JSONL 结构",
+                    "supported": True,
+                    "format": "jsonl",
+                }
+            src_key = normalize_source_key(obj.get("source"))
+            if src_key in ("codex", "antigravity", "dsh", "claude_code"):
+                return {
+                    "suggested_source": src_key,
+                    "confidence": "high",
+                    "uncertain": False,
+                    "reason": f"JSONL 显式声明来源 {src_key}",
+                    "supported": True,
+                    "format": "jsonl",
+                }
+            if "conversation_id" in obj or "parts" in obj:
+                return {
+                    "suggested_source": "antigravity",
+                    "confidence": "high",
+                    "uncertain": False,
+                    "reason": "检测到 Antigravity 对话 JSONL 字段",
+                    "supported": True,
+                    "format": "jsonl",
+                }
+        return {
+            "suggested_source": "antigravity",
+            "confidence": "low",
+            "uncertain": True,
+            "reason": "通用 JSONL 结构，来源不确定",
+            "supported": True,
+            "format": "jsonl",
+        }
+
+    if suffix not in _SUPPORTED_EXPORT_EXTENSIONS:
+        return {
+            "suggested_source": "unknown",
+            "confidence": "low",
+            "uncertain": True,
+            "reason": f"不支持的文件格式: {suffix or '(无扩展名)'}",
+            "supported": False,
+            "format": suffix.lstrip(".") or "unknown",
+        }
+
+    fmt = suffix.lstrip(".")
+    if suffix in _DOCUMENT_ONLY_EXTENSIONS:
+        return {
+            "suggested_source": "documents",
+            "confidence": "high",
+            "uncertain": False,
+            "reason": f"办公/Markdown 文档（{suffix}）归类为普通文档",
+            "supported": True,
+            "format": fmt,
+        }
+
+    if suffix == ".txt":
+        text_sample = _decode_text_bytes(raw[:32768])
+        header_hits = 0
+        sep_hits = 0
+        colon_dialogue_hits = 0
+        for line in text_sample.splitlines()[:120]:
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("————") and s.endswith("————"):
+                sep_hits += 1
+                continue
+            if _WECHAT_TXT_HEADER_PATTERNS[0].match(s) or _WECHAT_TXT_HEADER_PATTERNS[1].match(s):
+                header_hits += 1
+                continue
+            if re.match(r"^[^\s:：]{1,16}[:：]\s*\S+", s):
+                colon_dialogue_hits += 1
+        if header_hits >= 1 or sep_hits >= 1:
+            return {
+                "suggested_source": "wechat",
+                "confidence": "high",
+                "uncertain": False,
+                "reason": "检测到微信桌面端聊天头/日期分隔线",
+                "supported": True,
+                "format": "txt",
+            }
+        if colon_dialogue_hits >= 3:
+            return {
+                "suggested_source": "documents",
+                "confidence": "low",
+                "uncertain": True,
+                "reason": "包含多行冒号对话形式但无时间戳，请确认归属普通文档或聊天记录",
+                "supported": True,
+                "format": "txt",
+            }
+        return {
+            "suggested_source": "documents",
+            "confidence": "high",
+            "uncertain": False,
+            "reason": "纯文本文档/日记，无聊天记录头特征",
+            "supported": True,
+            "format": "txt",
+        }
+
+    if suffix == ".json":
+        try:
+            obj = json.loads(_decode_text_bytes(raw))
+        except json.JSONDecodeError:
+            return {
+                "suggested_source": "documents",
+                "confidence": "low",
+                "uncertain": True,
+                "reason": "JSON 解析失败",
+                "supported": True,
+                "format": "json",
+            }
         items: list[Any] = []
         if isinstance(obj, list):
             items = obj
@@ -893,480 +1258,1703 @@ class WeChatSourcePlugin(ReadOnlySourcePlugin):
                 if isinstance(obj.get(key), list):
                     items = obj[key]
                     break
-            if not items and any(k in obj for k in ("content", "StrContent", "text", "msg")):
+            if not items:
                 items = [obj]
-
-        abs_path = str(file_path.resolve())
-        file_sha = compute_sha256(raw_bytes)
-        fallback_ts = _file_mtime_iso(file_path)
-        session_name = self._chat_session_name(file_path)
-        records: list[ParsedRecord] = []
-
-        for idx, item in enumerate(items, start=1):
-            if not isinstance(item, dict):
+        wechat_keys = {"StrContent", "StrTime", "CreateTime", "MsgSvrID", "NickName", "talker"}
+        chat_keys = {"sender", "from", "nickname", "room", "chat_name"}
+        content_keys = {"content", "text", "msg", "message", "StrContent"}
+        for it in items[:20]:
+            if not isinstance(it, dict):
                 continue
-            raw_content = (
-                item.get("content")
-                or item.get("StrContent")
-                or item.get("text")
-                or item.get("msg")
-                or item.get("message")
-                or ""
-            )
-            content = _sanitize_wechat_text(str(raw_content))
-            if not content or len(content) < 2:
-                continue
-            # 跳过纯系统/表情占位噪音
-            if content in ("[图片]", "[动画表情]", "[语音]", "[视频]", "[撤回了一条消息]"):
-                continue
+            keys = set(it.keys())
+            if keys & wechat_keys:
+                return {
+                    "suggested_source": "wechat",
+                    "confidence": "high",
+                    "uncertain": False,
+                    "reason": "检测到微信导出 JSON 专用字段",
+                    "supported": True,
+                    "format": "json",
+                }
+            if (keys & chat_keys) and (keys & content_keys):
+                return {
+                    "suggested_source": "wechat",
+                    "confidence": "high",
+                    "uncertain": False,
+                    "reason": "检测到包含发送人与消息正文的聊天 JSON",
+                    "supported": True,
+                    "format": "json",
+                }
+        return {
+            "suggested_source": "documents",
+            "confidence": "medium",
+            "uncertain": True,
+            "reason": "通用 JSON 结构，未见明确聊天字段，可按需改选",
+            "supported": True,
+            "format": "json",
+        }
 
-            sender = str(
-                item.get("sender")
-                or item.get("NickName")
-                or item.get("nickname")
-                or item.get("talker")
-                or item.get("from")
-                or item.get("Sender")
-                or ""
-            ).strip()
-            ts = _normalize_wechat_ts(
-                item.get("timestamp")
-                or item.get("StrTime")
-                or item.get("CreateTime")
-                or item.get("time")
-                or item.get("create_time"),
-                fallback_ts,
-            )
-            chat_room = str(item.get("room") or item.get("chat_name") or session_name).strip()
-            full_text = f"[{sender}] {content}" if sender else content
-            msg_id = str(item.get("id") or item.get("MsgSvrID") or item.get("localId") or idx)
-            records.append(
-                ParsedRecord(
-                    source=self.name,
-                    event_id=f"{session_name}:json:{msg_id}:{idx}",
-                    text=full_text,
-                    source_file=abs_path,
-                    byte_start=0,
-                    byte_end=len(raw_bytes),
-                    raw_sha256=file_sha,
-                    line_start=idx,
-                    line_end=idx,
-                    project=f"微信/{chat_room}",
-                    timestamp=ts,
-                    session_id=f"wechat:{chat_room}",
-                    role="wechat",
-                    plugin=self.name,
-                    title=chat_room,
-                )
-            )
-        return ParseResult(records=records, offset=len(raw_bytes), line_number=len(items))
-
-    def _extract_csv(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
+    if suffix == ".csv":
         import csv
-        import io
 
-        text_all = raw_bytes.decode("utf-8-sig", errors="replace")
+        text_sample = _decode_text_bytes(raw[:16384])
+        reader = csv.reader(io.StringIO(text_sample))
+        header = next(reader, None) or []
+        lower_cols = {c.strip().lower() for c in header if c is not None}
+        has_sender = bool(lower_cols & {"sender", "nickname", "talker", "from", "发送人", "昵称", "发送者"})
+        has_content = bool(lower_cols & {"content", "strcontent", "text", "msg", "内容", "消息内容"})
+        has_wx_specific = bool(lower_cols & {"strcontent", "strtime", "createtime", "talker", "msgsvrid"})
+        if has_wx_specific or (has_sender and has_content):
+            return {
+                "suggested_source": "wechat",
+                "confidence": "high",
+                "uncertain": False,
+                "reason": "检测到聊天导出 CSV 表头（发送人+内容）",
+                "supported": True,
+                "format": "csv",
+            }
+        if has_content and not has_sender:
+            return {
+                "suggested_source": "documents",
+                "confidence": "low",
+                "uncertain": True,
+                "reason": "CSV 含内容列但无发送人列，请确认归属",
+                "supported": True,
+                "format": "csv",
+            }
+        return {
+            "suggested_source": "documents",
+            "confidence": "high",
+            "uncertain": False,
+            "reason": "普通数据表格 CSV",
+            "supported": True,
+            "format": "csv",
+        }
+
+    # .html / .htm
+    text_sample = _decode_text_bytes(raw[:16384]).lower()
+    if any(tok in text_sample for tok in ("wechat", "chat-msg", "msg-item", "wxid_", "聊天记录")):
+        return {
+            "suggested_source": "wechat",
+            "confidence": "medium",
+            "uncertain": True,
+            "reason": "HTML 包含疑似聊天导出标记，可按需改选",
+            "supported": True,
+            "format": "html",
+        }
+    return {
+        "suggested_source": "documents",
+        "confidence": "medium",
+        "uncertain": True,
+        "reason": "HTML 网页文档，可按需改选",
+        "supported": True,
+        "format": "html",
+    }
+
+
+def _apply_redaction(text: str, *, local_original: bool) -> str:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    return cleaned if local_original else redact_sensitive_text(cleaned)
+
+
+def _source_meta(source_norm: str, raw_room_or_title: str, *, local_original: bool) -> tuple[str, str, str, str]:
+    """返回 (role, project, session_id, title)，展示字段按 local_original 决定是否脱敏。"""
+    display_name = _apply_redaction(raw_room_or_title, local_original=local_original) or (
+        "wechat_export" if source_norm == "wechat" else "document"
+    )
+    if source_norm == "wechat":
+        return "wechat", f"微信/{display_name}", f"wechat:{display_name}", display_name
+    if source_norm == "documents":
+        return "document", f"文档/{display_name}", f"documents:{display_name}", display_name
+    return source_norm, f"{source_norm}/{display_name}", f"{source_norm}:{display_name}", display_name
+
+
+def _parse_export_json(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    timezone_name: str,
+    classification: dict[str, Any],
+) -> ParseResult:
+    try:
+        obj = json.loads(_decode_text_bytes(raw))
+    except json.JSONDecodeError as exc:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message=f"JSON 解析失败: {exc.msg}",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    items: list[Any] = []
+    if isinstance(obj, list):
+        items = obj
+    elif isinstance(obj, dict):
+        for key in ("messages", "records", "data", "list", "chats"):
+            if isinstance(obj.get(key), list):
+                items = obj[key]
+                break
+        if not items and any(k in obj for k in ("content", "StrContent", "text", "msg", "message")):
+            items = [obj]
+
+    source_file = os.fspath(path)
+    path_key = _path_identity_key(path)
+    file_sha = compute_sha256(raw)
+    fallback_ts = _file_mtime_iso(path)
+    session_stem = path.stem.strip() or ("wechat_export" if source_norm == "wechat" else "document")
+
+    records: list[ParsedRecord] = []
+    seen_ids: dict[str, int] = {}
+    skipped_items = 0
+    invalid_lines = 0
+
+    for idx, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            invalid_lines += 1
+            continue
+        raw_content_val = (
+            item.get("content")
+            if item.get("content") is not None
+            else (
+                item.get("StrContent")
+                if item.get("StrContent") is not None
+                else (
+                    item.get("text")
+                    if item.get("text") is not None
+                    else (item.get("msg") if item.get("msg") is not None else item.get("message"))
+                )
+            )
+        )
+        raw_content = str(raw_content_val if raw_content_val is not None else "").strip()
+        if not raw_content:
+            skipped_items += 1
+            continue
+        if source_norm == "wechat" and _is_wechat_noise_message(raw_content):
+            skipped_items += 1
+            continue
+
+        raw_sender = str(
+            item.get("sender")
+            or item.get("NickName")
+            or item.get("nickname")
+            or item.get("talker")
+            or item.get("from")
+            or item.get("Sender")
+            or ""
+        ).strip()
+        raw_ts_val = (
+            item.get("timestamp")
+            or item.get("StrTime")
+            or item.get("CreateTime")
+            or item.get("time")
+            or item.get("create_time")
+        )
+        ts = _normalize_timestamp(raw_ts_val, fallback_ts, timezone_name=timezone_name)
+        raw_room = str(item.get("room") or item.get("chat_name") or session_stem).strip() or session_stem
+
+        explicit_id_val = (
+            item.get("id")
+            if item.get("id") is not None
+            else (
+                item.get("MsgSvrID")
+                if item.get("MsgSvrID") is not None
+                else (
+                    item.get("msg_id")
+                    if item.get("msg_id") is not None
+                    else (item.get("localId") if item.get("localId") is not None else item.get("message_id"))
+                )
+            )
+        )
+        if explicit_id_val is not None and str(explicit_id_val).strip():
+            base_id = f"{source_norm}:{path_key}:json:id:{_safe_explicit_id(str(explicit_id_val))}"
+        else:
+            digest = _short_digest(raw_room, raw_sender, str(raw_ts_val or ""), raw_content, length=12)
+            base_id = f"{source_norm}:{path_key}:json:msg:{digest}"
+        event_id = _dedup_event_id(base_id, seen_ids)
+
+        body_display = _apply_redaction(raw_content, local_original=local_original)
+        sender_display = _apply_redaction(raw_sender, local_original=local_original)
+        full_text = f"[{sender_display}] {body_display}" if sender_display else body_display
+        role, project, session_id, title = _source_meta(source_norm, raw_room, local_original=local_original)
+
+        records.append(
+            ParsedRecord(
+                source=source_norm,
+                event_id=event_id,
+                text=full_text,
+                source_file=source_file,
+                byte_start=0,
+                byte_end=len(raw),
+                raw_sha256=file_sha,
+                line_start=idx,
+                line_end=idx,
+                project=project,
+                timestamp=ts,
+                session_id=session_id,
+                role=role,
+                plugin=source_norm,
+                title=title,
+            )
+        )
+
+    return ParseResult(
+        records=records,
+        offset=len(raw),
+        line_number=len(items),
+        invalid_lines=invalid_lines,
+        detected_source=classification["suggested_source"],
+        classification_confidence=classification["confidence"],
+        total_items=len(items),
+        skipped_items=skipped_items,
+    )
+
+
+def _parse_export_csv(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    timezone_name: str,
+    classification: dict[str, Any],
+) -> ParseResult:
+    import csv
+
+    text_all = _decode_text_bytes(raw)
+    try:
         reader = csv.DictReader(io.StringIO(text_all))
-        if not reader.fieldnames:
-            return ParseResult(records=[], offset=len(raw_bytes), line_number=0)
+        fieldnames = reader.fieldnames
+    except csv.Error as exc:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message=f"CSV 解析失败: {exc}",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
 
-        abs_path = str(file_path.resolve())
-        file_sha = compute_sha256(raw_bytes)
-        fallback_ts = _file_mtime_iso(file_path)
-        session_name = self._chat_session_name(file_path)
-        records: list[ParsedRecord] = []
+    if not fieldnames:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message="CSV 缺少表头",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
 
-        def _pick(row: dict[str, Any], keys: tuple[str, ...]) -> str:
-            lower_map = {str(k).strip().lower(): (v or "") for k, v in row.items() if k is not None}
-            for k in keys:
-                val = lower_map.get(k.lower())
-                if val and str(val).strip():
-                    return str(val).strip()
-            return ""
+    source_file = os.fspath(path)
+    path_key = _path_identity_key(path)
+    file_sha = compute_sha256(raw)
+    fallback_ts = _file_mtime_iso(path)
+    session_stem = path.stem.strip() or ("wechat_export" if source_norm == "wechat" else "document")
 
-        row_no = 1
-        for row in reader:
-            row_no += 1
-            content = _sanitize_wechat_text(
-                _pick(row, ("content", "strcontent", "text", "msg", "内容", "消息内容"))
+    def _pick(row: dict[str, Any], keys: tuple[str, ...]) -> str:
+        lower_map = {str(k).strip().lower(): (v or "") for k, v in row.items() if k is not None}
+        for k in keys:
+            val = lower_map.get(k.lower())
+            if val is not None and str(val).strip():
+                return str(val).strip()
+        return ""
+
+    records: list[ParsedRecord] = []
+    seen_ids: dict[str, int] = {}
+    row_no = 1
+    total_items = 0
+    skipped_items = 0
+
+    for row in reader:
+        row_no += 1
+        total_items += 1
+        raw_content = _pick(row, ("content", "strcontent", "text", "msg", "内容", "消息内容"))
+        raw_sender = _pick(row, ("sender", "nickname", "talker", "from", "发送人", "昵称", "发送者"))
+        raw_ts = _pick(row, ("timestamp", "strtime", "createtime", "time", "时间", "发送时间"))
+        raw_room = _pick(row, ("room", "chat_name", "群名", "会话", "会话名")) or session_stem
+        raw_explicit_id = _pick(row, ("id", "msgsvrid", "msg_id", "localid", "message_id"))
+
+        if not raw_content and source_norm == "documents":
+            # 普通表格 CSV：按“列: 值”拼接整行非空单元格
+            cells = [
+                f"{str(k).strip()}: {str(v).strip()}"
+                for k, v in row.items()
+                if k is not None and v is not None and str(v).strip()
+            ]
+            raw_content = " | ".join(cells)
+
+        if not raw_content:
+            skipped_items += 1
+            continue
+        if source_norm == "wechat" and _is_wechat_noise_message(raw_content):
+            skipped_items += 1
+            continue
+
+        ts = _normalize_timestamp(raw_ts, fallback_ts, timezone_name=timezone_name)
+        if raw_explicit_id:
+            base_id = f"{source_norm}:{path_key}:csv:id:{_safe_explicit_id(raw_explicit_id)}"
+        else:
+            digest = _short_digest(raw_room, raw_sender, raw_ts, raw_content, length=8)
+            base_id = f"{source_norm}:{path_key}:csv:r{row_no}:{digest}"
+        event_id = _dedup_event_id(base_id, seen_ids)
+
+        body_display = _apply_redaction(raw_content, local_original=local_original)
+        sender_display = _apply_redaction(raw_sender, local_original=local_original)
+        full_text = f"[{sender_display}] {body_display}" if sender_display else body_display
+        role, project, session_id, title = _source_meta(source_norm, raw_room, local_original=local_original)
+
+        records.append(
+            ParsedRecord(
+                source=source_norm,
+                event_id=event_id,
+                text=full_text,
+                source_file=source_file,
+                byte_start=0,
+                byte_end=len(raw),
+                raw_sha256=file_sha,
+                line_start=row_no,
+                line_end=row_no,
+                project=project,
+                timestamp=ts,
+                session_id=session_id,
+                role=role,
+                plugin=source_norm,
+                title=title,
             )
-            if not content or content in ("[图片]", "[动画表情]", "[语音]", "[视频]"):
-                continue
-            sender = _pick(row, ("sender", "nickname", "talker", "from", "发送人", "昵称", "发送者"))
-            raw_ts = _pick(row, ("timestamp", "strtime", "createtime", "time", "时间", "发送时间"))
-            ts = _normalize_wechat_ts(raw_ts, fallback_ts)
-            full_text = f"[{sender}] {content}" if sender else content
+        )
+
+    return ParseResult(
+        records=records,
+        offset=len(raw),
+        line_number=row_no,
+        detected_source=classification["suggested_source"],
+        classification_confidence=classification["confidence"],
+        total_items=total_items,
+        skipped_items=skipped_items,
+    )
+
+
+def _parse_export_txt(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    timezone_name: str,
+    classification: dict[str, Any],
+) -> ParseResult:
+    source_file = os.fspath(path)
+    path_key = _path_identity_key(path)
+    file_sha = compute_sha256(raw)
+    fallback_ts = _file_mtime_iso(path)
+    session_stem = path.stem.strip() or ("wechat_export" if source_norm == "wechat" else "document")
+    role, project, session_id, title = _source_meta(source_norm, session_stem, local_original=local_original)
+
+    text_all = _decode_text_bytes(raw)
+    lines = text_all.splitlines()
+    records: list[ParsedRecord] = []
+    seen_ids: dict[str, int] = {}
+    total_items = 0
+    skipped_items = 0
+
+    if source_norm == "documents":
+        # 普通文本文档按空行切分段落（保留精确起止行号）
+        para_lines: list[str] = []
+        para_start = 1
+        para_end = 1
+
+        def _flush_doc_para() -> None:
+            nonlocal para_lines, total_items, skipped_items
+            if not para_lines:
+                return
+            raw_body = "\n".join(para_lines).strip()
+            para_lines = []
+            if not raw_body:
+                return
+            total_items += 1
+            digest = _short_digest(raw_body, length=8)
+            event_id = _dedup_event_id(f"{source_norm}:{path_key}:txt:L{para_start}:{digest}", seen_ids)
             records.append(
                 ParsedRecord(
-                    source=self.name,
-                    event_id=f"{session_name}:csv:L{row_no}",
-                    text=full_text,
-                    source_file=abs_path,
+                    source=source_norm,
+                    event_id=event_id,
+                    text=_apply_redaction(raw_body, local_original=local_original),
+                    source_file=source_file,
                     byte_start=0,
-                    byte_end=len(raw_bytes),
+                    byte_end=len(raw),
                     raw_sha256=file_sha,
-                    line_start=row_no,
-                    line_end=row_no,
-                    project=f"微信/{session_name}",
-                    timestamp=ts,
-                    session_id=f"wechat:{session_name}",
-                    role="wechat",
-                    plugin=self.name,
-                    title=session_name,
-                )
-            )
-        return ParseResult(records=records, offset=len(raw_bytes), line_number=row_no)
-
-    def _extract_txt(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
-        abs_path = str(file_path.resolve())
-        fallback_ts = _file_mtime_iso(file_path)
-        session_name = self._chat_session_name(file_path)
-        lines = raw_bytes.splitlines(keepends=True)
-
-        records: list[ParsedRecord] = []
-        cur_sender = ""
-        cur_ts = fallback_ts
-        cur_lines: list[str] = []
-        cur_byte_start = 0
-        cur_line_start = 1
-        cur_byte_end = 0
-        cur_line_end = 1
-        byte_pos = 0
-
-        def _flush(idx_hint: int) -> None:
-            nonlocal cur_lines
-            body = _sanitize_wechat_text("\n".join(cur_lines))
-            cur_lines = []
-            if not body:
-                return
-            if body in ("[图片]", "[动画表情]", "[语音]", "[视频]"):
-                return
-            slice_bytes = raw_bytes[cur_byte_start:cur_byte_end] or raw_bytes
-            full_text = f"[{cur_sender}] {body}" if cur_sender else body
-            records.append(
-                ParsedRecord(
-                    source=self.name,
-                    event_id=f"{session_name}:txt:L{cur_line_start}:{idx_hint}",
-                    text=full_text,
-                    source_file=abs_path,
-                    byte_start=cur_byte_start,
-                    byte_end=cur_byte_end,
-                    raw_sha256=compute_sha256(slice_bytes),
-                    line_start=cur_line_start,
-                    line_end=cur_line_end,
-                    project=f"微信/{session_name}",
-                    timestamp=cur_ts,
-                    session_id=f"wechat:{session_name}",
-                    role="wechat",
-                    plugin=self.name,
-                    title=session_name,
+                    line_start=para_start,
+                    line_end=para_end,
+                    project=project,
+                    timestamp=fallback_ts,
+                    session_id=session_id,
+                    role=role,
+                    plugin=source_norm,
+                    title=title,
                 )
             )
 
-        for line_no, raw_line in enumerate(lines, start=1):
-            line_len = len(raw_line)
-            decoded = raw_line.decode("utf-8", errors="replace").strip()
-
-            # 跳过微信复制记录的日期分隔线（如 ———— 2026-12-30 ————）
-            if decoded.startswith("————") and decoded.endswith("————"):
-                _flush(line_no)
-                byte_pos += line_len
-                continue
-
-            matched_header = False
-            m1 = _WECHAT_TXT_HEADER_PATTERNS[0].match(decoded)
-            if m1:
-                _flush(line_no)
-                cur_sender = m1.group(1).strip()
-                cur_ts = _normalize_wechat_ts(m1.group(2).strip(), fallback_ts)
-                cur_byte_start = byte_pos
-                cur_line_start = line_no
-                cur_byte_end = byte_pos + line_len
-                cur_line_end = line_no
-                matched_header = True
+        for line_no, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if stripped:
+                if not para_lines:
+                    para_start = line_no
+                para_lines.append(stripped)
+                para_end = line_no
             else:
-                m2 = _WECHAT_TXT_HEADER_PATTERNS[1].match(decoded)
-                if m2:
-                    _flush(line_no)
-                    cur_ts = _normalize_wechat_ts(m2.group(1).strip(), fallback_ts)
-                    cur_sender = m2.group(2).strip()
-                    cur_byte_start = byte_pos
-                    cur_line_start = line_no
-                    cur_byte_end = byte_pos + line_len
-                    cur_line_end = line_no
-                    matched_header = True
+                _flush_doc_para()
+        _flush_doc_para()
 
-            if not matched_header:
-                if decoded:
-                    if not cur_lines and cur_byte_end <= cur_byte_start:
-                        cur_byte_start = byte_pos
-                        cur_line_start = line_no
-                    cur_lines.append(decoded)
-                    cur_byte_end = byte_pos + line_len
-                    cur_line_end = line_no
-                elif cur_lines:
-                    _flush(line_no)
+        return ParseResult(
+            records=records,
+            offset=len(raw),
+            line_number=len(lines),
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+            total_items=total_items,
+            skipped_items=skipped_items,
+        )
 
-            byte_pos += line_len
+    # 微信桌面端复制 TXT 格式
+    cur_sender = ""
+    cur_raw_ts = ""
+    cur_ts = fallback_ts
+    cur_lines: list[str] = []
+    cur_line_start = 1
+    cur_line_end = 1
+    has_header = False
 
-        _flush(len(lines) + 1)
-        return ParseResult(records=records, offset=len(raw_bytes), line_number=len(lines))
+    def _flush_wx() -> None:
+        nonlocal cur_lines, has_header, total_items, skipped_items
+        raw_body = "\n".join(cur_lines).strip()
+        cur_lines = []
+        if not raw_body:
+            has_header = False
+            return
+        total_items += 1
+        if _is_wechat_noise_message(raw_body):
+            skipped_items += 1
+            has_header = False
+            return
+        digest = _short_digest(cur_sender, cur_raw_ts, raw_body, length=8)
+        event_id = _dedup_event_id(f"{source_norm}:{path_key}:txt:L{cur_line_start}:{digest}", seen_ids)
+        body_display = _apply_redaction(raw_body, local_original=local_original)
+        sender_display = _apply_redaction(cur_sender, local_original=local_original)
+        full_text = f"[{sender_display}] {body_display}" if sender_display else body_display
+        records.append(
+            ParsedRecord(
+                source=source_norm,
+                event_id=event_id,
+                text=full_text,
+                source_file=source_file,
+                byte_start=0,
+                byte_end=len(raw),
+                raw_sha256=file_sha,
+                line_start=cur_line_start,
+                line_end=cur_line_end,
+                project=project,
+                timestamp=cur_ts,
+                session_id=session_id,
+                role=role,
+                plugin=source_norm,
+                title=title,
+            )
+        )
+        has_header = False
 
-    def _extract_html(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
-        from html.parser import HTMLParser
+    for line_no, raw_line in enumerate(lines, start=1):
+        decoded = raw_line.strip()
+        if decoded.startswith("————") and decoded.endswith("————"):
+            _flush_wx()
+            continue
 
-        class _TextExtractor(HTMLParser):
-            def __init__(self) -> None:
-                super().__init__()
-                self.blocks: list[str] = []
-                self._buf: list[str] = []
+        m1 = _WECHAT_TXT_HEADER_PATTERNS[0].match(decoded)
+        if m1:
+            _flush_wx()
+            cur_sender = m1.group(1).strip()
+            cur_raw_ts = m1.group(2).strip()
+            cur_ts = _normalize_timestamp(cur_raw_ts, fallback_ts, timezone_name=timezone_name)
+            cur_line_start = line_no
+            cur_line_end = line_no
+            has_header = True
+            continue
+
+        m2 = _WECHAT_TXT_HEADER_PATTERNS[1].match(decoded)
+        if m2:
+            _flush_wx()
+            cur_raw_ts = m2.group(1).strip()
+            cur_ts = _normalize_timestamp(cur_raw_ts, fallback_ts, timezone_name=timezone_name)
+            cur_sender = m2.group(2).strip()
+            cur_line_start = line_no
+            cur_line_end = line_no
+            has_header = True
+            continue
+
+        if decoded:
+            if not cur_lines and not has_header:
+                cur_line_start = line_no
+            cur_lines.append(decoded)
+            cur_line_end = line_no
+        elif cur_lines:
+            _flush_wx()
+
+    _flush_wx()
+    return ParseResult(
+        records=records,
+        offset=len(raw),
+        line_number=len(lines),
+        detected_source=classification["suggested_source"],
+        classification_confidence=classification["confidence"],
+        total_items=total_items,
+        skipped_items=skipped_items,
+    )
+
+
+def _parse_export_markdown(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    timezone_name: str,
+    classification: dict[str, Any],
+) -> ParseResult:
+    source_file = os.fspath(path)
+    path_key = _path_identity_key(path)
+    file_sha = compute_sha256(raw)
+    fallback_ts = _file_mtime_iso(path)
+    session_stem = path.stem.strip() or "document"
+
+    text_all = _decode_text_bytes(raw)
+    lines = text_all.splitlines()
+    if not lines:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    frontmatter: dict[str, str] = {}
+    body_start_idx = 0
+    if lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                for fm_idx in range(1, idx):
+                    fm_line = lines[fm_idx].strip()
+                    if ":" in fm_line:
+                        k, v = fm_line.split(":", 1)
+                        k = k.strip().lower()
+                        v = v.strip().strip('"').strip("'")
+                        if k and v:
+                            frontmatter[k] = v
+                body_start_idx = idx + 1
+                break
+
+    base_ts = _normalize_timestamp(
+        frontmatter.get("timestamp") or frontmatter.get("date"),
+        fallback_ts,
+        timezone_name=timezone_name,
+    )
+    fm_project = frontmatter.get("project")
+    fm_cwd = frontmatter.get("cwd")
+
+    sections: list[tuple[str | None, list[tuple[int, str]]]] = []
+    cur_heading: str | None = None
+    cur_lines: list[tuple[int, str]] = []
+    for idx in range(body_start_idx, len(lines)):
+        line_no = idx + 1
+        line_str = lines[idx]
+        m = _MD_HEADING_RE.match(line_str.strip())
+        if m:
+            if cur_lines:
+                sections.append((cur_heading, cur_lines))
+            cur_heading = m.group(2).strip()
+            cur_lines = [(line_no, line_str)]
+        else:
+            cur_lines.append((line_no, line_str))
+    if cur_lines:
+        sections.append((cur_heading, cur_lines))
+
+    records: list[ParsedRecord] = []
+    seen_ids: dict[str, int] = {}
+    sec_idx = 0
+    for heading, sec_lines in sections:
+        non_empty = [i for i, (_, s) in enumerate(sec_lines) if s.strip()]
+        if not non_empty:
+            continue
+        trimmed = sec_lines[non_empty[0] : non_empty[-1] + 1]
+        line_start = trimmed[0][0]
+        line_end = trimmed[-1][0]
+        raw_text = "\n".join(s for _, s in trimmed).strip()
+        if not raw_text:
+            continue
+        sec_idx += 1
+        digest = _short_digest(heading or "", raw_text, length=8)
+        event_id = _dedup_event_id(
+            f"{source_norm}:{path_key}:md:s{sec_idx}:L{line_start}:{digest}",
+            seen_ids,
+        )
+        role, default_project, session_id, default_title = _source_meta(
+            source_norm,
+            heading or session_stem,
+            local_original=local_original,
+        )
+        project = _apply_redaction(fm_project, local_original=local_original) if fm_project else default_project
+        records.append(
+            ParsedRecord(
+                source=source_norm,
+                event_id=event_id,
+                text=_apply_redaction(raw_text, local_original=local_original),
+                source_file=source_file,
+                byte_start=0,
+                byte_end=len(raw),
+                raw_sha256=file_sha,
+                line_start=line_start,
+                line_end=line_end,
+                project=project,
+                timestamp=base_ts,
+                session_id=session_id,
+                role=role,
+                plugin=source_norm,
+                cwd=fm_cwd,
+                title=default_title,
+            )
+        )
+
+    return ParseResult(
+        records=records,
+        offset=len(raw),
+        line_number=len(lines),
+        detected_source=classification["suggested_source"],
+        classification_confidence=classification["confidence"],
+        total_items=len(records),
+        skipped_items=0,
+    )
+
+
+def _parse_export_html(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    timezone_name: str,
+    classification: dict[str, Any],
+) -> ParseResult:
+    from html.parser import HTMLParser
+
+    class _TextExtractor(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.blocks: list[str] = []
+            self._buf: list[str] = []
+            self._skip = False
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            t = tag.lower()
+            if t in ("script", "style"):
+                self._skip = True
+            elif t in ("p", "div", "li", "tr", "br", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article"):
+                self._flush()
+
+        def handle_endtag(self, tag: str) -> None:
+            t = tag.lower()
+            if t in ("script", "style"):
                 self._skip = False
+            elif t in ("p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article"):
+                self._flush()
 
-            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-                t = tag.lower()
-                if t in ("script", "style"):
-                    self._skip = True
-                elif t in ("p", "div", "li", "tr", "br", "h1", "h2", "h3"):
-                    self._flush()
+        def handle_data(self, data: str) -> None:
+            if not self._skip:
+                s = data.strip()
+                if s:
+                    self._buf.append(s)
 
-            def handle_endtag(self, tag: str) -> None:
-                t = tag.lower()
-                if t in ("script", "style"):
-                    self._skip = False
-                elif t in ("p", "div", "li", "tr"):
-                    self._flush()
+        def _flush(self) -> None:
+            if self._buf:
+                joined = " ".join(self._buf).strip()
+                if joined:
+                    self.blocks.append(joined)
+                self._buf = []
 
-            def handle_data(self, data: str) -> None:
-                if not self._skip:
-                    s = data.strip()
-                    if s:
-                        self._buf.append(s)
+    parser = _TextExtractor()
+    parser.feed(_decode_text_bytes(raw))
+    parser._flush()
 
-            def _flush(self) -> None:
-                if self._buf:
-                    joined = " ".join(self._buf).strip()
-                    if joined:
-                        self.blocks.append(joined)
-                    self._buf = []
+    source_file = os.fspath(path)
+    path_key = _path_identity_key(path)
+    file_sha = compute_sha256(raw)
+    fallback_ts = _file_mtime_iso(path)
+    session_stem = path.stem.strip() or ("wechat_export" if source_norm == "wechat" else "document")
+    role, project, session_id, title = _source_meta(source_norm, session_stem, local_original=local_original)
 
-        parser = _TextExtractor()
-        parser.feed(raw_bytes.decode("utf-8", errors="replace"))
-        parser._flush()
+    records: list[ParsedRecord] = []
+    seen_ids: dict[str, int] = {}
+    skipped_items = 0
 
-        abs_path = str(file_path.resolve())
-        file_sha = compute_sha256(raw_bytes)
-        fallback_ts = _file_mtime_iso(file_path)
-        session_name = self._chat_session_name(file_path)
-        records: list[ParsedRecord] = []
-
-        for idx, block in enumerate(parser.blocks, start=1):
-            cleaned = _sanitize_wechat_text(block)
-            if len(cleaned) < 2:
-                continue
-            records.append(
-                ParsedRecord(
-                    source=self.name,
-                    event_id=f"{session_name}:html:B{idx}",
-                    text=cleaned,
-                    source_file=abs_path,
-                    byte_start=0,
-                    byte_end=len(raw_bytes),
-                    raw_sha256=file_sha,
-                    line_start=idx,
-                    line_end=idx,
-                    project=f"微信/{session_name}",
-                    timestamp=fallback_ts,
-                    session_id=f"wechat:{session_name}",
-                    role="wechat",
-                    plugin=self.name,
-                    title=session_name,
-                )
+    for idx, block in enumerate(parser.blocks, start=1):
+        raw_block = block.strip()
+        if not raw_block:
+            skipped_items += 1
+            continue
+        if source_norm == "wechat" and _is_wechat_noise_message(raw_block):
+            skipped_items += 1
+            continue
+        digest = _short_digest(raw_block, length=8)
+        event_id = _dedup_event_id(f"{source_norm}:{path_key}:html:b{idx}:{digest}", seen_ids)
+        records.append(
+            ParsedRecord(
+                source=source_norm,
+                event_id=event_id,
+                text=_apply_redaction(raw_block, local_original=local_original),
+                source_file=source_file,
+                byte_start=0,
+                byte_end=len(raw),
+                raw_sha256=file_sha,
+                line_start=idx,
+                line_end=idx,
+                project=project,
+                timestamp=fallback_ts,
+                session_id=session_id,
+                role=role,
+                plugin=source_norm,
+                title=title,
             )
-        return ParseResult(records=records, offset=len(raw_bytes), line_number=len(parser.blocks))
+        )
 
-    def _emit_office_paragraphs(
-        self,
-        file_path: Path,
-        raw_bytes: bytes,
-        tag: str,
-        paragraphs: list[str],
-    ) -> ParseResult:
-        abs_path = str(file_path.resolve())
-        file_sha = compute_sha256(raw_bytes)
-        fallback_ts = _file_mtime_iso(file_path)
-        session_name = self._chat_session_name(file_path)
-        records: list[ParsedRecord] = []
+    return ParseResult(
+        records=records,
+        offset=len(raw),
+        line_number=len(parser.blocks),
+        detected_source=classification["suggested_source"],
+        classification_confidence=classification["confidence"],
+        total_items=len(parser.blocks),
+        skipped_items=skipped_items,
+    )
 
-        for idx, para in enumerate(paragraphs, start=1):
-            cleaned = _sanitize_wechat_text(para)
-            if len(cleaned) < 2 or cleaned in ("[图片]", "[动画表情]", "[语音]", "[视频]"):
-                continue
-            records.append(
-                ParsedRecord(
-                    source=self.name,
-                    event_id=f"{session_name}:{tag}:P{idx}",
-                    text=cleaned,
-                    source_file=abs_path,
-                    byte_start=0,
-                    byte_end=len(raw_bytes),
-                    raw_sha256=file_sha,
-                    line_start=idx,
-                    line_end=idx,
-                    project=f"微信/{session_name}",
-                    timestamp=fallback_ts,
-                    session_id=f"wechat:{session_name}",
-                    role="wechat",
-                    plugin=self.name,
-                    title=session_name,
-                )
+
+def _emit_located_items(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    fmt_tag: str,
+    located_items: list[tuple[str, int, str, str | None]],
+    *,
+    local_original: bool,
+    classification: dict[str, Any],
+) -> ParseResult:
+    """将 (locator, line_no, raw_text, item_title_opt) 列表统一转为标准 ParsedRecord。"""
+    source_file = os.fspath(path)
+    path_key = _path_identity_key(path)
+    file_sha = compute_sha256(raw)
+    fallback_ts = _file_mtime_iso(path)
+    session_stem = path.stem.strip() or ("wechat_export" if source_norm == "wechat" else "document")
+    role, project, session_id, default_title = _source_meta(
+        source_norm, session_stem, local_original=local_original
+    )
+
+    records: list[ParsedRecord] = []
+    seen_ids: dict[str, int] = {}
+    skipped_items = 0
+
+    for locator, line_no, raw_text, item_title in located_items:
+        cleaned_raw = str(raw_text or "").strip()
+        if not cleaned_raw:
+            skipped_items += 1
+            continue
+        if source_norm == "wechat" and _is_wechat_noise_message(cleaned_raw):
+            skipped_items += 1
+            continue
+        digest = _short_digest(locator, cleaned_raw, length=8)
+        event_id = _dedup_event_id(f"{source_norm}:{path_key}:{fmt_tag}:{locator}:{digest}", seen_ids)
+        title_display = (
+            _apply_redaction(item_title, local_original=local_original) if item_title else default_title
+        )
+        records.append(
+            ParsedRecord(
+                source=source_norm,
+                event_id=event_id,
+                text=_apply_redaction(cleaned_raw, local_original=local_original),
+                source_file=source_file,
+                byte_start=0,
+                byte_end=len(raw),
+                raw_sha256=file_sha,
+                line_start=line_no,
+                line_end=line_no,
+                project=project,
+                timestamp=fallback_ts,
+                session_id=session_id,
+                role=role,
+                plugin=source_norm,
+                title=title_display,
             )
-        return ParseResult(records=records, offset=len(raw_bytes), line_number=len(paragraphs))
+        )
 
-    def _extract_docx(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
-        """纯 Python 标准库解析 Word (.docx) 段落文本并自动隐私脱敏。"""
-        import io
-        import xml.etree.ElementTree as ET
-        import zipfile
+    return ParseResult(
+        records=records,
+        offset=len(raw),
+        line_number=len(located_items),
+        detected_source=classification["suggested_source"],
+        classification_confidence=classification["confidence"],
+        total_items=len(located_items),
+        skipped_items=skipped_items,
+    )
 
-        paragraphs: list[str] = []
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-                if "word/document.xml" not in zf.namelist():
-                    return ParseResult(records=[], offset=len(raw_bytes), line_number=0)
-                xml_data = zf.read("word/document.xml")
-            root = ET.fromstring(xml_data)
-            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-            for p in root.findall(".//w:p", ns):
-                runs = [t.text for t in p.findall(".//w:t", ns) if t.text]
-                line = "".join(runs).strip()
-                if line:
-                    paragraphs.append(line)
-        except Exception:
-            return ParseResult(records=[], offset=len(raw_bytes), line_number=0, invalid_lines=1)
-        return self._emit_office_paragraphs(file_path, raw_bytes, "docx", paragraphs)
 
-    def _extract_xlsx(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
-        """纯 Python 标准库解析 Excel (.xlsx) 单元格文本并按行汇总。"""
-        import io
-        import xml.etree.ElementTree as ET
-        import zipfile
+def _xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
-        rows_out: list[str] = []
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-                names = zf.namelist()
-                shared: list[str] = []
-                if "xl/sharedStrings.xml" in names:
-                    sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-                    for si in sroot.iter():
-                        if si.tag.endswith("}si") or si.tag == "si":
-                            parts = [t.text for t in si.iter() if (t.tag.endswith("}t") or t.tag == "t") and t.text]
-                            shared.append("".join(parts))
 
-                sheet_files = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
-                for sf in sheet_files:
-                    root = ET.fromstring(zf.read(sf))
-                    for row in root.iter():
-                        if not (row.tag.endswith("}row") or row.tag == "row"):
+def _parse_export_docx(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    classification: dict[str, Any],
+) -> ParseResult:
+    """纯 Python 标准库解析 Word (.docx) 段落与表格（严格基于传入 raw 字节）。"""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    located: list[tuple[str, int, str, str | None]] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            if "word/document.xml" not in zf.namelist():
+                return ParseResult(
+                    records=[],
+                    offset=len(raw),
+                    line_number=0,
+                    invalid_lines=1,
+                    error_code="corrupt_file",
+                    error_message="DOCX 缺少 word/document.xml，文件可能损坏",
+                    detected_source=classification["suggested_source"],
+                    classification_confidence=classification["confidence"],
+                )
+            xml_data = zf.read("word/document.xml")
+        root = ET.fromstring(xml_data)
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError, ValueError) as exc:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message=f"DOCX 解析失败（文件损坏或格式无效）: {exc}",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    body = next((el for el in root.iter() if _xml_local_name(el.tag) == "body"), root)
+    para_idx = 0
+    tbl_idx = 0
+    seq_no = 0
+
+    def _extract_p_text(p_el: ET.Element) -> str:
+        parts: list[str] = []
+        for node in p_el.iter():
+            lname = _xml_local_name(node.tag)
+            if lname == "t" and node.text:
+                parts.append(node.text)
+            elif lname == "tab":
+                parts.append("\t")
+            elif lname in ("br", "cr"):
+                parts.append("\n")
+        return "".join(parts).strip()
+
+    for child in list(body):
+        lname = _xml_local_name(child.tag)
+        if lname == "p":
+            txt = _extract_p_text(child)
+            if txt:
+                para_idx += 1
+                seq_no += 1
+                located.append((f"p{para_idx}", seq_no, txt, None))
+        elif lname == "tbl":
+            tbl_idx += 1
+            row_idx = 0
+            for tr in child:
+                if _xml_local_name(tr.tag) != "tr":
+                    continue
+                row_idx += 1
+                cell_texts: list[str] = []
+                for tc in tr:
+                    if _xml_local_name(tc.tag) != "tc":
+                        continue
+                    p_texts = [
+                        _extract_p_text(p_el)
+                        for p_el in tc.iter()
+                        if _xml_local_name(p_el.tag) == "p"
+                    ]
+                    joined_cell = " ".join(t for t in p_texts if t).strip()
+                    if joined_cell:
+                        cell_texts.append(joined_cell)
+                if cell_texts:
+                    seq_no += 1
+                    located.append((f"t{tbl_idx}:r{row_idx}", seq_no, " | ".join(cell_texts), None))
+
+    return _emit_located_items(
+        path,
+        raw,
+        source_norm,
+        "docx",
+        located,
+        local_original=local_original,
+        classification=classification,
+    )
+
+
+def _parse_export_xlsx(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    classification: dict[str, Any],
+) -> ParseResult:
+    """纯 Python 标准库解析 Excel (.xlsx)，兼容完整办公软件导出与最小 XML。"""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    located: list[tuple[str, int, str, str | None]] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = set(zf.namelist())
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in names:
+                sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in sroot:
+                    if _xml_local_name(si.tag) == "si":
+                        parts = [
+                            t.text
+                            for t in si.iter()
+                            if _xml_local_name(t.tag) == "t" and t.text
+                        ]
+                        shared.append("".join(parts))
+
+            # 优先读取 workbook.xml + _rels/workbook.xml.rels 获取真实工作表名与顺序
+            sheets: list[tuple[str, str]] = []
+            if "xl/workbook.xml" in names:
+                rel_map: dict[str, str] = {}
+                if "xl/_rels/workbook.xml.rels" in names:
+                    rroot = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+                    for rel in rroot.iter():
+                        if _xml_local_name(rel.tag) == "Relationship":
+                            rid = rel.attrib.get("Id", "")
+                            target = rel.attrib.get("Target", "")
+                            if rid and target:
+                                norm_target = target.lstrip("/")
+                                if not norm_target.startswith("xl/"):
+                                    norm_target = f"xl/{norm_target}"
+                                rel_map[rid] = norm_target
+                wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+                for sh in wb_root.iter():
+                    if _xml_local_name(sh.tag) == "sheet":
+                        sh_name = sh.attrib.get("name", "").strip()
+                        rid = ""
+                        for ak, av in sh.attrib.items():
+                            if ak.endswith("}id"):
+                                rid = av
+                                break
+                        if not rid:
+                            rid = sh.attrib.get("id", "")
+                        target_path = rel_map.get(rid, "")
+                        if target_path in names:
+                            sheets.append((sh_name or Path(target_path).stem, target_path))
+
+            if not sheets:
+                sheet_files = sorted(
+                    n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+                )
+                sheets = [(Path(sf).stem, sf) for sf in sheet_files]
+
+            if not sheets:
+                return ParseResult(
+                    records=[],
+                    offset=len(raw),
+                    line_number=0,
+                    invalid_lines=1,
+                    error_code="corrupt_file",
+                    error_message="XLSX 缺少工作表 XML，文件可能损坏",
+                    detected_source=classification["suggested_source"],
+                    classification_confidence=classification["confidence"],
+                )
+
+            seq_no = 0
+            for sheet_idx, (sheet_name, sf) in enumerate(sheets, start=1):
+                root = ET.fromstring(zf.read(sf))
+                row_fallback = 0
+                for row in root.iter():
+                    if _xml_local_name(row.tag) != "row":
+                        continue
+                    row_fallback += 1
+                    row_attr = row.attrib.get("r", "")
+                    row_no = int(row_attr) if row_attr.isdigit() else row_fallback
+                    vals: list[str] = []
+                    for cell in row:
+                        if _xml_local_name(cell.tag) != "c":
                             continue
-                        vals: list[str] = []
-                        for cell in row:
-                            if not (cell.tag.endswith("}c") or cell.tag == "c"):
-                                continue
-                            ctype = cell.attrib.get("t", "")
-                            txt = ""
-                            if ctype == "inlineStr":
-                                txt = "".join(t.text for t in cell.iter() if (t.tag.endswith("}t") or t.tag == "t") and t.text)
-                            else:
-                                v_el = next((ch for ch in cell if ch.tag.endswith("}v") or ch.tag == "v"), None)
-                                if v_el is not None and v_el.text:
-                                    if ctype == "s":
-                                        try:
-                                            txt = shared[int(v_el.text)]
-                                        except (ValueError, IndexError):
-                                            txt = v_el.text
-                                    else:
+                        ctype = cell.attrib.get("t", "")
+                        txt = ""
+                        if ctype == "inlineStr":
+                            txt = "".join(
+                                t.text
+                                for t in cell.iter()
+                                if _xml_local_name(t.tag) == "t" and t.text
+                            )
+                        else:
+                            v_el = next((ch for ch in cell if _xml_local_name(ch.tag) == "v"), None)
+                            if v_el is not None and v_el.text is not None:
+                                if ctype == "s":
+                                    try:
+                                        txt = shared[int(v_el.text)]
+                                    except (ValueError, IndexError):
                                         txt = v_el.text
-                            txt = txt.strip()
-                            if txt:
-                                vals.append(txt)
-                        if vals:
-                            rows_out.append(" | ".join(vals))
-        except Exception:
-            return ParseResult(records=[], offset=len(raw_bytes), line_number=0, invalid_lines=1)
-        return self._emit_office_paragraphs(file_path, raw_bytes, "xlsx", rows_out)
+                                elif ctype == "b":
+                                    txt = "TRUE" if v_el.text.strip() == "1" else "FALSE"
+                                else:
+                                    txt = v_el.text
+                        txt = txt.strip()
+                        if txt:
+                            vals.append(txt)
+                    if vals:
+                        seq_no += 1
+                        title_hint = f"{path.stem}/{sheet_name}" if sheet_name else None
+                        located.append((f"s{sheet_idx}:r{row_no}", seq_no, " | ".join(vals), title_hint))
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError, ValueError) as exc:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message=f"XLSX 解析失败（文件损坏或格式无效）: {exc}",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
 
-    def _extract_pptx(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
-        """纯 Python 标准库解析 PowerPoint (.pptx) 每页幻灯片正文。"""
-        import io
-        import xml.etree.ElementTree as ET
-        import zipfile
+    return _emit_located_items(
+        path,
+        raw,
+        source_norm,
+        "xlsx",
+        located,
+        local_original=local_original,
+        classification=classification,
+    )
 
-        slides_out: list[str] = []
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+
+def _parse_export_pptx(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    classification: dict[str, Any],
+) -> ParseResult:
+    """纯 Python 标准库解析 PowerPoint (.pptx)，支持幻灯片顺序、文本框与表格。"""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    located: list[tuple[str, int, str, str | None]] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = set(zf.namelist())
+            slide_files: list[str] = []
+            if "ppt/presentation.xml" in names and "ppt/_rels/presentation.xml.rels" in names:
+                rel_map: dict[str, str] = {}
+                rroot = ET.fromstring(zf.read("ppt/_rels/presentation.xml.rels"))
+                for rel in rroot.iter():
+                    if _xml_local_name(rel.tag) == "Relationship":
+                        rid = rel.attrib.get("Id", "")
+                        target = rel.attrib.get("Target", "")
+                        if rid and target:
+                            norm_target = target.lstrip("/")
+                            if not norm_target.startswith("ppt/"):
+                                norm_target = f"ppt/{norm_target}"
+                            rel_map[rid] = norm_target
+                proot = ET.fromstring(zf.read("ppt/presentation.xml"))
+                for sld_id in proot.iter():
+                    if _xml_local_name(sld_id.tag) == "sldId":
+                        rid = ""
+                        for ak, av in sld_id.attrib.items():
+                            if ak.endswith("}id"):
+                                rid = av
+                                break
+                        if not rid:
+                            rid = sld_id.attrib.get("id", "")
+                        target_path = rel_map.get(rid, "")
+                        if target_path in names and target_path not in slide_files:
+                            slide_files.append(target_path)
+
+            if not slide_files:
                 slide_files = sorted(
-                    (n for n in zf.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
+                    (n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
                     key=lambda x: int(re.sub(r"\D+", "", x) or "0"),
                 )
-                for idx, sf in enumerate(slide_files, start=1):
-                    root = ET.fromstring(zf.read(sf))
-                    texts = [el.text.strip() for el in root.iter() if (el.tag.endswith("}t") or el.tag == "t") and el.text and el.text.strip()]
-                    if texts:
-                        slides_out.append(f"[第{idx}页] " + " ".join(texts))
-        except Exception:
-            return ParseResult(records=[], offset=len(raw_bytes), line_number=0, invalid_lines=1)
-        return self._emit_office_paragraphs(file_path, raw_bytes, "pptx", slides_out)
 
-    def _extract_doc_or_rtf(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
-        """使用 macOS 原生 /usr/bin/textutil 只读提取 .doc / .rtf 正文文本。"""
-        import subprocess
+            if not slide_files:
+                return ParseResult(
+                    records=[],
+                    offset=len(raw),
+                    line_number=0,
+                    invalid_lines=1,
+                    error_code="corrupt_file",
+                    error_message="PPTX 缺少幻灯片 XML，文件可能损坏",
+                    detected_source=classification["suggested_source"],
+                    classification_confidence=classification["confidence"],
+                )
 
-        text = ""
-        try:
+            for idx, sf in enumerate(slide_files, start=1):
+                root = ET.fromstring(zf.read(sf))
+                chunks: list[str] = []
+                for p_el in root.iter():
+                    if _xml_local_name(p_el.tag) == "p":
+                        runs = [
+                            el.text
+                            for el in p_el.iter()
+                            if _xml_local_name(el.tag) == "t" and el.text
+                        ]
+                        line = "".join(runs).strip()
+                        if line:
+                            chunks.append(line)
+                if not chunks:
+                    chunks = [
+                        el.text.strip()
+                        for el in root.iter()
+                        if _xml_local_name(el.tag) == "t" and el.text and el.text.strip()
+                    ]
+                if chunks:
+                    located.append((f"slide{idx}", idx, f"[第{idx}页] " + " ".join(chunks), None))
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError, ValueError) as exc:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message=f"PPTX 解析失败（文件损坏或格式无效）: {exc}",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    return _emit_located_items(
+        path,
+        raw,
+        source_norm,
+        "pptx",
+        located,
+        local_original=local_original,
+        classification=classification,
+    )
+
+
+def _parse_export_doc_or_rtf(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    classification: dict[str, Any],
+) -> ParseResult:
+    """使用 macOS 原生 /usr/bin/textutil 仅读取 raw 的私有临时副本，绝不触碰原路径。"""
+    suffix = path.suffix.lower()
+    if suffix == ".rtf" and not raw.lstrip()[:16].startswith(b"{\\rtf"):
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message="RTF 文件头无效，文件可能损坏",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    text = ""
+    try:
+        with tempfile.TemporaryDirectory(prefix="pdm_textutil_") as tmp_dir:
+            tmp_copy = Path(tmp_dir) / f"input{suffix}"
+            tmp_copy.write_bytes(raw)
+            os.chmod(tmp_copy, 0o600)
             proc = subprocess.run(
-                ["/usr/bin/textutil", "-convert", "txt", "-stdout", str(file_path)],
+                ["/usr/bin/textutil", "-convert", "txt", "-stdout", os.fspath(tmp_copy)],
                 capture_output=True,
                 text=True,
                 timeout=15,
             )
-            if proc.returncode == 0:
-                text = proc.stdout or ""
-        except Exception:
-            return ParseResult(records=[], offset=len(raw_bytes), line_number=0, invalid_lines=1)
-        paras = [line.strip() for line in text.splitlines() if line.strip()]
-        return self._emit_office_paragraphs(file_path, raw_bytes, file_path.suffix.lstrip(".").lower(), paras)
-
-    def _extract_pdf(self, file_path: Path, raw_bytes: bytes) -> ParseResult:
-        """使用 macOS 原生 PDFKit（通过 osascript JXA，零第三方依赖）只读提取 PDF 各页正文。"""
-        import subprocess
-
-        jxa = (
-            "ObjC.import('PDFKit'); ObjC.import('Foundation'); "
-            "function run(argv) { "
-            "var url = $.NSURL.fileURLWithPath(argv[0]); "
-            "var doc = $.PDFDocument.alloc.initWithURL(url); "
-            "if (!doc || doc.isNil()) return ''; "
-            "var n = doc.pageCount; var out = []; "
-            "for (var i = 0; i < n; i++) { "
-            "  var s = ObjC.unwrap(doc.pageAtIndex(i).string) || ''; "
-            "  if (s.trim()) out.push(s.trim()); "
-            "} return out.join('\\n---PAGE---\\n'); }"
+            if proc.returncode != 0:
+                err_detail = (proc.stderr or "").strip() or f"exit={proc.returncode}"
+                return ParseResult(
+                    records=[],
+                    offset=len(raw),
+                    line_number=0,
+                    invalid_lines=1,
+                    error_code="converter_error",
+                    error_message=f"textutil 转换 {suffix} 失败: {err_detail}",
+                    detected_source=classification["suggested_source"],
+                    classification_confidence=classification["confidence"],
+                )
+            text = proc.stdout or ""
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="converter_error",
+            error_message=f"textutil 调用异常: {exc}",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
         )
-        text = ""
-        try:
+
+    paras = [line.strip() for line in text.splitlines() if line.strip()]
+    located = [(f"p{idx}", idx, para, None) for idx, para in enumerate(paras, start=1)]
+    return _emit_located_items(
+        path,
+        raw,
+        source_norm,
+        suffix.lstrip("."),
+        located,
+        local_original=local_original,
+        classification=classification,
+    )
+
+
+def _parse_export_pdf(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    classification: dict[str, Any],
+) -> ParseResult:
+    """使用 macOS 原生 PDFKit（osascript JXA）仅读取 raw 的私有临时副本提取各页正文。"""
+    if b"%PDF-" not in raw[:1024]:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message="PDF 文件头无效（缺少 %PDF- 标识）",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    jxa = (
+        "ObjC.import('PDFKit'); ObjC.import('Foundation'); "
+        "function run(argv) { "
+        "var url = $.NSURL.fileURLWithPath(argv[0]); "
+        "var doc = $.PDFDocument.alloc.initWithURL(url); "
+        "if (!doc || doc.isNil()) return '__PDF_INVALID__'; "
+        "var n = doc.pageCount; var out = []; "
+        "for (var i = 0; i < n; i++) { "
+        "  var s = ObjC.unwrap(doc.pageAtIndex(i).string) || ''; "
+        "  out.push(s.trim()); "
+        "} return out.join('\\n---PAGE---\\n'); }"
+    )
+    text = ""
+    try:
+        with tempfile.TemporaryDirectory(prefix="pdm_pdfkit_") as tmp_dir:
+            tmp_copy = Path(tmp_dir) / "input.pdf"
+            tmp_copy.write_bytes(raw)
+            os.chmod(tmp_copy, 0o600)
             proc = subprocess.run(
-                ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa, str(file_path)],
+                ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa, os.fspath(tmp_copy)],
                 capture_output=True,
                 text=True,
                 timeout=20,
             )
-            if proc.returncode == 0:
-                text = proc.stdout or ""
-        except Exception:
-            return ParseResult(records=[], offset=len(raw_bytes), line_number=0, invalid_lines=1)
-        paras = [p.strip() for p in text.split("\n---PAGE---\n") if p.strip()]
-        return self._emit_office_paragraphs(file_path, raw_bytes, "pdf", paras)
+            if proc.returncode != 0:
+                err_detail = (proc.stderr or "").strip() or f"exit={proc.returncode}"
+                return ParseResult(
+                    records=[],
+                    offset=len(raw),
+                    line_number=0,
+                    invalid_lines=1,
+                    error_code="converter_error",
+                    error_message=f"PDFKit 解析失败: {err_detail}",
+                    detected_source=classification["suggested_source"],
+                    classification_confidence=classification["confidence"],
+                )
+            text = (proc.stdout or "").rstrip("\r\n")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="converter_error",
+            error_message=f"PDFKit 调用异常: {exc}",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    if text == "__PDF_INVALID__":
+        return ParseResult(
+            records=[],
+            offset=len(raw),
+            line_number=0,
+            invalid_lines=1,
+            error_code="corrupt_file",
+            error_message="PDF 文件损坏或无法打开",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    pages = text.split("\n---PAGE---\n") if text else []
+    located = [
+        (f"p{page_no}", page_no, page_txt.strip(), None)
+        for page_no, page_txt in enumerate(pages, start=1)
+        if page_txt.strip()
+    ]
+    return _emit_located_items(
+        path,
+        raw,
+        source_norm,
+        "pdf",
+        located,
+        local_original=local_original,
+        classification=classification,
+    )
+
+
+def _parse_export_jsonl(
+    path: Path,
+    raw: bytes,
+    source_norm: str,
+    *,
+    local_original: bool,
+    timezone_name: str,
+    classification: dict[str, Any],
+) -> ParseResult:
+    """严格按传入 raw 字节解析 JSONL（Codex / Antigravity），输出整文件摘要与路径稳定 ID。"""
+    source_file = os.fspath(path)
+    path_key = _path_identity_key(path)
+    file_sha = compute_sha256(raw)
+    fallback_ts = _file_mtime_iso(path)
+
+    records: list[ParsedRecord] = []
+    seen_ids: dict[str, int] = {}
+    invalid_lines = 0
+    skipped_items = 0
+    session_id: str | None = None
+    session_project: str | None = None
+    session_ts: str | None = None
+    session_cwd: str | None = None
+
+    raw_lines = raw.splitlines()
+    for line_no, raw_line in enumerate(raw_lines, start=1):
+        if not raw_line.strip():
+            continue
+        try:
+            payload = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            invalid_lines += 1
+            continue
+        if not isinstance(payload, dict):
+            invalid_lines += 1
+            continue
+
+        rec_type = payload.get("type")
+        if rec_type == "session_meta":
+            meta = payload.get("payload")
+            if isinstance(meta, dict):
+                if isinstance(meta.get("id"), str) and meta["id"].strip():
+                    session_id = meta["id"].strip()
+                if isinstance(meta.get("cwd"), str) and meta["cwd"].strip():
+                    session_cwd = meta["cwd"].strip()
+                proj = (
+                    meta.get("project")
+                    if isinstance(meta.get("project"), str) and meta["project"].strip()
+                    else _project_from_cwd(session_cwd)
+                )
+                if proj:
+                    session_project = proj
+                ts = meta.get("timestamp") or payload.get("timestamp")
+                if isinstance(ts, str) and ts.strip():
+                    session_ts = _normalize_timestamp(ts, fallback_ts, timezone_name=timezone_name)
+            continue
+
+        raw_text = ""
+        role: str | None = None
+        raw_explicit_id: str | None = None
+        rec_project = session_project
+        rec_ts = session_ts
+        rec_cwd = session_cwd
+        rec_title: str | None = None
+
+        if rec_type == "response_item":
+            inner = payload.get("payload")
+            if not isinstance(inner, dict):
+                skipped_items += 1
+                continue
+            inner_type = str(inner.get("type", "")).lower()
+            if inner_type and inner_type != "message":
+                skipped_items += 1
+                continue
+            role_val = inner.get("role")
+            role = str(role_val).strip() if isinstance(role_val, str) and role_val.strip() else None
+            raw_text = _extract_content_text(inner.get("content"))
+            rid = inner.get("id") or payload.get("id")
+            if isinstance(rid, (str, int)) and str(rid).strip():
+                raw_explicit_id = str(rid).strip()
+            ts_val = payload.get("timestamp")
+            if ts_val:
+                rec_ts = _normalize_timestamp(ts_val, fallback_ts, timezone_name=timezone_name)
+        elif rec_type == "event_msg":
+            inner = payload.get("payload")
+            if not isinstance(inner, dict):
+                skipped_items += 1
+                continue
+            inner_type = str(inner.get("type", "")).lower()
+            if inner_type in ("user_message", "agent_message", "message"):
+                role = "user" if "user" in inner_type else "assistant"
+                raw_text = _extract_content_text(
+                    inner.get("message") or inner.get("text") or inner.get("content")
+                )
+            ts_val = payload.get("timestamp")
+            if ts_val:
+                rec_ts = _normalize_timestamp(ts_val, fallback_ts, timezone_name=timezone_name)
+        else:
+            raw_text = _extract_content_text(
+                payload.get("text")
+                if "text" in payload
+                else (
+                    payload.get("content")
+                    if "content" in payload
+                    else (payload.get("parts") if "parts" in payload else payload.get("message"))
+                )
+            )
+            rid = payload.get("id")
+            if isinstance(rid, (str, int)) and str(rid).strip():
+                raw_explicit_id = str(rid).strip()
+            role_val = payload.get("role")
+            role = str(role_val).strip() if isinstance(role_val, str) and role_val.strip() else None
+            if isinstance(payload.get("cwd"), str) and payload["cwd"].strip():
+                rec_cwd = payload["cwd"].strip()
+            if isinstance(payload.get("title"), str) and payload["title"].strip():
+                rec_title = payload["title"].strip()
+            proj_val = payload.get("project")
+            if isinstance(proj_val, str) and proj_val.strip():
+                rec_project = proj_val.strip()
+            elif rec_cwd:
+                rec_project = _project_from_cwd(rec_cwd) or rec_project
+            ts_val = payload.get("timestamp") or payload.get("created_at") or payload.get("event_time")
+            if ts_val:
+                rec_ts = _normalize_timestamp(ts_val, fallback_ts, timezone_name=timezone_name)
+            sid_val = payload.get("session_id") or payload.get("conversation_id")
+            if isinstance(sid_val, str) and sid_val.strip():
+                session_id = sid_val.strip()
+
+        if not raw_text:
+            skipped_items += 1
+            continue
+
+        if raw_explicit_id:
+            base_id = f"{source_norm}:{path_key}:jsonl:id:{_safe_explicit_id(raw_explicit_id)}"
+        else:
+            digest = _short_digest(str(line_no), raw_text, length=8)
+            base_id = f"{source_norm}:{path_key}:jsonl:L{line_no}:{digest}"
+        event_id = _dedup_event_id(base_id, seen_ids)
+
+        records.append(
+            ParsedRecord(
+                source=source_norm,
+                event_id=event_id,
+                text=_apply_redaction(raw_text, local_original=local_original),
+                source_file=source_file,
+                byte_start=0,
+                byte_end=len(raw),
+                raw_sha256=file_sha,
+                line_start=line_no,
+                line_end=line_no,
+                project=_apply_redaction(rec_project, local_original=local_original) if rec_project else None,
+                timestamp=rec_ts or fallback_ts,
+                session_id=session_id,
+                role=role,
+                plugin=source_norm,
+                cwd=rec_cwd,
+                title=_apply_redaction(rec_title, local_original=local_original) if rec_title else None,
+            )
+        )
+
+    return ParseResult(
+        records=records,
+        offset=len(raw),
+        line_number=len(raw_lines),
+        invalid_lines=invalid_lines,
+        detected_source=classification["suggested_source"],
+        classification_confidence=classification["confidence"],
+        total_items=len(records) + skipped_items + invalid_lines,
+        skipped_items=skipped_items,
+    )
+
+
+def parse_export(
+    path: Path,
+    raw: bytes,
+    source: str,
+    *,
+    local_original: bool = False,
+    timezone_name: str = "",
+) -> ParseResult:
+    """严格按传入的 raw 字节解析单文件并生成带路径稳定 ID 的单条记录。
+
+    约定：
+    - 绝不重新从磁盘读取 path；外部转换器（textutil / PDFKit）仅读取 raw 的私有临时副本。
+    - 每条记录的 source_file 严格等于 str(path)，byte_start=0，byte_end=len(raw)，raw_sha256=整文件摘要。
+    - event_id 包含来源、路径摘要与消息标识，local_original=False 与 local_original=True 产生完全相同的 ID。
+    - 默认 local_original=False（全字段脱敏）；仅本机单条原文查看传入 local_original=True。
+    """
+    p = Path(path)
+    source_norm = normalize_source_key(source) or "documents"
+    classification = classify_export_source(p, raw)
+
+    if not raw:
+        return ParseResult(
+            records=[],
+            offset=0,
+            line_number=0,
+            error_code="empty_file",
+            error_message="文件内容为空",
+            detected_source=classification["suggested_source"],
+            classification_confidence=classification["confidence"],
+        )
+
+    suffix = p.suffix.lower()
+    if suffix == ".jsonl":
+        return _parse_export_jsonl(
+            p,
+            raw,
+            source_norm,
+            local_original=local_original,
+            timezone_name=timezone_name,
+            classification=classification,
+        )
+    if suffix == ".docx":
+        return _parse_export_docx(
+            p, raw, source_norm, local_original=local_original, classification=classification
+        )
+    if suffix == ".xlsx":
+        return _parse_export_xlsx(
+            p, raw, source_norm, local_original=local_original, classification=classification
+        )
+    if suffix == ".pptx":
+        return _parse_export_pptx(
+            p, raw, source_norm, local_original=local_original, classification=classification
+        )
+    if suffix in (".doc", ".rtf"):
+        return _parse_export_doc_or_rtf(
+            p, raw, source_norm, local_original=local_original, classification=classification
+        )
+    if suffix == ".pdf":
+        return _parse_export_pdf(
+            p, raw, source_norm, local_original=local_original, classification=classification
+        )
+    if suffix == ".json":
+        return _parse_export_json(
+            p,
+            raw,
+            source_norm,
+            local_original=local_original,
+            timezone_name=timezone_name,
+            classification=classification,
+        )
+    if suffix == ".csv":
+        return _parse_export_csv(
+            p,
+            raw,
+            source_norm,
+            local_original=local_original,
+            timezone_name=timezone_name,
+            classification=classification,
+        )
+    if suffix in (".md", ".markdown"):
+        return _parse_export_markdown(
+            p,
+            raw,
+            source_norm,
+            local_original=local_original,
+            timezone_name=timezone_name,
+            classification=classification,
+        )
+    if suffix in (".html", ".htm"):
+        return _parse_export_html(
+            p,
+            raw,
+            source_norm,
+            local_original=local_original,
+            timezone_name=timezone_name,
+            classification=classification,
+        )
+    if suffix == ".txt":
+        return _parse_export_txt(
+            p,
+            raw,
+            source_norm,
+            local_original=local_original,
+            timezone_name=timezone_name,
+            classification=classification,
+        )
+
+    return ParseResult(
+        records=[],
+        offset=len(raw),
+        line_number=0,
+        invalid_lines=1,
+        error_code="unsupported_format",
+        error_message=f"不支持的文件格式: {suffix or '(无扩展名)'}",
+        detected_source=classification["suggested_source"],
+        classification_confidence=classification["confidence"],
+    )
+
+
+class WeChatSourcePlugin(ReadOnlySourcePlugin):
+    """M8/M8.1 微信导出聊天记录只读导入插件（绝不触碰微信加密数据库）。
+
+    支持用户主动导出的聊天记录及常见附件格式（.json/.csv/.txt/.html/.htm/.md/.markdown/.docx/.doc/.pdf/.xlsx/.pptx/.rtf），
+    默认严格脱敏，所有解析与外部转换均基于已读字节的隔离副本。
+    """
+
+    name = "wechat"
+    display_name = "微信导出记录（只读）"
+    supported_extensions = _SUPPORTED_EXPORT_EXTENSIONS
+    supports_byte_resume = False
+
+    def can_handle(self, file_path: Path) -> bool:
+        suffix = file_path.suffix.lower()
+        if suffix not in self.supported_extensions:
+            return False
+        lower_name = file_path.name.lower()
+        if lower_name.startswith(".") or lower_name.endswith(".tmp"):
+            return False
+        if suffix == ".json" and lower_name in _PROJECT_CONFIG_JSON_NAMES:
+            return False
+        try:
+            if file_path.is_symlink():
+                return False
+        except OSError:
+            return False
+        return True
+
+    def can_handle_file(self, file_path: Path) -> bool:
+        """兼容旧调用名。"""
+        return self.can_handle(file_path)
 
     def extract_records(
         self,
@@ -1375,33 +2963,91 @@ class WeChatSourcePlugin(ReadOnlySourcePlugin):
         start_line: int = 0,
     ) -> ParseResult:
         try:
+            if file_path.is_symlink():
+                return ParseResult(
+                    records=[],
+                    offset=start_offset,
+                    line_number=start_line,
+                    invalid_lines=1,
+                    error_code="symlink_skipped",
+                    error_message="默认跳过符号链接文件",
+                )
             raw_bytes = file_path.read_bytes()
-        except OSError:
-            return ParseResult(records=[], offset=start_offset, line_number=start_line)
+        except OSError as exc:
+            return ParseResult(
+                records=[],
+                offset=start_offset,
+                line_number=start_line,
+                invalid_lines=1,
+                error_code="read_error",
+                error_message=f"无法读取文件: {exc}",
+            )
         if not raw_bytes:
-            return ParseResult(records=[], offset=0, line_number=0)
+            return ParseResult(records=[], offset=0, line_number=0, error_code="empty_file", error_message="文件内容为空")
+        return parse_export(file_path, raw_bytes, self.name, local_original=False)
 
+
+class DocumentsSourcePlugin(ReadOnlySourcePlugin):
+    """M8.1 普通文档独立只读导入插件（与微信聊天记录明确区分）。
+
+    支持 11 种常见资料格式（.docx/.doc/.pdf/.xlsx/.pptx/.rtf/.md/.markdown/.txt/.csv/.html/.htm/.json），
+    默认严格脱敏，保留段落/表格/页/幻灯片定位与路径稳定 ID。
+    """
+
+    name = "documents"
+    display_name = "普通文档（只读）"
+    supported_extensions = _SUPPORTED_EXPORT_EXTENSIONS
+    supports_byte_resume = False
+
+    def can_handle(self, file_path: Path) -> bool:
         suffix = file_path.suffix.lower()
-        if suffix == ".docx":
-            return self._extract_docx(file_path, raw_bytes)
-        if suffix == ".xlsx":
-            return self._extract_xlsx(file_path, raw_bytes)
-        if suffix == ".pptx":
-            return self._extract_pptx(file_path, raw_bytes)
-        if suffix in (".doc", ".rtf"):
-            return self._extract_doc_or_rtf(file_path, raw_bytes)
-        if suffix == ".pdf":
-            return self._extract_pdf(file_path, raw_bytes)
-        if suffix == ".json":
-            return self._extract_json(file_path, raw_bytes)
-        if suffix == ".csv":
-            return self._extract_csv(file_path, raw_bytes)
-        if suffix in (".html", ".htm"):
-            return self._extract_html(file_path, raw_bytes)
-        return self._extract_txt(file_path, raw_bytes)
+        if suffix not in self.supported_extensions:
+            return False
+        lower_name = file_path.name.lower()
+        if lower_name.startswith(".") or lower_name.endswith(".tmp"):
+            return False
+        if suffix == ".json" and lower_name in _PROJECT_CONFIG_JSON_NAMES:
+            return False
+        try:
+            if file_path.is_symlink():
+                return False
+        except OSError:
+            return False
+        return True
+
+    def extract_records(
+        self,
+        file_path: Path,
+        start_offset: int = 0,
+        start_line: int = 0,
+    ) -> ParseResult:
+        try:
+            if file_path.is_symlink():
+                return ParseResult(
+                    records=[],
+                    offset=start_offset,
+                    line_number=start_line,
+                    invalid_lines=1,
+                    error_code="symlink_skipped",
+                    error_message="默认跳过符号链接文件",
+                )
+            raw_bytes = file_path.read_bytes()
+        except OSError as exc:
+            return ParseResult(
+                records=[],
+                offset=start_offset,
+                line_number=start_line,
+                invalid_lines=1,
+                error_code="read_error",
+                error_message=f"无法读取文件: {exc}",
+            )
+        if not raw_bytes:
+            return ParseResult(records=[], offset=0, line_number=0, error_code="empty_file", error_message="文件内容为空")
+        return parse_export(file_path, raw_bytes, self.name, local_original=False)
 
 
 # 注册内置插件
 register_plugin(CodexSourcePlugin())
 register_plugin(AntigravitySourcePlugin())
 register_plugin(WeChatSourcePlugin())
+register_plugin(DocumentsSourcePlugin())

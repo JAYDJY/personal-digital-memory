@@ -277,6 +277,14 @@ def _init_cloud_db(conn: sqlite3.Connection) -> None:
         """
     )
     q_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cloud_archive_queue)").fetchall()}
+    if "provider_settings" not in cfg_cols:
+        with conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            if "provider_settings" not in {r[1] for r in conn.execute("PRAGMA table_info(cloud_archive_config)")}:
+                conn.execute("ALTER TABLE cloud_archive_config ADD COLUMN provider_settings TEXT NOT NULL DEFAULT '{}'")
+                conn.execute("UPDATE cloud_archives SET verified=0, verified_at=NULL")
+                conn.execute("UPDATE cloud_archive_queue SET status='cancelled', reason='legacy_reconfirm' WHERE status IN ('queued','uploading')")
     if "target_provider" not in q_cols:
         conn.execute("ALTER TABLE cloud_archive_queue ADD COLUMN target_provider TEXT NOT NULL DEFAULT ''")
     conn.execute(
@@ -905,6 +913,7 @@ def _effective_config_for_provider(base_cfg: dict[str, Any], target_provider: st
     elif tp == "local_rclone":
         eff["remote_name"] = "local_archive"
         eff["remote_path"] = DEFAULT_REMOTE_PATH
+    eff.update(base_cfg.get("provider_settings", {}).get(tp, {}))
     return eff
 
 
@@ -925,11 +934,16 @@ def normalize_cloud_archive_config(raw: dict[str, Any] | None) -> dict[str, Any]
             f"不支持的云盘适配器：{provider}（可选：{', '.join(_ADAPTER_REGISTRY.keys())}）"
         )
 
-    remote_name = str(payload.get("remote_name") or DEFAULT_REMOTE_NAME).strip().rstrip(":")
+    settings = {}
+    for name, values in (payload.get("provider_settings") or {}).items():
+        if name in _ADAPTER_REGISTRY and isinstance(values, dict):
+            settings[name] = {k:str(values[k]).strip() for k in ("remote_name","remote_path") if values.get(k)}
+    defaults = _effective_config_for_provider({"provider_settings": settings}, provider)
+    remote_name = str(payload.get("remote_name") or defaults.get("remote_name") or DEFAULT_REMOTE_NAME).strip().rstrip(":")
     if not remote_name:
         remote_name = DEFAULT_REMOTE_NAME
 
-    remote_path = str(payload.get("remote_path") or DEFAULT_REMOTE_PATH).strip()
+    remote_path = str(payload.get("remote_path") or defaults.get("remote_path") or DEFAULT_REMOTE_PATH).strip()
     if not remote_path:
         remote_path = DEFAULT_REMOTE_PATH
 
@@ -939,7 +953,9 @@ def normalize_cloud_archive_config(raw: dict[str, Any] | None) -> dict[str, Any]
         threshold = DEFAULT_LOW_BATTERY_THRESHOLD
     threshold = max(5, min(threshold, 95))
 
+    settings[provider] = dict(remote_name=remote_name, remote_path=remote_path)
     return {
+        "provider_settings": settings,
         "enabled": bool(payload.get("enabled", False)),
         "provider": provider,
         "remote_name": remote_name,
@@ -962,6 +978,7 @@ def load_cloud_archive_config(db_path: str | os.PathLike[str]) -> dict[str, Any]
     try:
         with closing(sqlite3.connect(db_file)) as conn:
             cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cloud_archive_config)").fetchall()}
+            extra = conn.execute("SELECT provider_settings FROM cloud_archive_config WHERE id=1").fetchone() if "provider_settings" in cols else None
             if "sync_targets" in cols:
                 row = conn.execute(
                     """
@@ -1005,6 +1022,7 @@ def load_cloud_archive_config(db_path: str | os.PathLike[str]) -> dict[str, Any]
 
     return normalize_cloud_archive_config(
         {
+            "provider_settings": json.loads(extra[0]) if extra else {},
             "enabled": bool(row[0]),
             "provider": row[1],
             "remote_name": row[2],
@@ -1042,8 +1060,13 @@ def save_cloud_archive_config(
     stripped_sensitive = _contains_sensitive_key(incoming)
     safe_incoming = {k: v for k, v in incoming.items() if k not in stripped_sensitive}
 
+    old = load_cloud_archive_config(db_file)
+    safe_incoming["provider_settings"] = {**old.get("provider_settings",{}), **(safe_incoming.get("provider_settings") or {})}
     if merge_existing:
-        merged = dict(load_cloud_archive_config(db_file))
+        merged = dict(old)
+        if safe_incoming.get("provider",old["provider"]) != old["provider"]:
+            merged.pop("remote_name",None)
+            merged.pop("remote_path",None)
         for k in (
             "enabled",
             "provider",
@@ -1054,7 +1077,7 @@ def save_cloud_archive_config(
             "only_on_ac_power",
             "pause_on_low_battery",
             "low_battery_threshold",
-            "sync_targets",
+            "sync_targets", "provider_settings",
         ):
             if k in safe_incoming:
                 merged[k] = safe_incoming[k]
@@ -1062,7 +1085,7 @@ def save_cloud_archive_config(
     else:
         normalized = normalize_cloud_archive_config(safe_incoming)
 
-    now = _now_iso()
+    now = datetime.now(timezone.utc).isoformat()
     normalized["updated_at"] = now
 
     with closing(sqlite3.connect(db_file)) as conn, conn:
@@ -1103,6 +1126,14 @@ def save_cloud_archive_config(
                 now,
             ),
         )
+        conn.execute("UPDATE cloud_archive_config SET provider_settings=? WHERE id=1", (json.dumps(normalized["provider_settings"]),))
+        for row in conn.execute("SELECT queue_id,target_provider,file_path FROM cloud_archive_queue WHERE status IN ('queued','uploading')").fetchall():
+            qid, target, path = row
+            if not _target_allowed(normalized, target, path, conn) or _destination(old,target) != _destination(normalized,target):
+                conn.execute("UPDATE cloud_archive_queue SET status='cancelled',reason='authorization_revoked',updated_at=? WHERE queue_id=?", (now,qid))
+        for provider in old.get("provider_settings",{}):
+            if _destination(old,provider) != _destination(normalized,provider):
+                conn.execute("UPDATE cloud_archives SET verified=0,verified_at=NULL WHERE remote_provider=?", (provider,))
         conn.commit()
     return normalized
 
@@ -1253,10 +1284,20 @@ def evaluate_upload_conditions(
     }
 
 
+def _destination(cfg, target):
+    effective = _effective_config_for_provider(cfg,target)
+    return effective.get("remote_name"), effective.get("remote_path")
+
+
+def _target_allowed(cfg, target, path, conn):
+    return (target in (cfg.get("sync_targets") or [cfg["provider"]])
+            and _is_version_upload_allowed(cfg,path,conn=conn)[0])
+
+
 def _is_version_upload_allowed(
     config: dict[str, Any],
     file_path: str,
-    project: str | None = None,
+    project: str | None = None, *, conn=None,
 ) -> tuple[bool, str]:
     """校验该版本是否位于用户明确授权的云上传目录或项目白名单中（采集与上传彻底分离）。"""
     if not config.get("enabled", False):
@@ -1267,10 +1308,21 @@ def _is_version_upload_allowed(
     if not allowed_dirs and not allowed_projects:
         return False, "未配置任何允许上传的目录或项目白名单（allowed_upload_dirs / allowed_upload_projects 均为空），已拒绝上传。"
 
-    if project and allowed_projects:
-        proj_norm = project.strip().lower()
-        if any(p.strip().lower() == proj_norm for p in allowed_projects):
+    try:
+        target = Path(file_path).expanduser().resolve()
+        if Path(file_path).expanduser().absolute() != target and not str(file_path).startswith(("/tmp/", "/var/")):
+            return False, "路径已发生变化"
+    except (RuntimeError,OSError):
+        return False, "无法确认文件路径"
+    # 项目名由被归档版本推导，客户端传入的标签不能授权。
+    for label in allowed_projects:
+        if label == str(target.parent) or label == f"{target.parent.name}@{target.parent}":
             return True, "matched_allowed_project"
+        if label == target.parent.name and conn is not None:
+            roots = {Path(r[0]).resolve().parent for r in conn.execute("SELECT DISTINCT file_path FROM file_versions")
+                     if Path(r[0]).parent.name == label}
+            if roots == {target.parent}:
+                return True, "matched_allowed_project"
 
     if file_path and allowed_dirs:
         try:
@@ -1341,6 +1393,29 @@ def _run_cloud_restic(
     if extra_env:
         env.update(extra_env)
 
+    # 释放/验证时不能复用常驻代理中可能已经过期的快照目录或元数据。
+    fresh = bool(config.get("_fresh_restore"))
+    if fresh and isinstance(adapter, (BaiduCloudAdapter, QuarkCloudAdapter)):
+        import threading
+        remote = adapter.resolve_remote_path(config, repo_root)
+        if isinstance(adapter, QuarkCloudAdapter):
+            client = quark_netdisk.QuarkNetdiskClient(quark_netdisk.resolve_auth_file(repo_root=repo_root))
+            proxy = quark_netdisk.QuarkResticServer(client, remote)
+        else:
+            client = baidu_netdisk.BaiduNetdiskClient(baidu_netdisk.resolve_oauth_file(repo_root=repo_root))
+            proxy = baidu_netdisk.BaiduResticServer(client, remote)
+        with proxy.create_http_server("127.0.0.1", 0) as server:
+            worker = threading.Thread(target=server.serve_forever, args=(0.05,),daemon=True)
+            worker.start()
+            try:
+                clean = {k:v for k,v in env.items() if k.lower() not in ("http_proxy","https_proxy","all_proxy")}
+                clean["RESTIC_REPOSITORY"] = f"rest:http://127.0.0.1:{server.server_port}/"
+                return subprocess.run(_wrap_efficiency_cmd([str(tools["restic_bin"]),*args]),
+                                      cwd=cwd or repo_root, env=clean, capture_output=True, text=True, timeout=timeout)
+            finally:
+                server.shutdown()
+                worker.join()
+
     # M7-4 百度网盘：纯 Python OpenAPI + 本机 127.0.0.1 Restic REST 适配代理（无需 Rclone）
     if isinstance(adapter, BaiduCloudAdapter):
         oauth_path = baidu_netdisk.resolve_oauth_file(repo_root=repo_root)
@@ -1397,7 +1472,7 @@ def _run_cloud_restic(
     # 性能优化：真实 Google Drive 远端优先走本机常驻元数据缓存代理（cloud_proxy.py），
     # 复用 HTTP/2 连接与 /config /keys /index /snapshots 内存缓存，将单次取回/同步从 ~10s 压到 ~1.5s。
     proxy_repo: str | None = None
-    if isinstance(adapter, GDriveRcloneAdapter) and remote_uri.startswith("rclone:"):
+    if not fresh and isinstance(adapter, GDriveRcloneAdapter) and remote_uri.startswith("rclone:"):
         try:
             try:
                 import cloud_proxy as _cp
@@ -1526,10 +1601,7 @@ def _upload_version_to_cloud_repo(
 ) -> dict[str, Any]:
     """将单个已捕获版本安全归档到独立远端 Restic+Rclone 仓库。
 
-    安全策略：
-    - 绝不直接同步正在写入的本地仓库目录；
-    - 本地版本若为 Restic 快照且仍存在，优先通过 `restic copy` 跨独立仓库复制该指定快照；
-    - 若为 local_cas 或无法直接 copy，则先提取到隔离临时目录并做 SHA-256 核对，再 `restic backup` 写入远端独立仓库。
+    快照可能包含已撤权或索引已清理的其他文件，只备份从历史版本提取的单一文件。
     """
     adapter = get_cloud_adapter(config.get("provider"))
     if not adapter.supported:
@@ -1549,134 +1621,86 @@ def _upload_version_to_cloud_repo(
     cloud_snapshot_id: str | None = None
     remote_rel_path: str | None = staged_rel_path
 
-    # 策略 1：本地 Restic 仓库 -> 远端独立 Restic 仓库，使用官方 `restic copy` 复制单个快照（复用本地缓存提速）
-    local_restic_repo = repo_root / "restic_repo"
-    if local_backend == "restic" and (local_restic_repo / "config").is_file():
-        local_pw = version_store._ensure_repo_password(repo_root)
-        copy_proc = _run_cloud_restic(
+    source_was_cold = False
+    with tempfile.TemporaryDirectory(prefix="pdm_cloud_stage_") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        try:
+            extracted = version_store._extract_version_to_temp(
+                version_row,
+                repo_root=repo_root,
+                tmp_dir=tmp_dir,
+                restic_bin=restic_bin or tools.get("restic_bin"),
+            )
+        except Exception as local_exc:
+            # 跨云直传补齐：本地热副本已释放为 cold_cloud 时，自动从另一朵已归档云盘拉取原文并补传至当前目标云
+            other_copies = conn.execute(
+                "SELECT * FROM cloud_archives WHERE version_id = ? AND remote_provider != ? ORDER BY verified DESC, uploaded_at DESC",
+                (version_id, adapter.provider_key),
+            ).fetchall()
+            if not other_copies:
+                raise local_exc
+            source_was_cold = all(int(r["local_released"] or 0) == 1 for r in other_copies)
+            extracted, _ = _extract_with_failover(
+                other_copies,
+                config=config,
+                tools=tools,
+                repo_root=repo_root,
+                tmp_dir=tmp_dir / "cross_cloud_src",
+            )
+        actual_sha, actual_size = _sha256_file(extracted)
+        if actual_sha != expected_sha256 or actual_size != expected_size:
+            raise ValueError(
+                f"上传前本地版本 SHA-256 校验失败，已中止上传（期望={expected_sha256}，实际={actual_sha}）"
+            )
+
+        upload_root = tmp_dir / "payload"
+        upload_root.mkdir(parents=True, exist_ok=True)
+        safe_name = file_name.replace("/", "_").replace("\0", "_")
+        staged_target = upload_root / safe_name
+        shutil.copyfile(extracted, staged_target)
+        remote_rel_path = safe_name
+
+        check = config.get("_check_queue")
+        if check:
+            check()
+        backup_proc = _run_cloud_restic(
             tools,
             adapter,
             config,
             repo_root,
-            ["--retry-lock", "30s", "copy", local_snapshot_id],
-            extra_env={
-                "RESTIC_FROM_REPOSITORY": str(local_restic_repo),
-                "RESTIC_FROM_PASSWORD": local_pw,
-            },
+            [
+                "--no-cache",
+                "backup",
+                "--force",
+                "--json",
+                "--tag",
+                "pdm_cloud",
+                "--tag",
+                f"ver:{version_id}",
+                "--tag",
+                f"sha:{expected_sha256[:12]}",
+                "--", safe_name,
+            ],
+            cwd=upload_root,
         )
-        if copy_proc.returncode == 0:
-            # 优先直接从 restic copy 输出解析新快照 ID（如 "snapshot 44bd60ba saved"），免去一次多余的远程 snapshots 往返
-            m_saved = re.search(r"snapshot\s+([0-9a-f]{8,64})\s+saved", copy_proc.stdout or "", re.IGNORECASE)
-            if m_saved:
-                cloud_snapshot_id = m_saved.group(1)
-            else:
-                snaps_proc = _run_cloud_restic(
-                    tools,
-                    adapter,
-                    config,
-                    repo_root,
-                    ["--no-lock", "snapshots", "--json"],
-                )
-                if snaps_proc.returncode == 0 and (snaps_proc.stdout or "").strip():
-                    try:
-                        snaps = json.loads(snaps_proc.stdout)
-                    except json.JSONDecodeError:
-                        snaps = []
-                    if isinstance(snaps, list):
-                        for snap in reversed(snaps):
-                            if not isinstance(snap, dict):
-                                continue
-                            orig = str(snap.get("original") or "")
-                            sid = str(snap.get("id") or "")
-                            if orig == local_snapshot_id or sid == local_snapshot_id:
-                                cloud_snapshot_id = sid
-                                break
-        else:
+        if backup_proc.returncode != 0:
             err_txt = _sanitize_error_text(
-                copy_proc.stderr or copy_proc.stdout, [cloud_pw, local_pw]
+                backup_proc.stderr or backup_proc.stdout, [cloud_pw]
             )
             if _looks_like_network_error(err_txt):
                 raise ConnectionError(f"远端网络中断：{err_txt}")
+            raise RuntimeError(f"远端 Restic 上传失败：{err_txt}")
 
-    # 策略 2：local_cas 或 restic copy 未返回独立 snapshot_id -> 隔离提取（若本地热副本已释放，则自动跨云从已有云端副本拉取）并校验 SHA-256 后独立 backup 到远端
-    source_was_cold = False
-    if not cloud_snapshot_id:
-        with tempfile.TemporaryDirectory(prefix="pdm_cloud_stage_") as tmp_str:
-            tmp_dir = Path(tmp_str)
+        for line in (backup_proc.stdout or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
             try:
-                extracted = version_store._extract_version_to_temp(
-                    version_row,
-                    repo_root=repo_root,
-                    tmp_dir=tmp_dir,
-                    restic_bin=restic_bin or tools.get("restic_bin"),
-                )
-            except Exception as local_exc:
-                # 跨云直传补齐：本地热副本已释放为 cold_cloud 时，自动从另一朵已归档云盘拉取原文并补传至当前目标云
-                other_copies = conn.execute(
-                    "SELECT * FROM cloud_archives WHERE version_id = ? AND remote_provider != ? ORDER BY verified DESC, uploaded_at DESC",
-                    (version_id, adapter.provider_key),
-                ).fetchall()
-                if not other_copies:
-                    raise local_exc
-                source_was_cold = all(int(r["local_released"] or 0) == 1 for r in other_copies)
-                extracted, _ = _extract_with_failover(
-                    other_copies,
-                    config=config,
-                    tools=tools,
-                    repo_root=repo_root,
-                    tmp_dir=tmp_dir / "cross_cloud_src",
-                )
-            actual_sha, actual_size = _sha256_file(extracted)
-            if actual_sha != expected_sha256 or actual_size != expected_size:
-                raise ValueError(
-                    f"上传前本地版本 SHA-256 校验失败，已中止上传（期望={expected_sha256}，实际={actual_sha}）"
-                )
-
-            upload_root = tmp_dir / "payload"
-            upload_root.mkdir(parents=True, exist_ok=True)
-            safe_name = file_name.replace("/", "_").replace("\0", "_")
-            staged_target = upload_root / safe_name
-            shutil.copyfile(extracted, staged_target)
-            remote_rel_path = safe_name
-
-            backup_proc = _run_cloud_restic(
-                tools,
-                adapter,
-                config,
-                repo_root,
-                [
-                    "--no-cache",
-                    "backup",
-                    "--force",
-                    "--json",
-                    "--tag",
-                    "pdm_cloud",
-                    "--tag",
-                    f"ver:{version_id}",
-                    "--tag",
-                    f"sha:{expected_sha256[:12]}",
-                    safe_name,
-                ],
-                cwd=upload_root,
-            )
-            if backup_proc.returncode != 0:
-                err_txt = _sanitize_error_text(
-                    backup_proc.stderr or backup_proc.stdout, [cloud_pw]
-                )
-                if _looks_like_network_error(err_txt):
-                    raise ConnectionError(f"远端网络中断：{err_txt}")
-                raise RuntimeError(f"远端 Restic 上传失败：{err_txt}")
-
-            for line in (backup_proc.stdout or "").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(obj, dict) and obj.get("snapshot_id"):
-                    cloud_snapshot_id = str(obj["snapshot_id"])
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and obj.get("snapshot_id"):
+                cloud_snapshot_id = str(obj["snapshot_id"])
 
     if not cloud_snapshot_id:
         raise RuntimeError("云端 Restic 上传完成但未获取到有效的 cloud_snapshot_id")
@@ -1826,7 +1850,10 @@ def enqueue_cloud_archive(
             raise ValueError(f"未找到指定版本记录：{vid}")
 
         file_path = str(ver_row["file_path"])
-        allowed, allow_msg = _is_version_upload_allowed(cfg, file_path, project=project)
+        project = Path(file_path).resolve().parent.name
+        allowed, allow_msg = _is_version_upload_allowed(cfg, file_path, conn=conn)
+        if cfg.get("sync_targets") and cfg["provider"] not in cfg["sync_targets"]:
+            allowed, allow_msg = False, "当前网盘不在同步目标中"
         if not allowed:
             return {
                 "ok": False,
@@ -1847,8 +1874,8 @@ def enqueue_cloud_archive(
 
         # 去重：若已在队列中等待，则更新等待原因而不重复入队
         existing = conn.execute(
-            "SELECT queue_id, status, attempts FROM cloud_archive_queue WHERE version_id = ? AND status IN ('queued', 'uploading') LIMIT 1",
-            (vid,),
+            "SELECT queue_id, status, attempts FROM cloud_archive_queue WHERE version_id = ? AND target_provider=? AND status IN ('queued', 'uploading') LIMIT 1",
+            (vid,cfg["provider"]),
         ).fetchone()
 
         now = _now_iso()
@@ -1872,6 +1899,7 @@ def enqueue_cloud_archive(
                 """,
                 (queue_id, vid, file_path, project, defer_reason, now, now),
             )
+            conn.execute("UPDATE cloud_archive_queue SET target_provider=? WHERE queue_id=?", (cfg["provider"],queue_id))
             deduped = False
         conn.commit()
 
@@ -1988,7 +2016,7 @@ def enqueue_whitelisted_versions(
         for r in all_versions:
             vid = str(r["version_id"])
             fpath = str(r["file_path"])
-            allowed, _ = _is_version_upload_allowed(cfg, fpath, project=None)
+            allowed, _ = _is_version_upload_allowed(cfg, fpath, conn=conn)
             if not allowed:
                 continue
             for tp in targets:
@@ -2045,6 +2073,8 @@ def process_archive_queue(
     with closing(sqlite3.connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
+        revoked = [dict(r) for r in conn.execute("SELECT queue_id, version_id, file_path, reason FROM cloud_archive_queue WHERE status='cancelled' AND reason='authorization_revoked' AND completed_at IS NULL")]
+        conn.execute("UPDATE cloud_archive_queue SET completed_at=? WHERE status='cancelled' AND completed_at IS NULL", (_now_iso(),))
         # 自动恢复因上次进程异常中断/超时遗留超过 3 分钟的僵尸 uploading 行回 queued
         conn.execute(
             """
@@ -2134,7 +2164,7 @@ def process_archive_queue(
         return {
             "ok": True,
             "paused": False,
-            "reason": "queue_empty",
+            "reason": "queue_empty", "skipped": revoked, "skipped_count": len(revoked),
             "message": "当前没有待上传的云归档队列任务。",
             "power_status": pwr,
             "uploaded_count": 0,
@@ -2171,7 +2201,7 @@ def process_archive_queue(
     repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
 
     uploaded: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = revoked
     errors: list[dict[str, Any]] = []
     deferred_count = 0
 
@@ -2201,11 +2231,9 @@ def process_archive_queue(
 
             # 上传前逐条按当前最新授权白名单复核：若用户已撤权或清空/移除白名单，坚决跳过且不新增远端快照
             current_cfg = load_cloud_archive_config(db_file)
-            allowed, allow_msg = _is_version_upload_allowed(
-                current_cfg,
-                str(ver_row["file_path"]),
-                project=str(q_project) if isinstance(q_project, str) and q_project.strip() else None,
-            )
+            target = qrow["target_provider"]
+            allowed = _target_allowed(current_cfg, target, ver_row["file_path"], conn)
+            allow_msg = "目标网盘或文件已撤权，已取消"
             if not allowed:
                 revoked_at = _now_iso()
                 with conn:
@@ -2232,19 +2260,26 @@ def process_archive_queue(
 
             now = _now_iso()
             with conn:
-                conn.execute(
-                    "UPDATE cloud_archive_queue SET status = 'uploading', attempts = attempts + 1, updated_at = ? WHERE queue_id = ?",
-                    (now, qid),
+                claimed = conn.execute(
+                    "UPDATE cloud_archive_queue SET status='uploading',attempts=attempts+1,updated_at=? WHERE queue_id=? AND status='queued' AND attempts=?",
+                    (now, qid, qrow["attempts"]),
                 )
+                if not claimed.rowcount:
+                    continue
                 conn.commit()
 
             try:
-                row_target_provider = ""
-                try:
-                    row_target_provider = str(qrow["target_provider"] or "").strip().lower()
-                except (KeyError, IndexError):
-                    row_target_provider = ""
-                eff_cfg = _effective_config_for_provider(current_cfg, row_target_provider or str(current_cfg.get("provider") or DEFAULT_PROVIDER))
+                eff_cfg = _effective_config_for_provider(current_cfg, target)
+
+                def check_queue():
+                    latest = load_cloud_archive_config(db_file)
+                    if (not _target_allowed(latest, target, ver_row["file_path"], conn)
+                            or _destination(latest,target) != _destination(current_cfg,target)
+                            or not conn.execute("SELECT 1 FROM cloud_archive_queue WHERE queue_id=? AND status='uploading' AND attempts=?", (qid,qrow["attempts"]+1)).fetchone()):
+                        raise PermissionError("授权或任务已变更，停止发送。已传输部分可能留在远端。")
+
+                check_queue()
+                eff_cfg["_check_queue"] = check_queue
                 with conn:
                     item = _upload_version_to_cloud_repo(
                         conn,
@@ -2260,7 +2295,7 @@ def process_archive_queue(
                         UPDATE cloud_archive_queue
                         SET status = 'completed', reason = 'uploaded', last_error = NULL,
                             updated_at = ?, completed_at = ?
-                        WHERE queue_id = ?
+                        WHERE queue_id = ? AND status='uploading'
                         """,
                         (done_at, done_at, qid),
                     )
@@ -2273,7 +2308,7 @@ def process_archive_queue(
                         """
                         UPDATE cloud_archive_queue
                         SET status = 'queued', reason = 'network_offline', last_error = ?, updated_at = ?
-                        WHERE queue_id = ?
+                        WHERE queue_id = ? AND status='uploading'
                         """,
                         (err_msg, _now_iso(), qid),
                     )
@@ -2290,7 +2325,7 @@ def process_archive_queue(
                         """
                         UPDATE cloud_archive_queue
                         SET status = ?, reason = ?, last_error = ?, updated_at = ?
-                        WHERE queue_id = ?
+                        WHERE queue_id = ? AND status='uploading'
                         """,
                         (new_status, new_reason, err_msg, _now_iso(), qid),
                     )
@@ -2345,23 +2380,27 @@ def list_cloud_archives(
             params.append(storage_tier.strip())
 
         total_row = conn.execute(
-            f"SELECT COUNT(*) FROM cloud_archives ca {where}",
+            f"SELECT COUNT(DISTINCT ca.version_id) FROM cloud_archives ca {where}",
             params,
         ).fetchone()
         total = int(total_row[0]) if total_row else 0
 
         rows = conn.execute(
             f"""
-            SELECT ca.*, fv.version_num, fv.captured_at
-            FROM cloud_archives ca
+            WITH page AS (
+                SELECT ca.version_id, MAX(ca.uploaded_at) AS latest
+                FROM cloud_archives ca {where}
+                GROUP BY ca.version_id ORDER BY latest DESC, ca.version_id LIMIT ? OFFSET ?
+            )
+            SELECT ca.*, fv.version_num, fv.captured_at FROM page
+            JOIN cloud_archives ca ON ca.version_id = page.version_id
             LEFT JOIN file_versions fv ON fv.version_id = ca.version_id
-            {where}
-            ORDER BY ca.uploaded_at DESC
-            LIMIT ? OFFSET ?
+            ORDER BY page.latest DESC, page.version_id, ca.remote_provider
             """,
             [*params, limit, offset],
         ).fetchall()
 
+        queued_count = conn.execute("SELECT COUNT(*) FROM cloud_archive_queue WHERE status IN ('queued','uploading')").fetchone()[0]
         q_rows = conn.execute(
             """
             SELECT queue_id, version_id, file_path, project, status, reason,
@@ -2384,6 +2423,7 @@ def list_cloud_archives(
                 "version_id": vid,
                 "file_path": str(r["file_path"]),
                 "file_name": str(r["file_name"]),
+                "project": Path(r["file_path"]).parent.name,
                 "version_num": int(r["version_num"]) if r["version_num"] is not None else None,
                 "captured_at": r["captured_at"],
                 "local_snapshot_id": r["local_snapshot_id"],
@@ -2413,12 +2453,15 @@ def list_cloud_archives(
                 entry["storage_tier"] = "synced_both"
                 entry["local_released"] = False
 
+        grouped[vid].setdefault("provider_checks", {})[prov] = bool(r["verified"] and r["verified_at"])
+        grouped[vid].setdefault("provider_errors", {})[prov] = r["last_error"] or ""
+        grouped[vid]["verified"] = any(grouped[vid]["provider_checks"].values())
+
     archives = [grouped[vid] for vid in order_ids]
     queue = [dict(r) for r in q_rows]
-    queued_count = sum(1 for item in queue if item.get("status") == "queued")
     return {
         "ok": True,
-        "total": len(archives),
+        "total": total,
         "archives": archives,
         "queue": queue,
         "queued_count": queued_count,
@@ -2473,7 +2516,7 @@ def _extract_cloud_snapshot_to_temp(
         adapter,
         effective_cfg,
         repo_root,
-        ["--no-lock", "restore", cloud_snapshot_id, "--target", str(restore_root)],
+        ["--no-cache", "--no-lock", "restore", cloud_snapshot_id, "--target", str(restore_root)],
     )
     if proc.returncode != 0:
         err = _sanitize_error_text(proc.stderr or proc.stdout, [cloud_pw])
@@ -2481,10 +2524,10 @@ def _extract_cloud_snapshot_to_temp(
 
     if isinstance(staged_rel, str) and staged_rel.strip():
         exact = restore_root / staged_rel.lstrip("/")
-        if exact.is_file():
+        if exact.is_file() and exact.resolve().is_relative_to(restore_root.resolve()) and not exact.is_symlink():
             return exact
 
-    candidates = [p for p in restore_root.rglob("*") if p.is_file()]
+    candidates = [p for p in restore_root.rglob("*") if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(restore_root.resolve())]
     if len(candidates) == 1:
         return candidates[0]
     for cand in candidates:
@@ -2497,6 +2540,7 @@ def verify_cloud_archive(
     db_path: str | os.PathLike[str],
     version_id: str,
     *,
+    provider: str | None = None,
     restic_bin: str | None = None,
     rclone_bin: str | None = None,
 ) -> dict[str, Any]:
@@ -2515,80 +2559,42 @@ def verify_cloud_archive(
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
         row = conn.execute(
-            "SELECT * FROM cloud_archives WHERE version_id = ?",
-            (vid,),
+            "SELECT * FROM cloud_archives WHERE version_id=? AND (? IS NULL OR remote_provider=?) "
+            "ORDER BY (remote_provider=?) DESC, uploaded_at DESC, remote_provider LIMIT 1",
+            (vid, provider, provider, cfg.get("provider")),
         ).fetchone()
         if row is None:
-            raise ValueError(f"版本 {vid} 尚未归档至云端")
-
-        expected_sha256 = str(row["sha256"])
-        expected_size = int(row["size_bytes"])
-
+            raise ValueError("找不到该网盘上的版本")
+        original = conn.execute("SELECT sha256,size_bytes FROM file_versions WHERE version_id=?", (vid,)).fetchone()
+        identity = tuple(row[k] for k in ("version_id","remote_provider","remote_repo","cloud_snapshot_id","uploaded_at","sha256","size_bytes"))
+        error = None
+        actual = None
         try:
-            with tempfile.TemporaryDirectory(prefix="pdm_cloud_verify_") as tmp_str:
-                extracted = _extract_cloud_snapshot_to_temp(
-                    row,
-                    config=cfg,
-                    tools=tools,
-                    repo_root=repo_root,
-                    tmp_dir=Path(tmp_str),
-                )
-                actual_sha, actual_size = _sha256_file(extracted)
-                if actual_sha != expected_sha256 or actual_size != expected_size:
-                    err_msg = f"云端回读 SHA-256 校验不匹配（期望={expected_sha256}，实际={actual_sha}）"
-                    with conn:
-                        conn.execute(
-                            "UPDATE cloud_archives SET verified = 0, verified_at = NULL, last_error = ? WHERE version_id = ?",
-                            (err_msg, vid),
-                        )
-                        conn.commit()
-                    return {
-                        "ok": False,
-                        "verified": False,
-                        "sha256_verified": False,
-                        "version_id": vid,
-                        "cloud_snapshot_id": str(row["cloud_snapshot_id"]),
-                        "expected_sha256": expected_sha256,
-                        "actual_sha256": actual_sha,
-                        "error": err_msg,
-                    }
-
-            verified_at = _now_iso()
-            with conn:
-                conn.execute(
-                    "UPDATE cloud_archives SET verified = 1, verified_at = ?, last_error = NULL WHERE version_id = ?",
-                    (verified_at, vid),
-                )
-                conn.commit()
-            return {
-                "ok": True,
-                "verified": True,
-                "sha256_verified": True,
-                "version_id": vid,
-                "cloud_snapshot_id": str(row["cloud_snapshot_id"]),
-                "remote_provider": str(row["remote_provider"]),
-                "storage_tier": str(row["storage_tier"]),
-                "expected_sha256": expected_sha256,
-                "actual_sha256": actual_sha,
-                "size_bytes": actual_size,
-                "verified_at": verified_at,
-            }
+            if not original or tuple(original) != (row["sha256"], row["size_bytes"]):
+                raise ValueError("云端索引与本地历史摘要不一致")
+            with tempfile.TemporaryDirectory(prefix="pdm_cloud_verify_") as tmp:
+                recovered = _extract_cloud_snapshot_to_temp(row, config=dict(cfg,_fresh_restore=True), tools=tools,
+                                                             repo_root=repo_root, tmp_dir=Path(tmp))
+                actual = _sha256_file(recovered)
+                if actual != tuple(original):
+                    raise ValueError("云端回读 SHA-256 或大小不符")
         except Exception as exc:
-            err_msg = _sanitize_error_text(str(exc))
-            with conn:
-                conn.execute(
-                    "UPDATE cloud_archives SET verified = 0, verified_at = NULL, last_error = ? WHERE version_id = ?",
-                    (err_msg, vid),
-                )
-                conn.commit()
-            return {
-                "ok": False,
-                "verified": False,
-                "sha256_verified": False,
-                "version_id": vid,
-                "cloud_snapshot_id": str(row["cloud_snapshot_id"]),
-                "error": err_msg,
-            }
+            error = _sanitize_error_text(str(exc)) or "云端回读失败"
+        verified_at = datetime.now(timezone.utc).isoformat() if not error else None
+        with conn:
+            changed = conn.execute("""
+                UPDATE cloud_archives SET verified=?, verified_at=?, last_error=?
+                WHERE version_id=? AND remote_provider=? AND remote_repo=? AND cloud_snapshot_id=?
+                AND uploaded_at=? AND sha256=? AND size_bytes=? AND verified_at IS ?
+            """, (int(not error), verified_at, error, *identity, row["verified_at"])).rowcount
+        if not changed:
+            error = "副本已变更，请重新核验"
+        return dict(ok=not error, verified=not error, sha256_verified=not error, version_id=vid,
+                    cloud_snapshot_id=row["cloud_snapshot_id"], remote_provider=row["remote_provider"],
+                    storage_tier=row["storage_tier"], expected_sha256=row["sha256"],
+                    actual_sha256=actual[0] if actual else None, size_bytes=row["size_bytes"],
+                    verified_at=verified_at if not error else None, message=error or "已回读并核对摘要和大小",
+                    error=error)
 
 
 def release_local_hot_copy(
@@ -2660,19 +2666,28 @@ def release_local_hot_copy(
                 "released_at": arch["released_at"],
             }
 
-        cloud_snapshot_id = str(arch["cloud_snapshot_id"] or "")
-        # 性能优化：凡已通过完整回读 SHA-256 校验（verified=1）且 cloud_snapshot_id 有效的版本，
-        # 释放本地热副本不再重复发起远程 snapshots 往返，直接纯本地释放，实测 < 0.8 秒完成。
-        if not cloud_snapshot_id:
-            return {
-                "ok": False,
-                "released": False,
-                "version_id": vid,
-                "storage_tier": str(arch["storage_tier"]),
-                "verified": False,
-                "reason": "cloud_snapshot_missing",
-                "message": "缺少云端快照标识，已中止释放。",
-            }
+        # 只信本次实际还原的副本。持有写锁之前完成所有网络操作。
+        current = conn.execute("SELECT * FROM file_versions WHERE version_id=?", (vid,)).fetchone()
+        if not current:
+            return dict(ok=False, released=False, reason="missing_version", message="本地索引缺失")
+        providers = conn.execute("SELECT remote_provider FROM cloud_archives WHERE version_id=? ORDER BY verified DESC,remote_provider", (vid,)).fetchall()
+        receipt = None
+        for candidate in providers:
+            try:
+                receipt = verify_cloud_archive(db_file, vid, provider=candidate[0], restic_bin=restic_bin, rclone_bin=rclone_bin)
+            except (ValueError, OSError, sqlite3.Error):
+                continue
+            if receipt["ok"]:
+                break
+        if not receipt or not receipt["ok"]:
+            return dict(ok=False, released=False, reason="fresh_verify_failed", message="没有副本通过本次回读，已保留本地版本")
+        conn.execute("BEGIN IMMEDIATE")
+        arch = conn.execute("""SELECT * FROM cloud_archives WHERE version_id=? AND remote_provider=?
+            AND cloud_snapshot_id=? AND verified=1 AND verified_at=? AND local_released=0""",
+            (vid,receipt["remote_provider"],receipt["cloud_snapshot_id"],receipt["verified_at"])).fetchone()
+        if not arch or current != conn.execute("SELECT * FROM file_versions WHERE version_id=?", (vid,)).fetchone() or cfg != load_cloud_archive_config(db_file) or watch_cfg != version_store.load_watch_config(db_file):
+            return dict(ok=False, released=False, reason="state_changed", message="配置或副本已变化，请重新确认")
+        cloud_snapshot_id = arch["cloud_snapshot_id"]
 
         # 执行本地热副本释放（保留 SQLite file_versions 与 cloud_archives 索引）
         ver_row = conn.execute(
@@ -2681,7 +2696,8 @@ def release_local_hot_copy(
         ).fetchone()
         local_backend = str(ver_row["backend"]) if ver_row else str(arch["local_backend"] or "")
         local_snapshot_id = str(ver_row["snapshot_id"]) if ver_row else str(arch["local_snapshot_id"] or "")
-        freed_detail = "local_metadata_updated"
+        freed_detail = "shared_snapshot_retained"
+        freed_bytes = 0
 
         if local_backend == "restic" and local_snapshot_id:
             # 确认没有其他未释放的本地版本共用该 snapshot_id
@@ -2731,7 +2747,7 @@ def release_local_hot_copy(
                             "message": "后台队列正在同步本地版本仓，请等待几秒后再点「安全释放本地热副本」。",
                         }
                     raise RuntimeError(f"释放本地 Restic 快照 {local_snapshot_id} 失败：{err}")
-                freed_detail = f"restic_forget_prune:{local_snapshot_id}"
+                freed_detail = f"restic_forget_pending_prune:{local_snapshot_id}"
 
         elif local_backend == "local_cas":
             sha_hex = str(arch["sha256"])
@@ -2747,7 +2763,10 @@ def release_local_hot_copy(
             ref_count = int(other_refs[0]) if other_refs else 0
             obj_path = repo_root / "local_cas" / "objects" / sha_hex[:2] / sha_hex
             if ref_count == 0 and obj_path.is_file():
+                object_stat = obj_path.stat()
                 obj_path.unlink()
+                if object_stat.st_nlink == 1:
+                    freed_bytes = object_stat.st_blocks * 512
                 freed_detail = f"local_cas_unlinked:{sha_hex}"
 
         released_at = _now_iso()
@@ -2755,14 +2774,13 @@ def release_local_hot_copy(
             conn.execute(
                 """
                 UPDATE cloud_archives
-                SET storage_tier = 'cold_cloud', local_released = 1, released_at = ?, last_error = NULL
+                SET storage_tier = 'cold_cloud', local_released = 1, released_at = ?
                 WHERE version_id = ?
                 """,
                 (released_at, vid),
             )
             conn.commit()
 
-    freed_bytes = int(arch["size_bytes"] or 0)
     return {
         "ok": True,
         "released": True,
@@ -2774,7 +2792,10 @@ def release_local_hot_copy(
         "released_at": released_at,
         "local_index_preserved": True,
         "freed_bytes": freed_bytes,
-        "released_bytes": freed_bytes,
+        "released_bytes": int(arch["size_bytes"]),
+        "pending_reclaim": freed_detail.startswith("restic_forget"),
+        "redundancy_warning": True,
+        "message": "本次仅确认一份云端副本可恢复，冗余不足。已转冷，实际回收以仓库清理为准。",
         "freed_detail": freed_detail,
     }
 
@@ -2848,6 +2869,8 @@ def _extract_with_failover(
                 repo_root=repo_root,
                 tmp_dir=sub_tmp,
             )
+            if _sha256_file(extracted) != (str(row["sha256"]), int(row["size_bytes"])):
+                raise ValueError("该副本内容或长度不符，尝试其他副本")
             return extracted, row
         except Exception as exc:
             last_exc = exc
@@ -2971,8 +2994,16 @@ def retrieve_from_cloud(
         dest.parent.mkdir(parents=True, exist_ok=True)
         stage_dest = dest.parent / f".pdm_cloud_retrieve_{uuid.uuid4().hex[:10]}.tmp"
         try:
-            shutil.copyfile(extracted, stage_dest)
-            os.replace(stage_dest, dest)
+            with stage_dest.open("xb") as stream:
+                os.fchmod(stream.fileno(),0o600)
+                with extracted.open("rb") as src:
+                    shutil.copyfileobj(src,stream)
+            if _sha256_file(stage_dest) != (expected_sha256,expected_size):
+                raise ValueError("暂存内容不符，已保留目标文件")
+            if allow_overwrite and pre_restore_backup:
+                os.replace(stage_dest, dest)
+            else:
+                os.link(stage_dest, dest)
         finally:
             if stage_dest.exists():
                 try:
@@ -3185,7 +3216,17 @@ def configure_quark_netdisk(
     watch_cfg = version_store.load_watch_config(db_file)
     repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
     auth_path = quark_netdisk.resolve_auth_file(repo_root=repo_root, db_path=db_file)
-    return quark_netdisk.configure_quark_cookie(auth_path, cookie, verify=verify)
+    result = quark_netdisk.configure_quark_cookie(auth_path, cookie, verify=verify)
+    if result.get("verified"):
+        _invalidate_account(db_file,"quark")
+    return result
+
+
+def _invalidate_account(db_file,provider):
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        _init_cloud_db(conn)
+        conn.execute("UPDATE cloud_archives SET verified=0,verified_at=NULL WHERE remote_provider=?", (provider,))
+        conn.execute("UPDATE cloud_archive_queue SET status='cancelled',reason='account_changed' WHERE target_provider=? AND status IN ('queued','uploading')",(provider,))
 
 
 def clear_quark_auth(db_path: str | os.PathLike[str]) -> dict[str, Any]:
@@ -3195,6 +3236,7 @@ def clear_quark_auth(db_path: str | os.PathLike[str]) -> dict[str, Any]:
     repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
     auth_path = quark_netdisk.resolve_auth_file(repo_root=repo_root, db_path=db_file)
     quark_netdisk.clear_auth_credentials(auth_path)
+    _invalidate_account(db_file,"quark")
     return {"ok": True, **quark_netdisk.public_auth_status(auth_path), "message": "已清除夸克网盘授权凭据。"}
 
 

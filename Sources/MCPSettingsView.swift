@@ -102,7 +102,7 @@ public final class MCPSettingsView: NSView {
         // 顶部安全提示
         let banner = makeCardBox(fillColor: NSColor.systemPurple.withAlphaComponent(0.08))
         let bannerLbl = NSTextField(
-            wrappingLabelWithString: "只读跨工具共享边界：MCP 共享默认关闭。开启后仅向客户端开放下方勾选白名单内的项目只读检索与原文 SHA-256 证据追溯，绝不暴露未勾选项目，也绝不允许外部写入或修改本地库。"
+            wrappingLabelWithString: "只读与始终脱敏边界：MCP 共享默认关闭。开启后仅向客户端开放下方勾选白名单内的项目只读检索与证据追溯，返回内容始终脱敏，绝不暴露未脱敏敏感信息或未勾选项目，也绝不允许外部写入或修改本地库。"
         )
         bannerLbl.font = NSFont.systemFont(ofSize: 12)
         embed(bannerLbl, in: banner)

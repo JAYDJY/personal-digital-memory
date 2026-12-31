@@ -40,24 +40,35 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from build_demo import ensure_demo_db  # noqa: E402
-import activity_store  # noqa: E402
-import cloud_archive  # noqa: E402
+# A search launches a short-lived interpreter. Do not load network drivers
+# or their HTTP servers until an action actually needs them.
+class _DeferredModule:
+    def __init__(self, name: str):
+        self.name = name
+
+    def __getattr__(self, attr: str) -> Any:
+        import importlib
+        return getattr(importlib.import_module(self.name), attr)
+
+
+activity_store = _DeferredModule("activity_store")
+cloud_archive = _DeferredModule("cloud_archive")
 import collector  # noqa: E402
 import model_budget  # noqa: E402
 import offline  # noqa: E402
-import smart_review  # noqa: E402
+smart_review = _DeferredModule("smart_review")
 from source_plugins import list_plugins, normalize_source_key  # noqa: E402
-import tier_search  # noqa: E402
+tier_search = _DeferredModule("tier_search")
 import version_diff  # noqa: E402
 import version_store  # noqa: E402
-import workflow_timeline  # noqa: E402
+workflow_timeline = _DeferredModule("workflow_timeline")
 
 KNOWN_SUBCOMMANDS: frozenset[str] = frozenset(
     {
         "search",
         "query",
         "capabilities",
-        "import_sources",
+        "import_sources", "preview_import", "count_records",
         "list_config",
         "save_config",
         "clear_records",
@@ -284,6 +295,7 @@ def _lookup_record_file_meta(db_path: Path, uid: str) -> dict[str, str | None]:
     try:
         with closing(sqlite3.connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
+            collector.filter_visible_events(conn)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
             sel_cwd = "cwd" if "cwd" in cols else "NULL AS cwd"
             sel_sid = "session_id" if "session_id" in cols else "NULL AS session_id"
@@ -360,6 +372,13 @@ def run_bridge(
         }
 
     out = _normalize_response(result, include_ui_meta=include_ui_meta)
+    if include_ui_meta and out.get("status") == "FOUND" and out.get("ids"):
+        source, _, event_id = out["ids"][0].partition(":")
+        if source in collector.EXPORTS:
+            trace = collector.trace_event(resolved_db,source,event_id,local_original=True)
+            if not trace.valid:
+                return _normalize_response({},include_ui_meta=True)
+            out["quote"] = trace.event_text
     if include_ui_meta and out.get("ids"):
         meta = _lookup_record_file_meta(resolved_db, out["ids"][0])
         out["source_file"] = meta["source_file"]
@@ -408,6 +427,8 @@ def _save_config_response(
             merged["authorized_dirs"] = incoming["authorized_dirs"]
         if "excluded_dirs" in incoming:
             merged["excluded_dirs"] = incoming["excluded_dirs"]
+        if "timezone_name" in incoming:
+            merged["timezone_name"] = incoming["timezone_name"]
         target_cfg = merged
     else:
         target_cfg = incoming
@@ -806,16 +827,20 @@ def _preview_file_version_response(db_path: str | Path, body: dict[str, Any]) ->
         raise ValueError("preview_file_version 需要提供 file_path、version_id、content_base64 或 content")
 
     res = version_diff.preview_file_version(data, fname, max_chars=max_chars)
+    # Only a GUI session owns and cleans Quick Look files. CLI previews
+    # return the parsed representation without persisting a plaintext copy.
+    preview_dir = os.environ.get("PDM_PREVIEW_DIR")
+    if not preview_dir:
+        return {"command": "preview_file_version", "action": "preview_file_version",
+                "preview_file_path": None, **res}
     preview_file_path: str | None = None
     try:
         # 写入独立只读临时预览文件（保留原始扩展名），供 macOS 原生 QuickLook (QLPreviewView) 原版渲染（含 Excel 颜色/Sheet 标签与 Word/PDF 排版）
-        ql_dir = Path(tempfile.gettempdir()) / "pdm_ql_preview"
-        ql_dir.mkdir(parents=True, exist_ok=True)
-        sha_prefix = hashlib.sha256(data).hexdigest()[:16]
-        safe_fname = os.path.basename(fname or "preview.bin").replace("/", "_").replace("\0", "_")
-        ql_file = ql_dir / f"{sha_prefix}_{safe_fname}"
-        if not ql_file.is_file() or ql_file.stat().st_size != len(data):
-            ql_file.write_bytes(data)
+        ql_dir = Path(tempfile.mkdtemp(prefix="pdm-preview-",dir=preview_dir))
+        ql_file = ql_dir / ("preview" + Path(fname or "preview.bin").suffix)
+        with ql_file.open("xb") as handle:
+            os.fchmod(handle.fileno(),0o600)
+            handle.write(data)
         preview_file_path = str(ql_file)
     except Exception:
         preview_file_path = None
@@ -829,12 +854,24 @@ def _preview_file_version_response(db_path: str | Path, body: dict[str, Any]) ->
 
 def _diff_file_versions_response(db_path: str | Path, body: dict[str, Any]) -> dict[str, Any]:
     explicit_name = body.get("filename") if isinstance(body.get("filename"), str) and body["filename"].strip() else None
-    old_bytes, old_fname, old_mtime = _resolve_diff_side(
-        db_path, body, side="old", default_filename=explicit_name
-    )
-    new_bytes, new_fname, new_mtime = _resolve_diff_side(
-        db_path, body, side="new", default_filename=explicit_name or old_fname
-    )
+    if body.get("old_version_id") and body.get("new_version_id"):
+        # Independent SQLite reads and private extraction directories. Keep both
+        # integrity checks; only the two reads of immutable versions overlap.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            old = pool.submit(_resolve_diff_side, db_path, body, side="old", default_filename=explicit_name)
+            new = pool.submit(_resolve_diff_side, db_path, body, side="new", default_filename=explicit_name)
+            old_bytes, old_fname, old_mtime = old.result()
+            new_bytes, new_fname, new_mtime = new.result()
+            if not explicit_name and not body.get("new_filename"):
+                new_fname = old_fname
+    else:
+        old_bytes, old_fname, old_mtime = _resolve_diff_side(
+            db_path, body, side="old", default_filename=explicit_name
+        )
+        new_bytes, new_fname, new_mtime = _resolve_diff_side(
+            db_path, body, side="new", default_filename=explicit_name or old_fname
+        )
     target_name = explicit_name or new_fname or old_fname
     context_lines = int(body.get("context_lines", 3) if body.get("context_lines") is not None else 3)
     max_hunks = int(body.get("max_hunks", version_diff.DEFAULT_DIFF_MAX_HUNKS) or version_diff.DEFAULT_DIFF_MAX_HUNKS)
@@ -933,6 +970,8 @@ def run_action(
         need_ai = force_ai or model_cfg["mode"] == "cloud" or res.get("status") == "UNKNOWN" or too_noisy_ask
 
         if q_clean and not (isinstance(sid, str) and sid.strip()) and need_ai:
+            if res.get("status") == "UNKNOWN":
+                print("LOCAL_MISS",file=sys.stderr,flush=True)
             # 情况 A：纯本地已有候选但太杂 / 用户主动深搜重排 -> 精筛置顶
             if res.get("status") in ("ASK", "FOUND") and res.get("ids"):
                 if model_cfg["mode"] in ("auto", "ollama"):
@@ -1392,6 +1431,17 @@ def run_action(
             raise ValueError("save_config 需要提供配置内容（--config / --config-file / --payload）")
         return _save_config_response(db_path, body, merge_existing=merge_config)
 
+    if act == "preview_import":
+        return collector.import_from_sources(db_path, preview=True)
+    if act == "count_records":
+        scope = str(body.get("source") or "all").lower()
+        counts = _compute_record_counts(db_path)
+        if scope == "all":
+            return dict(ok=True,count=counts["total"])
+        with closing(sqlite3.connect(db_path)) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM events WHERE lower(source)=? OR lower(plugin)=?", (scope,scope)).fetchone()[0]
+        return dict(ok=True,count=count)
+
     if act == "import_sources":
         cfg_override: dict[str, Any] | None = body if body else None
         if cfg_override is not None and merge_config and save_flag:
@@ -1569,7 +1619,7 @@ def run_action(
         vid = str(body.get("version_id") or "")
         res = cloud_archive.verify_cloud_archive(
             db_path,
-            vid,
+            vid, provider=body.get("provider") or None,
             restic_bin=body.get("restic_bin") if isinstance(body.get("restic_bin"), str) else None,
             rclone_bin=body.get("rclone_bin") if isinstance(body.get("rclone_bin"), str) else None,
         )
@@ -1752,8 +1802,9 @@ def run_action(
         sys.stdout.flush()
         try:
             import time
-            while True:
-                time.sleep(60)
+            owner = int(body.get("owner_pid") or 0)
+            while not owner or os.getppid() == owner:
+                time.sleep(0.5 if owner else 60)
         except KeyboardInterrupt:
             pass
         finally:
@@ -1783,7 +1834,7 @@ def _build_legacy_and_action_parser() -> argparse.ArgumentParser:
             "search",
             "query",
             "capabilities",
-            "import_sources",
+            "import_sources", "preview_import", "count_records",
             "list_config",
             "save_config",
             "clear_records",
@@ -2285,7 +2336,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parsed_payload: dict[str, Any] | None = None
         if args.payload is not None and args.payload.strip():
             try:
-                loaded = json.loads(args.payload)
+                loaded = json.loads(sys.stdin.read() if args.payload=="-" else args.payload)
                 if not isinstance(loaded, dict):
                     raise ValueError("payload 必须是 JSON 对象")
                 parsed_payload = loaded

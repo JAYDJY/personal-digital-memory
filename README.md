@@ -4,7 +4,7 @@
 > 跨 AI 对话记忆 · 全自动文档版本监听与原版预览 · 浏览器/剪贴板/窗口行为过程记忆 · 证据优先智能复盘 · MCP 只读共享 · 多云加密归档
 
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-000000?logo=apple)
-![Version](https://img.shields.io/badge/Release-v0.8.0%20(M8)-2563EB)
+![Version](https://img.shields.io/badge/Release-v0.8.1%20(M8.1)-2563EB)
 ![Stack](https://img.shields.io/badge/Stack-Swift%20AppKit%20%2B%20Python%203.12-0EA5E9)
 ![License](https://img.shields.io/badge/License-MIT-10B981)
 
@@ -20,7 +20,7 @@
 
 ---
 
-## ✨ 核心功能一览（v0.8.0）
+## ✨ 核心功能一览（v0.8.1）
 
 应用采用 **macOS 原生 AppKit（Swift）+ 自包含 Python 3.12 引擎**，内置 Restic `0.20.0` 与 Rclone `1.76.1`，**无需安装 Python、Homebrew 或 Xcode，下载 DMG 拖进「应用程序」即可运行**。
 
@@ -41,7 +41,7 @@
 
 ### 第一步：下载并安装
 1. **系统要求**：Apple Silicon（M1 / M2 / M3 / M4 / M5，arm64）Mac，macOS 15 / 26 及以上。
-2. 前往本仓库右侧 **[Releases 页面](https://github.com/JAYDJY/personal-digital-memory/releases/latest)**，下载最新的 **`个人数字记忆-M8-arm64.dmg`**。
+2. 前往本仓库右侧 **[Releases 页面](https://github.com/JAYDJY/personal-digital-memory/releases/latest)**，下载最新的 **`个人数字记忆-M8.1-arm64.dmg`**。
 3. 双击打开 DMG，把 **`个人数字记忆.app`** 拖入右侧的 **`Applications`（应用程序）** 文件夹。
 4. 推出磁盘镜像。
 
@@ -170,7 +170,7 @@ bash Scripts/test.sh
 
 ## 🗺️ 演进路线图与技术攻关记录
 
-### 已完成里程碑（M1 – M8 全量封板）
+### 已完成里程碑（M1 – M8.1 验收完成）
 
 - [x] **M1 · 首个可双击运行的原生 macOS 应用与离线检索闭环**
   - **目标**：打造零外部依赖、双击即开的原生 Mac 菜单栏应用，跑通「本地存储 → 离线检索 → 原文证据校验」全链路。
@@ -226,6 +226,11 @@ bash Scripts/test.sh
   - **目标**：在零第三方依赖下打通夸克网盘直连归档，升级为「夸克 + 百度 + GDrive」三云冗余架构；在严守隐私合规边界（绝不逆向/不触碰微信加密数据库）的前提下，落地微信接收文档监听与微信导出/办公资料只读脱敏导入。
   - **攻克难题**：夸克无个人 OAuth 开放平台且底层 PDS/OSS 强制顺序分片（并发乱序报 `HTTP 400 PartNotSequential`）；多云队列一次性全批处理易超时且缺乏逐项进度反馈；macOS 跨应用容器隐私保护拦截微信目录静默扫描；微信日常流转资料涵盖 PDF/Word/Excel/PPT 等多格式。
   - **关键方案与效果**：纯 Python 实现夸克 Cookie 认证（`0600` 独立存储 + `__puus` 自动滚动保活）、Keep-Alive 连接池、顺序 OSS 分片直传与本机 `127.0.0.1` Restic REST v2 适配代理（`quark_netdisk.py`），真机实测 12 MB 下载 **`1.81 s`（`6.63 MB/s`）**、热取回 **`2.34 s`**、冷数据回拉本地 **`5.19 s`**；升级三云智能择优（夸克 SVIP 最高优先）、前端 `limit=1` 逐项流式上传与实时进度胶囊；微信侧支持 `pdf/docx/doc/xlsx/pptx/rtf/md/txt/json/csv/html` 零依赖只读脱敏导入及「微信接收文档」一键授权定位。
+
+- [x] **M8.1 · 归档安全、授权隐私与交互修复**
+  - 释放前重新取回并核对大小与 SHA-256，按版本逐云验证。支持暂停续传、撤权隐藏、单条授权引用和导入预览。
+  - 后端 145 项测试通过，复走 137 步。热态原文、归档搜索、刷新和两版对比中位数分别为 349.5、353、464、1006 ms。
+  - [34 项验收标准、复测数据与已接受的限制](Docs/M8.1-ACCEPTANCE.md)。升级前请备份，旧核验状态将失效，部分旧导出记录需要重新授权导入。
 
 ---
 

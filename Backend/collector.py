@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+from functools import lru_cache
+import stat as statmod
+import source_plugins
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -360,7 +363,7 @@ def import_events(path: str | os.PathLike[str], db_path: str | os.PathLike[str])
                     (
                         source,
                         event_id,
-                        text,
+                        source_plugins.redact_sensitive_text(text),
                         file_path,
                         line_start,
                         line_end,
@@ -449,6 +452,7 @@ def default_sources_config() -> dict[str, Any]:
                 "directories": [],
             }
     return {
+        "timezone_name": "",
         "sources": sources,
         "authorized_dirs": [],
         "excluded_dirs": [],
@@ -554,6 +558,7 @@ def normalize_sources_config(raw_config: dict[str, Any] | None) -> dict[str, Any
     dedup_excluded = _clean_path_list(excluded_all)
 
     return {
+        "timezone_name": str(raw_config.get("timezone_name") or ""),
         "sources": sources_out,
         "authorized_dirs": authorized_dirs,
         "excluded_dirs": dedup_excluded,
@@ -843,6 +848,77 @@ def is_path_excluded(
     return False
 
 
+EXPORTS = {"wechat", "documents"}
+
+
+def _lexical_path(path):
+    # macOS 系统提供的 /tmp、/var 映射允许使用，用户路径中的链接不跟随。
+    path = Path(os.path.abspath(os.path.expanduser(path)))
+    if len(path.parts) > 1 and path.parts[1] in ("var", "tmp"):
+        path = Path("/", path.parts[1]).resolve().joinpath(*path.parts[2:])
+    return path
+
+
+def _allowed(config, source, path):
+    spec = config.get("sources", {}).get(source, {})
+    roots = spec.get("directories") or config.get("authorized_dirs") or []
+    try:
+        target = _lexical_path(path)
+        if target != target.resolve():
+            return False
+        for raw in roots:
+            root = _lexical_path(raw)
+            if root == root.resolve() and target.is_relative_to(root):
+                if not is_path_excluded(target, config.get("excluded_dirs", []), root_dir=root):
+                    return True
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return False
+
+
+@contextmanager
+def _open_checked(path):
+    path = _lexical_path(path)
+    base = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+            os.close(base)
+            base = child
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=base)
+    finally:
+        os.close(base)
+    with os.fdopen(fd, "rb") as f:
+        before = os.fstat(fd)
+        if not statmod.S_ISREG(before.st_mode) or path.resolve() != path or not os.path.samestat(before,path.stat()):
+            raise PermissionError("来源不是授权的普通文件")
+        yield f
+        after = path.stat()
+        if not os.path.samestat(before,after) or before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
+            raise OSError("文件在读取中发生变化")
+
+
+def filter_visible_events(conn):
+    """仅影响当前只读连接，保留主表 rowid 供 FTS 与元数据精确关联。"""
+    cols = _get_table_columns(conn, "events")
+    if "source_file" not in cols or not _get_table_columns(conn,"import_config"):
+        return
+    saved = conn.execute("SELECT value FROM main.import_config WHERE key=?", (CONFIG_KEY_SOURCES,)).fetchone()
+    cfg = json.loads(saved[0]) if saved else None
+    @lru_cache(maxsize=4096)
+    def visible(source, plugin, path, fingerprint):
+        if source in EXPORTS and not str(fingerprint).startswith("v81:"):
+            return 0  # 旧导出须先从授权原件重建，禁止从整份旧记录取证。
+        if not cfg or not path or (not plugin and source not in EXPORTS):
+            return 1
+        return int(_allowed(cfg,plugin if plugin in cfg["sources"] else normalize_source_key(source),path))
+    conn.create_function("pdm_visible",4,visible)
+    plugin = "plugin" if "plugin" in cols else "NULL"
+    fingerprint = "record_fingerprint" if "record_fingerprint" in cols else "NULL"
+    conn.execute(f"""CREATE TEMP VIEW IF NOT EXISTS events AS SELECT rowid AS rowid,* FROM main.events
+                     WHERE pdm_visible(source,{plugin},source_file,{fingerprint})""")
+
+
 def _insert_parsed_record(conn: sqlite3.Connection, rec: ParsedRecord) -> bool:
     """将 ParsedRecord 按指纹与 (source, id) 双重去重写入 events 表，返回是否新增成功。"""
     fingerprint = compute_record_fingerprint(
@@ -854,6 +930,8 @@ def _insert_parsed_record(conn: sqlite3.Connection, rec: ParsedRecord) -> bool:
         byte_end=rec.byte_end,
         raw_sha256=rec.raw_sha256,
     )
+    if rec.source in EXPORTS:
+        fingerprint = "v81:" + _compute_sha256((fingerprint+rec.event_id).encode())
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO events (
@@ -865,7 +943,7 @@ def _insert_parsed_record(conn: sqlite3.Connection, rec: ParsedRecord) -> bool:
         (
             rec.source,
             rec.event_id,
-            rec.text,
+            source_plugins.redact_sensitive_text(rec.text),
             rec.source_file,
             rec.byte_start,
             rec.byte_end,
@@ -873,12 +951,12 @@ def _insert_parsed_record(conn: sqlite3.Connection, rec: ParsedRecord) -> bool:
             rec.line_start,
             rec.line_end,
             fingerprint,
-            rec.project,
+            source_plugins.redact_sensitive_text(rec.project) if rec.project else None,
             rec.timestamp,
-            rec.session_id,
+            source_plugins.redact_sensitive_text(rec.session_id) if rec.session_id else None,
             rec.role,
             rec.plugin or rec.source,
-            rec.title,
+            source_plugins.redact_sensitive_text(rec.title) if rec.title else None,
             rec.cwd,
         ),
     )
@@ -888,7 +966,7 @@ def _insert_parsed_record(conn: sqlite3.Connection, rec: ParsedRecord) -> bool:
 def import_from_sources(
     db_path: str | os.PathLike[str],
     sources_config: dict[str, Any] | None = None,
-    save_config: bool = False,
+    save_config: bool = False, *, preview: bool = False,
 ) -> dict[str, Any]:
     """按授权多源配置执行只读增量导入与断点去重。
 
@@ -902,11 +980,12 @@ def import_from_sources(
     db_file = Path(os.path.expanduser(os.fspath(db_path)))
     db_file.parent.mkdir(parents=True, exist_ok=True)
 
+    plan = []
     if sources_config is None:
         config = load_sources_config(db_file)
     else:
         config = normalize_sources_config(sources_config)
-        if save_config:
+        if save_config and not preview:
             save_sources_config(db_file, config)
 
     excluded_dirs: list[str] = list(config.get("excluded_dirs", []))
@@ -940,7 +1019,7 @@ def import_from_sources(
             "invalid_lines": 0,
             "by_source": {},
             "errors": [],
-            "message": "当前未开启任何可用来源开关（Codex / Antigravity），未执行导入。",
+            "message": "当前未开启任何可用来源开关，未执行导入。",
         }
     if not has_any_dir:
         with closing(sqlite3.connect(db_file)) as conn, conn:
@@ -1000,9 +1079,10 @@ def import_from_sources(
             is_shared_mode = not bool(per_source_dirs) and bool(shared_authorized_dirs)
             directories = per_source_dirs if per_source_dirs else shared_authorized_dirs
 
+            visited_files: set[str] = set()
             for raw_dir in directories:
                 root_dir = Path(os.path.abspath(os.path.expanduser(raw_dir)))
-                if not root_dir.exists():
+                if root_dir.is_symlink() or not root_dir.exists():
                     errors.append(f"授权目录不存在: {raw_dir}")
                     continue
 
@@ -1024,7 +1104,7 @@ def import_from_sources(
                         kept_dirs: list[str] = []
                         for dname in sorted(dirnames):
                             sub_path = cur_dir / dname
-                            if is_path_excluded(sub_path, excluded_dirs, root_dir=root_dir):
+                            if sub_path.is_symlink() or is_path_excluded(sub_path, excluded_dirs, root_dir=root_dir):
                                 real_ex = os.path.realpath(sub_path)
                                 if not is_shared_mode or real_ex not in seen_excluded_paths:
                                     seen_excluded_paths.add(real_ex)
@@ -1036,7 +1116,7 @@ def import_from_sources(
 
                         for fname in sorted(filenames):
                             fpath = cur_dir / fname
-                            if is_path_excluded(fpath, excluded_dirs, root_dir=root_dir):
+                            if fpath.is_symlink() or is_path_excluded(fpath, excluded_dirs, root_dir=root_dir):
                                 real_ex = os.path.realpath(fpath)
                                 if not is_shared_mode or real_ex not in seen_excluded_paths:
                                     seen_excluded_paths.add(real_ex)
@@ -1048,15 +1128,21 @@ def import_from_sources(
 
                 for file_path in candidate_files:
                     abs_file = os.path.abspath(os.fspath(file_path))
-                    if is_path_excluded(abs_file, excluded_dirs, root_dir=root_dir):
+                    if not _allowed(config,source_name,abs_file) or is_path_excluded(abs_file, excluded_dirs, root_dir=root_dir):
                         real_ex = os.path.realpath(abs_file)
                         if not is_shared_mode or real_ex not in seen_excluded_paths:
                             seen_excluded_paths.add(real_ex)
                             src_stats["excluded_files"] += 1
                             total_excluded_files += 1
                         continue
-                    if not plugin.can_handle(file_path):
+                    if not plugin.can_handle(file_path) or not file_path.is_file():
                         continue
+
+                    # Nested authorized roots can discover the same file twice.
+                    canonical = os.path.realpath(abs_file)
+                    if canonical in visited_files:
+                        continue
+                    visited_files.add(canonical)
 
                     # 共享授权目录模式下对 .jsonl 做轻量来源嗅探，避免两个插件互相误吞对方文件
                     if is_shared_mode and file_path.suffix.lower() == ".jsonl":
@@ -1107,7 +1193,8 @@ def import_from_sources(
 
                         # 文件未发生任何变更且已完整消费 -> 直接跳过（重启幂等快速路径）
                         if (
-                            prev_inode == inode
+                            source_name not in EXPORTS
+                            and prev_inode == inode
                             and prev_dev == dev
                             and prev_mtime_ns == mtime_ns
                             and prev_size == file_size
@@ -1121,33 +1208,83 @@ def import_from_sources(
                             if file_size >= prev_offset and inode == prev_inode and dev == prev_dev:
                                 head_ok = True
                                 if prev_head_len > 0:
-                                    with open(abs_file, "rb") as f_chk:
+                                    with _open_checked(abs_file) as f_chk:
                                         head_ok = _compute_head_hash(f_chk, prev_head_len) == prev_head_hash
                                 if head_ok:
                                     start_offset = int(prev_offset)
                                     start_line = int(prev_line) if isinstance(prev_line, int) else 0
 
                     try:
-                        parse_res = plugin.extract_records(
-                            file_path,
-                            start_offset=start_offset,
-                            start_line=start_line,
-                        )
-                    except OSError as exc:
-                        errors.append(f"解析文件失败 {abs_file}: {exc}")
+                        if source_name in EXPORTS:
+                            with _open_checked(file_path) as f:
+                                data = f.read()
+                            classification = source_plugins.classify_export_source(file_path, data)
+                            suggested = classification["suggested_source"]
+                            if is_shared_mode and (
+                                    (suggested in enabled_source_names and suggested != source_name)
+                                    or (source_name=="wechat" and file_path.suffix.lower() in (".txt",".md",".markdown") and suggested=="documents")
+                                    or (source_name=="documents" and suggested=="wechat")):
+                                if suggested not in enabled_source_names:
+                                    total_skipped_files += 1
+                                    src_stats["skipped_files"] += 1
+                                    if preview:
+                                        plan.append(dict(file=file_path.name,source="跳过，建议 "+suggested,records=0))
+                                continue
+                            parse_res = source_plugins.parse_export(
+                                Path(abs_file), data, source_name, timezone_name=config["timezone_name"])
+                            if parse_res.error_code or (not parse_res.records and data):
+                                raise ValueError("未识别到可导入记录，请检查格式或来源")
+                            head_len = min(len(data), HEAD_HASH_BYTES)
+                            head_hash = _compute_sha256(data[:head_len])
+                        else:
+                            parse_res = plugin.extract_records(file_path, start_offset=start_offset,start_line=start_line)
+                            with _open_checked(abs_file) as f_head:
+                                head_len = min(parse_res.offset, HEAD_HASH_BYTES)
+                                head_hash = _compute_head_hash(f_head, head_len)
+                        if preview:
+                            label = source_name
+                            if source_name in EXPORTS and (classification["uncertain"] or source_name != suggested):
+                                label += "（请确认，建议 "+suggested+"）"
+                            plan.append(dict(file=file_path.name,source=label,records=len(parse_res.records)))
+                            continue
+                    except Exception as exc:
+                        errors.append(f"{file_path.name}：解析失败（{type(exc).__name__}），请检查格式、权限或文件是否完整后重试")
                         continue
 
-                    file_inserted = 0
-                    file_duplicates = 0
-                    for rec in parse_res.records:
-                        if _insert_parsed_record(conn, rec):
-                            file_inserted += 1
-                        else:
-                            file_duplicates += 1
-
-                    with open(abs_file, "rb") as f_head:
-                        head_len = min(parse_res.offset, HEAD_HASH_BYTES)
-                        head_hash = _compute_head_hash(f_head, head_len)
+                    file_inserted = file_duplicates = 0
+                    if source_name in EXPORTS:
+                        old = {r[0]: r[1] for r in conn.execute(
+                            "SELECT id,text FROM events WHERE source=? AND source_file=? AND record_fingerprint LIKE 'v81:%'",
+                            (source_name,abs_file))}
+                        if old and len(old)==len(parse_res.records) and conn.execute(
+                            "SELECT COUNT(*) FROM events WHERE source=? AND source_file=? AND raw_sha256=? AND record_fingerprint LIKE 'v81:%'",
+                            (source_name, abs_file, _compute_sha256(data))).fetchone()[0] == len(old) and not config["timezone_name"]:
+                            if all(old.get(rec.event_id)==rec.text and conn.execute("SELECT timestamp FROM events WHERE source=? AND id=?",(source_name,rec.event_id)).fetchone()[0]==rec.timestamp for rec in parse_res.records):
+                                total_skipped_files += 1
+                                src_stats["skipped_files"] += 1
+                                continue
+                        conn.execute("SAVEPOINT reimport")
+                        conn.execute("DELETE FROM events WHERE source=? AND source_file=?", (source_name,abs_file))
+                        try:
+                            for rec in parse_res.records:
+                                if rec.source != source_name or rec.source_file != abs_file or not _insert_parsed_record(conn, rec):
+                                    raise ValueError("消息标识冲突")
+                                if old.get(rec.event_id) == rec.text:
+                                    file_duplicates += 1
+                                else:
+                                    file_inserted += 1
+                        except (ValueError, sqlite3.Error):
+                            conn.execute("ROLLBACK TO reimport")
+                            conn.execute("RELEASE reimport")
+                            errors.append(f"{file_path.name}：记录冲突，已保留原索引")
+                            continue
+                        conn.execute("RELEASE reimport")
+                    else:
+                        for rec in parse_res.records:
+                            if _insert_parsed_record(conn, rec):
+                                file_inserted += 1
+                            else:
+                                file_duplicates += 1
 
                     conn.execute(
                         """
@@ -1195,7 +1332,10 @@ def import_from_sources(
 
         conn.commit()
 
-    scanned_files = total_imported_files + total_skipped_files
+    if preview:
+        lines = [f"{item['source']} · {item['file']} · {item['records']} 条" for item in plan]
+        return dict(ok=True,files=plan,errors=errors,message="预览（未写入）\n"+"\n".join(lines+errors or ["没有匹配的文件"]))
+    scanned_files = total_imported_files + total_skipped_files + len(errors)
     skipped_total = total_duplicates + total_skipped_files + skipped_other_source
     if scanned_files == 0:
         enabled_labels: list[str] = []
@@ -1209,20 +1349,25 @@ def import_from_sources(
         if total_excluded_files > 0:
             msg = (
                 f"扫描 0 个文件：所选目录中命中排除规则 {total_excluded_files} 项，"
-                f"且未在非排除目录中发现匹配 {enabled_desc} 的文件；普通 Word/PDF/Excel 将在后续版本支持。"
+                f"且未在非排除目录中发现匹配 {enabled_desc} 的文件；普通 Word/PDF/Excel 请启用普通资料来源。"
             )
         else:
             msg = (
                 f"扫描 0 个文件：当前仅启用 {enabled_desc}，所选目录中未发现匹配格式文件；"
-                "普通 Word/PDF/Excel 将在后续版本支持。"
+                "普通 Word/PDF/Excel 请启用普通资料来源。"
             )
     else:
         msg = (
             f"增量导入完成：扫描 {scanned_files} 个文件，"
             f"新增 {total_inserted} 条，跳过/重复 {skipped_total} 条，排除 {total_excluded_files} 项。"
         )
+    msg = (f"扫描 {scanned_files} 个文件，成功 {total_imported_files}，跳过 {total_skipped_files}，失败 {len(errors)}。"
+           f"新增或更新 {total_inserted} 条，重复 {total_duplicates} 条。") if scanned_files else msg
+    if errors:
+        msg += "\n" + "\n".join(errors[:10])
     return {
         "ok": True,
+        "failed_files": len(errors),
         "imported_files": total_imported_files,
         "skipped_files": total_skipped_files,
         "excluded_files": total_excluded_files,
@@ -1317,6 +1462,7 @@ def list_projects(
         return []
 
     with closing(sqlite3.connect(db_file)) as conn:
+        filter_visible_events(conn)
         existing_cols = _get_table_columns(conn, "events")
         if not existing_cols:
             return []
@@ -1383,6 +1529,7 @@ def get_timeline(
     normalized_order = "asc" if str(order).strip().lower() == "asc" else "desc"
 
     with closing(sqlite3.connect(db_file)) as conn:
+        filter_visible_events(conn)
         existing_cols = _get_table_columns(conn, "events")
         if not existing_cols:
             return {"total": 0, "items": [], "projects": []}
@@ -1511,6 +1658,7 @@ def get_timeline(
     sliced = enriched[offset : offset + limit]
 
     items: list[dict[str, Any]] = []
+    cache = {}
     for epoch_ms, _, _, row, display_proj, proj_key, display_ts in sliced:
         (
             rec_source,
@@ -1533,18 +1681,7 @@ def get_timeline(
         ) = row
 
         if verify_evidence:
-            trace = _verify_evidence_record(
-                source=rec_source,
-                event_id=rec_id,
-                event_text=rec_text,
-                source_file=source_file,
-                byte_start=byte_start,
-                byte_end=byte_end,
-                expected_sha256=raw_sha256,
-                line_start=line_start,
-                line_end=line_end,
-                record_fingerprint=fingerprint,
-            )
+            trace = trace_event(db_file, rec_source, rec_id, export_cache=cache)
             evidence_valid = trace.valid
             evidence_status = trace.status
             if evidence_valid:
@@ -1626,7 +1763,7 @@ def _verify_evidence_record(
         )
 
     try:
-        with open(source_file, "rb") as f:
+        with _open_checked(source_file) as f:
             file_size = os.fstat(f.fileno()).st_size
             if byte_end > file_size:
                 return EvidenceTrace(
@@ -1754,10 +1891,25 @@ def _select_event_columns(existing_cols: set[str]) -> str:
     return ", ".join(select_parts)
 
 
+def _export_records(path, digest, source, zone, data, cache):
+    key = (path,digest,source,zone)
+    if cache is not None and key in cache:
+        return cache[key]
+    parsed = source_plugins.parse_export(Path(path),data,source,timezone_name=zone)
+    result = {rec.event_id:rec for rec in parsed.records}
+    if len(result)!=len(parsed.records):
+        raise ValueError("消息定位不唯一")
+    if cache is not None:
+        if len(cache)>=4:
+            cache.clear()
+        cache[key] = result
+    return result
+
+
 def trace_event(
     db_path: str | os.PathLike[str],
     source: str,
-    event_id: str,
+    event_id: str, *, local_original: bool = False, export_cache=None,
 ) -> EvidenceTrace:
     """回溯单条事件的来源文件与原始片段，并在原文变化时标识失效且不引用错误文本。
 
@@ -1765,6 +1917,7 @@ def trace_event(
     """
     db_file = os.fspath(db_path)
     with closing(sqlite3.connect(db_file)) as conn, conn:
+        filter_visible_events(conn)
         existing_cols = _get_table_columns(conn, "events")
         if not existing_cols:
             return EvidenceTrace(
@@ -1800,6 +1953,35 @@ def trace_event(
         line_end,
         record_fingerprint,
     ) = row
+    if rec_source in EXPORTS:
+        invalid = lambda status: EvidenceTrace(rec_source, rec_id, False, status)
+        try:
+            cfg = load_sources_config(db_file)
+            with _open_checked(source_file) as handle:
+                data = handle.read()
+            if _compute_sha256(data) != expected_sha256:
+                return invalid("hash_mismatch")
+            zone = cfg.get("timezone_name","")
+            if local_original:
+                parsed = source_plugins.parse_export(Path(source_file),data,rec_source,local_original=True,timezone_name=zone)
+                matches = [item for item in parsed.records if item.event_id == rec_id]
+                if len(matches) != 1:
+                    return invalid("record_mismatch")
+                quote = matches[0].text
+            else:
+                records = _export_records(source_file,expected_sha256,rec_source,zone,data,export_cache)
+                if rec_id not in records or records[rec_id].text != event_text:
+                    return invalid("record_mismatch")
+                quote = event_text
+            with closing(sqlite3.connect(db_file)) as check:
+                filter_visible_events(check)
+                if not check.execute("SELECT 1 FROM events WHERE source=? AND id=? AND record_fingerprint=?",
+                                     (source,event_id,record_fingerprint)).fetchone():
+                    return invalid("authorization_changed")
+            return EvidenceTrace(source,event_id,True,"verified",source_file,byte_start,byte_end,
+                expected_sha256,expected_sha256,None,quote,line_start,line_end,record_fingerprint)
+        except Exception:
+            return invalid("source_unavailable")
     return _verify_evidence_record(
         source=rec_source,
         event_id=rec_id,
@@ -1818,6 +2000,7 @@ def verify_all_events(db_path: str | os.PathLike[str]) -> list[EvidenceTrace]:
     """批量回溯并校验数据库中的所有事件，按 (source, id) 顺序返回。"""
     db_file = os.fspath(db_path)
     with closing(sqlite3.connect(db_file)) as conn, conn:
+        filter_visible_events(conn)
         existing_cols = _get_table_columns(conn, "events")
         if not existing_cols:
             return []
@@ -1827,32 +2010,7 @@ def verify_all_events(db_path: str | os.PathLike[str]) -> list[EvidenceTrace]:
             f"SELECT {select_sql} FROM events ORDER BY source ASC, id ASC"
         ).fetchall()
 
-    return [
-        _verify_evidence_record(
-            source=rec_source,
-            event_id=rec_id,
-            event_text=event_text,
-            source_file=source_file,
-            byte_start=byte_start,
-            byte_end=byte_end,
-            expected_sha256=expected_sha256,
-            line_start=line_start,
-            line_end=line_end,
-            record_fingerprint=record_fingerprint,
-        )
-        for (
-            rec_source,
-            rec_id,
-            event_text,
-            source_file,
-            byte_start,
-            byte_end,
-            expected_sha256,
-            line_start,
-            line_end,
-            record_fingerprint,
-        ) in rows
-    ]
+    return [trace_event(db_file,row[0],row[1]) for row in rows]
 
 
 def create_mock_jsonl_files(directory: str | os.PathLike[str]) -> tuple[Path, Path]:

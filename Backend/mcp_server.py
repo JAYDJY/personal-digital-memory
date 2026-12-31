@@ -178,6 +178,7 @@ def _load_all_rows_readonly(
         return None
     try:
         with closing(conn):
+            collector.filter_visible_events(conn)
             select_cols = offline._select_events_sql(conn)
             db_rows = conn.execute(f"SELECT {select_cols} FROM events").fetchall()
     except sqlite3.OperationalError:
@@ -202,6 +203,7 @@ def _lookup_single_row_readonly(
         return None
     try:
         with closing(conn):
+            collector.filter_visible_events(conn)
             select_cols = offline._select_events_sql(conn)
             row = conn.execute(
                 f"SELECT {select_cols} FROM events WHERE source = ? AND id = ?",
@@ -248,6 +250,14 @@ def _row_matches_project(row_dict: dict[str, Any], target_project: str) -> bool:
 
 def _make_tool_result(payload: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
     """按 MCP 规范构造 tools/call 返回结构。"""
+    from source_plugins import redact_sensitive_text
+    def scrub(value):
+        if isinstance(value,dict):
+            return {k:scrub(v) for k,v in value.items()}
+        if isinstance(value,list):
+            return [scrub(v) for v in value]
+        return redact_sensitive_text(value) if isinstance(value,str) else value
+    payload = scrub(payload)
     return {
         "content": [
             {
@@ -685,7 +695,7 @@ class ReadOnlyMCPServer:
                     "evidence_valid": True,
                     "status": trace.status,
                     "quote": quote_text,
-                    "source_file": trace.source_file,
+                    "source_file": None if rec_source in collector.EXPORTS else trace.source_file,
                     "byte_start": trace.byte_start,
                     "byte_end": trace.byte_end,
                     "line_start": trace.line_start,

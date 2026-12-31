@@ -624,11 +624,11 @@ struct SelfTestRunner {
         assertTrue(preCfg.action == "get_cloud_archive_config" && prePower.action == "get_power_status", "预集成桥接动作名应保持稳定")
         assertTrue(preSummary.action == "get_storage_tier_summary" && preList.action == "list_cloud_archives" && preSearch.action == "search_tiered_versions", "预集成桥接响应应优雅降级无崩溃")
 
-        // 28. 原生 CloudArchiveView 硬约束 UI 自测（M7-1 后索引为 6）：默认关闭 + 空队列 + 未校验禁用释放 + 120 条归档条目 + 860/720 缩窄窗口零重叠零撑爆
+        // 28. 原生 CloudArchiveView 硬约束 UI 自测（过程记忆加入后索引为 7）：默认关闭 + 空队列 + 未校验禁用释放 + 120 条归档条目 + 860/720 缩窄窗口零重叠零撑爆
         var baseFrame = win.frame
         baseFrame.size = NSSize(width: 860, height: 680)
         win.setFrame(baseFrame, display: false)
-        windowController.switchTabForTesting(index: 6)
+        windowController.switchTabForTesting(index: 7)
 
         // 场景 A：默认关闭 + 空队列
         windowController.cloudArchiveView.renderForTesting(
@@ -706,7 +706,7 @@ struct SelfTestRunner {
             }
             return CloudArchiveItem(
                 versionId: "cloud-ver-\(idx)",
-                filePath: "/mock/authorized/very-long-archive-directory-name-\(idx)/土卫六毕设实验报告-长文件名压力测试-\(idx).docx",
+                filePath: "/mock/docs/very-long-archive-directory-name-\(idx)/土卫六毕设实验报告-长文件名压力测试-\(idx).docx",
                 project: "土卫六毕设-M5",
                 versionNumber: (idx % 5) + 1,
                 storageTier: tier,
@@ -723,11 +723,12 @@ struct SelfTestRunner {
             config: decodedCloudCfg.config,
             power: decodedPower,
             summary: decodedTier,
-            archives: manyArchives,
+            archives: manyArchives + [CloudArchiveItem(versionId: "outside-scope", filePath: "/elsewhere/unapproved.txt", fileName: "unapproved.txt")],
             queuePendingCount: 12,
             selectedVersionId: "cloud-ver-1"
         )
         win.contentView?.layoutSubtreeIfNeeded()
+        assertEqual(Set(windowController.cloudArchiveView.renderedArchiveIDs), Set(manyArchives.map(\.versionId)), "仅渲染范围内的 120 个真实 ID")
         assertEqual(windowController.cloudArchiveView.renderedArchiveCount, 120, "应正常渲染全部 120 条归档版本")
         assertTrue(win.frame.width <= 880, "120 条长名归档记录不得撑宽窗口（当前 \(win.frame.width)）")
         assertTrue(win.frame.height <= 740, "120 条归档记录不得撑爆窗口高度（当前 \(win.frame.height)）")
@@ -868,6 +869,11 @@ struct SelfTestRunner {
         assertEqual(remoteTest.ok, true, "真实 bridge test_cloud_remote(local_rclone) 必须连通：\(remoteTest.error ?? remoteTest.message)")
 
         // 30.6 正式界面「立即执行队列同步」闭环（不手动调 enqueue，直接走 CloudArchiveView.performSyncQueueFromUI）
+        for status in ["processed", "queue_empty"] {
+            let data = Data(#"{"ok":true,"reason":"\#(status)","paused":false,"remaining_queued":1}"#.utf8)
+            let batch = try JSONDecoder().decode(CloudArchiveQueueResponse.self, from: data)
+            assertTrue(batch.deferredReason == nil, "正常批次不应被误判为暂停")
+        }
         var uiSync1Done = false
         var uiSync1Enqueued = 0
         var uiSync1Resp: CloudArchiveQueueResponse?

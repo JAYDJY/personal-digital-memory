@@ -197,11 +197,13 @@ public struct SourceToggleSpec: Codable, Sendable, Equatable {
 }
 
 public struct ImportSettingsConfig: Codable, Sendable, Equatable {
+    public var timezoneName = ""
     public var sources: [String: SourceToggleSpec]
     public var authorizedDirs: [String]
     public var excludedDirs: [String]
 
     enum CodingKeys: String, CodingKey {
+        case timezoneName = "timezone_name"
         case sources
         case authorizedDirs = "authorized_dirs"
         case excludedDirs = "excluded_dirs"
@@ -217,8 +219,18 @@ public struct ImportSettingsConfig: Codable, Sendable, Equatable {
         self.excludedDirs = excludedDirs
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sources = try c.decodeIfPresent([String:SourceToggleSpec].self, forKey: .sources) ?? Self.defaultSources()
+        authorizedDirs = try c.decodeIfPresent([String].self, forKey: .authorizedDirs) ?? []
+        excludedDirs = try c.decodeIfPresent([String].self, forKey: .excludedDirs) ?? []
+        timezoneName = try c.decodeIfPresent(String.self, forKey: .timezoneName) ?? ""
+    }
+
     public static func defaultSources() -> [String: SourceToggleSpec] {
         [
+            "wechat": SourceToggleSpec(enabled: false, supported: true, label: "微信"),
+            "documents": SourceToggleSpec(enabled: false, supported: true, label: "普通资料"),
             "codex": SourceToggleSpec(enabled: false, supported: true, label: "Codex"),
             "antigravity": SourceToggleSpec(enabled: false, supported: true, label: "Antigravity（反重力）"),
             "dsh": SourceToggleSpec(enabled: false, supported: false, label: "DSH"),
@@ -2565,6 +2577,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
     public var onlyOnACPower: Bool
     public var pauseOnLowBattery: Bool
     public var lowBatteryThreshold: Int
+    public var providerSettings: [String:[String:String]] = [:]
     public var syncTargets: [String]
 
     enum CodingKeys: String, CodingKey {
@@ -2578,6 +2591,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         case onlyOnACPower = "only_on_ac_power"
         case pauseOnLowBattery = "pause_on_low_battery"
         case lowBatteryThreshold = "low_battery_threshold"
+        case providerSettings = "provider_settings"
         case syncTargets = "sync_targets"
     }
 
@@ -2618,6 +2632,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         self.onlyOnACPower = try c.decodeIfPresent(Bool.self, forKey: .onlyOnACPower) ?? true
         self.pauseOnLowBattery = try c.decodeIfPresent(Bool.self, forKey: .pauseOnLowBattery) ?? true
         self.lowBatteryThreshold = try c.decodeIfPresent(Int.self, forKey: .lowBatteryThreshold) ?? 20
+        self.providerSettings = try c.decodeIfPresent([String:[String:String]].self, forKey: .providerSettings) ?? [:]
         self.syncTargets = try c.decodeIfPresent([String].self, forKey: .syncTargets) ?? []
     }
 
@@ -2632,6 +2647,7 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         try c.encode(onlyOnACPower, forKey: .onlyOnACPower)
         try c.encode(pauseOnLowBattery, forKey: .pauseOnLowBattery)
         try c.encode(lowBatteryThreshold, forKey: .lowBatteryThreshold)
+        try c.encode(providerSettings, forKey: .providerSettings)
         try c.encode(syncTargets, forKey: .syncTargets)
     }
 }
@@ -2990,9 +3006,11 @@ public struct CloudArchiveQueueResponse: Codable, Sendable, Equatable {
             ?? (try c.decodeIfPresent(Int.self, forKey: .remainingQueued))
             ?? (try c.decodeIfPresent(Int.self, forKey: .pendingCount))
             ?? 0
-        self.deferredReason = try c.decodeIfPresent(String.self, forKey: .deferredReason)
+        let reason = try c.decodeIfPresent(String.self, forKey: .deferredReason)
             ?? (try c.decodeIfPresent(String.self, forKey: .pausedReason))
             ?? (try c.decodeIfPresent(String.self, forKey: .reason))
+        // "processed" is a successful limit=1 batch, not a pause.
+        self.deferredReason = reason == "processed" || reason == "queue_empty" ? nil : reason
         self.message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
         self.error = try c.decodeIfPresent(String.self, forKey: .error)
     }
@@ -3012,6 +3030,8 @@ public struct CloudArchiveQueueResponse: Codable, Sendable, Equatable {
 }
 
 public struct CloudArchiveItem: Codable, Sendable, Equatable {
+    public var providerChecks: [String:Bool] = [:]
+    public var providerErrors: [String:String] = [:]
     public let versionId: String
     public let filePath: String
     public let fileName: String
@@ -3044,6 +3064,8 @@ public struct CloudArchiveItem: Codable, Sendable, Equatable {
         case cloudSnapshotId = "cloud_snapshot_id"
         case snapshotId = "snapshot_id"
         case remoteProvider = "remote_provider"
+        case providerChecks = "provider_checks"
+        case providerErrors = "provider_errors"
         case remoteProviders = "remote_providers"
         case provider
         case verified
@@ -3129,13 +3151,15 @@ public struct CloudArchiveItem: Codable, Sendable, Equatable {
             ?? (try c.decodeIfPresent(String.self, forKey: .provider))
             ?? "gdrive_rclone"
         self.remoteProvider = resolvedProv
+        providerChecks = try c.decodeIfPresent([String:Bool].self, forKey: .providerChecks) ?? [:]
+        providerErrors = try c.decodeIfPresent([String:String].self, forKey: .providerErrors) ?? [:]
         let decodedProvs = try c.decodeIfPresent([String].self, forKey: .remoteProviders) ?? []
         self.remoteProviders = decodedProvs.isEmpty ? [resolvedProv] : decodedProvs
         let rawVerifiedAt = try c.decodeIfPresent(String.self, forKey: .verifiedAt)
         self.verifiedAt = rawVerifiedAt
         self.verified = try c.decodeIfPresent(Bool.self, forKey: .verified)
             ?? (try c.decodeIfPresent(Bool.self, forKey: .isVerified))
-            ?? (rawVerifiedAt?.isEmpty == false)
+            ?? false
         self.sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
             ?? (try c.decodeIfPresent(String.self, forKey: .contentSha256))
             ?? ""
@@ -3536,6 +3560,7 @@ public struct TierBucketStats: Codable, Sendable, Equatable {
         case versions
         case versionCount = "version_count"
         case bytes
+        case totalBytes = "total_bytes"
         case sizeBytes = "size_bytes"
     }
 
@@ -3553,7 +3578,8 @@ public struct TierBucketStats: Codable, Sendable, Equatable {
         self.versions = try c.decodeIfPresent(Int.self, forKey: .versions)
             ?? (try c.decodeIfPresent(Int.self, forKey: .versionCount))
             ?? 0
-        self.bytes = try c.decodeIfPresent(Int64.self, forKey: .bytes)
+        self.bytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes)
+            ?? (try c.decodeIfPresent(Int64.self, forKey: .bytes))
             ?? (try c.decodeIfPresent(Int64.self, forKey: .sizeBytes))
             ?? 0
     }

@@ -75,7 +75,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        let backendStatus = NSMenuItem(title: "后端：本地 SQLite + M4 bridge.py（默认无模型离线）", action: nil, keyEquivalent: "")
+        let versionLabel = SearchWindowController.appVersionString
+        let backendStatus = NSMenuItem(title: "版本：v\(versionLabel) · 本地 SQLite（默认纯本地离线）", action: nil, keyEquivalent: "")
         backendStatus.isEnabled = false
         menu.addItem(backendStatus)
 

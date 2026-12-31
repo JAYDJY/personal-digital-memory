@@ -240,10 +240,103 @@ def _archive_sort_key(rec: dict[str, Any], row_index: int) -> tuple[str, int]:
     return (ts, row_index)
 
 
+def canonicalize_path(path_str: str | None) -> str:
+    """统一规范化路径别名（展开 ~、解析存在祖先的 realpath，处理 macOS /var 与 /private/var 等价路径）。"""
+    raw = str(path_str or "").strip()
+    if not raw:
+        return ""
+    expanded = os.path.expanduser(raw)
+    p = Path(expanded)
+    try:
+        if p.exists():
+            return os.path.normpath(os.path.realpath(expanded))
+    except OSError:
+        pass
+    # 文件已释放或不存在时，向上找到最深存在祖先做 realpath，再拼回尾部组件
+    tail: list[str] = []
+    cur = p
+    while True:
+        try:
+            if cur.exists():
+                base = os.path.realpath(str(cur))
+                return os.path.normpath(os.path.join(base, *reversed(tail))) if tail else os.path.normpath(base)
+        except OSError:
+            pass
+        parent = cur.parent
+        if parent == cur:
+            break
+        tail.append(cur.name)
+        cur = parent
+    return os.path.normpath(expanded)
+
+
+def _format_size_display(size_bytes: int | None) -> str:
+    if size_bytes is None:
+        return "未知"
+    return f"{size_bytes} B"
+
+
+def match_version_scope(
+    file_path: str | None,
+    *,
+    project: str | None = None,
+    allowed_projects: Iterable[str] | None = None,
+    allowed_dirs: Iterable[str] | None = None,
+) -> tuple[bool, str]:
+    """统一项目识别与真实路径白名单判定（返回 (matched, reason)）。
+
+    - allowed_projects 与 allowed_dirs 均为 None：未启用范围限制 -> (True, 'unrestricted')
+    - 显式传入空白名单（allowed_projects=[] 且 allowed_dirs=[]）：严格拒绝 -> (False, 'empty_whitelist')
+    - 仅项目、仅目录、两者并用均按规范化项目键与真实路径前缀边界严格匹配。
+    """
+    if allowed_projects is None and allowed_dirs is None:
+        return True, "unrestricted"
+
+    proj_list = [str(p).strip() for p in (allowed_projects or []) if str(p).strip()]
+    dir_list = [canonicalize_path(str(d)) for d in (allowed_dirs or []) if str(d).strip()]
+    if not proj_list and not dir_list:
+        return False, "empty_whitelist"
+
+    canon_fp = canonicalize_path(file_path)
+    eff_project = (project or "").strip()
+    if not eff_project and file_path:
+        pinfo = extract_project_info({"file_path": canon_fp or file_path, "source_file": canon_fp or file_path})
+        eff_project = (pinfo.project or "").strip()
+
+    proj_matched = False
+    if proj_list and eff_project:
+        eff_key = canonical_project_key(eff_project)
+        for allowed_p in proj_list:
+            allowed_key = canonical_project_key(allowed_p)
+            if eff_key and allowed_key and project_keys_match(eff_key, allowed_key):
+                proj_matched = True
+                break
+            if eff_project.lower() == allowed_p.lower():
+                proj_matched = True
+                break
+
+    dir_matched = False
+    if dir_list and canon_fp:
+        for allowed_d in dir_list:
+            if not allowed_d:
+                continue
+            if canon_fp == allowed_d or canon_fp.startswith(allowed_d.rstrip(os.sep) + os.sep):
+                dir_matched = True
+                break
+
+    if proj_matched and dir_matched:
+        return True, "project_and_dir_match"
+    if proj_matched:
+        return True, "project_match"
+    if dir_matched:
+        return True, "dir_match"
+    return False, "not_in_scope"
+
+
 def _load_tiered_version_entries(
     db_path: str | os.PathLike[str],
 ) -> tuple[list[dict[str, Any]], bool, bool]:
-    """加载 file_versions 并与可选的 cloud_archives 表左连接，返回 (entries, fv_exists, ca_exists)。"""
+    """加载 file_versions 并按 version_id 严格关联可选 cloud_archives 表（禁止仅凭共享快照归因）。"""
     db_file = Path(os.path.expanduser(os.fspath(db_path)))
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return [], False, False
@@ -258,9 +351,8 @@ def _load_tiered_version_entries(
             conn.row_factory = sqlite3.Row
             fv_rows = [dict(r) for r in conn.execute("SELECT * FROM file_versions").fetchall()]
 
-            ca_by_vid: dict[str, tuple[tuple[str, int], dict[str, Any]]] = {}
-            ca_by_snap: dict[str, tuple[tuple[str, int], dict[str, Any]]] = {}
-            ca_by_path_sha: dict[tuple[str, str], tuple[tuple[str, int], dict[str, Any]]] = {}
+            ca_by_vid: dict[str, list[tuple[tuple[str, int], dict[str, Any]]]] = {}
+            ca_by_path_sha: dict[tuple[str, str], list[tuple[tuple[str, int], dict[str, Any]]]] = {}
 
             if ca_exists:
                 ca_rows = [dict(r) for r in conn.execute("SELECT * FROM cloud_archives").fetchall()]
@@ -268,21 +360,14 @@ def _load_tiered_version_entries(
                     sk = _archive_sort_key(ca, idx)
                     vid = _first_nonempty_str(ca, ("version_id", "file_version_id"))
                     if vid:
-                        prev = ca_by_vid.get(vid)
-                        if prev is None or sk >= prev[0]:
-                            ca_by_vid[vid] = (sk, ca)
-                    snap = _first_nonempty_str(ca, ("local_snapshot_id", "source_snapshot_id"))
-                    if snap:
-                        prev = ca_by_snap.get(snap)
-                        if prev is None or sk >= prev[0]:
-                            ca_by_snap[snap] = (sk, ca)
-                    fpath = _first_nonempty_str(ca, ("file_path", "original_path", "path"))
-                    sha = _first_nonempty_str(ca, ("sha256", "content_sha256"))
-                    if fpath and sha:
-                        k = (fpath, sha.lower())
-                        prev = ca_by_path_sha.get(k)
-                        if prev is None or sk >= prev[0]:
-                            ca_by_path_sha[k] = (sk, ca)
+                        ca_by_vid.setdefault(vid, []).append((sk, ca))
+                    else:
+                        # 仅对无 version_id 的极旧记录才按规范化 (path, sha256) 匹配，绝不按共享 local_snapshot_id 匹配
+                        fpath = _first_nonempty_str(ca, ("file_path", "original_path", "path"))
+                        sha = _first_nonempty_str(ca, ("sha256", "content_sha256"))
+                        if fpath and sha:
+                            k = (canonicalize_path(fpath), sha.lower())
+                            ca_by_path_sha.setdefault(k, []).append((sk, ca))
     except sqlite3.OperationalError:
         return [], False, False
 
@@ -290,22 +375,23 @@ def _load_tiered_version_entries(
     for fv in fv_rows:
         vid = _extract_version_id(fv)
         fpath = _extract_file_path(fv)
+        canon_path = canonicalize_path(fpath)
         sha = (_first_nonempty_str(fv, ("sha256", "content_sha256", "raw_sha256")) or "").lower()
-        local_snap = _first_nonempty_str(fv, ("snapshot_id",))
 
-        ca: dict[str, Any] | None = None
+        matched_pairs: list[tuple[tuple[str, int], dict[str, Any]]] = []
         if vid in ca_by_vid:
-            ca = ca_by_vid[vid][1]
-        elif local_snap and local_snap in ca_by_snap:
-            ca = ca_by_snap[local_snap][1]
-        elif fpath and sha and (fpath, sha) in ca_by_path_sha:
-            ca = ca_by_path_sha[(fpath, sha)][1]
+            matched_pairs = sorted(ca_by_vid[vid], key=lambda item: item[0])
+        elif canon_path and sha and (canon_path, sha) in ca_by_path_sha:
+            matched_pairs = sorted(ca_by_path_sha[(canon_path, sha)], key=lambda item: item[0])
 
-        meta = _resolve_version_tier_meta(fv, ca)
+        ca_list = [pair[1] for pair in matched_pairs]
+        primary_ca = ca_list[-1] if ca_list else None
+        meta = _resolve_version_tier_meta(fv, ca_list, canonical_path=canon_path)
         entries.append(
             {
                 "fv": fv,
-                "ca": ca,
+                "ca": primary_ca,
+                "ca_list": ca_list,
                 "meta": meta,
             }
         )
@@ -315,29 +401,95 @@ def _load_tiered_version_entries(
 
 def _resolve_version_tier_meta(
     fv: dict[str, Any],
-    ca: dict[str, Any] | None,
+    ca_or_list: dict[str, Any] | list[dict[str, Any]] | None,
+    *,
+    canonical_path: str | None = None,
 ) -> dict[str, Any]:
-    """根据 file_versions 与可选 cloud_archives 记录推导冷热分层与空间统计元数据。"""
+    """根据 file_versions 与可选多云 cloud_archives 记录推导冷热分层、多云校验与空间统计元数据。"""
+    if isinstance(ca_or_list, list):
+        ca_list = [c for c in ca_or_list if isinstance(c, dict)]
+    elif isinstance(ca_or_list, dict):
+        ca_list = [ca_or_list]
+    else:
+        ca_list = []
+    ca = ca_list[-1] if ca_list else None
+
     version_id = _extract_version_id(fv)
     file_path = _extract_file_path(fv)
+    canon_path = canonical_path if canonical_path is not None else canonicalize_path(file_path)
     file_name = _extract_file_name(fv)
     version_num = _extract_version_num(fv)
     sha256 = (_first_nonempty_str(fv, ("sha256", "content_sha256", "raw_sha256")) or "").lower()
 
+    # 未知大小保留 None，绝不伪装成 0 B；合法 0 B 仍保留 0
     size_bytes = _as_nonneg_int(fv.get("size_bytes"))
     if size_bytes is None:
         size_bytes = _as_nonneg_int(fv.get("file_size"))
     if size_bytes is None:
         size_bytes = _as_nonneg_int(fv.get("size"))
-    if size_bytes is None and ca is not None:
-        size_bytes = (
-            _as_nonneg_int(ca.get("size_bytes"))
-            or _as_nonneg_int(ca.get("file_size"))
-            or _as_nonneg_int(ca.get("freed_bytes"))
-            or _as_nonneg_int(ca.get("released_bytes"))
-        )
     if size_bytes is None:
-        size_bytes = 0
+        for rec in reversed(ca_list):
+            cand_sz = _as_nonneg_int(rec.get("size_bytes"))
+            if cand_sz is None:
+                cand_sz = _as_nonneg_int(rec.get("file_size"))
+            if cand_sz is None:
+                cand_sz = _as_nonneg_int(rec.get("freed_bytes"))
+            if cand_sz is None:
+                cand_sz = _as_nonneg_int(rec.get("released_bytes"))
+            if cand_sz is not None:
+                size_bytes = cand_sz
+                break
+    size_known = size_bytes is not None
+
+    # 逐云副本聚合（保留多云列表与逐云真实校验状态，未验证绝不推定通过）
+    copies_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    copy_order: list[tuple[str, str, str]] = []
+    for rec in ca_list:
+        prov = _first_nonempty_str(
+            rec,
+            ("remote_provider", "provider", "cloud_provider", "remote_name", "backend"),
+        ) or "unknown"
+        snap = _first_nonempty_str(
+            rec,
+            (
+                "cloud_snapshot_id",
+                "remote_snapshot_id",
+                "archive_id",
+                "remote_object_key",
+                "remote_path",
+                "rclone_path",
+                "snapshot_id",
+            ),
+        )
+        repo = _first_nonempty_str(rec, ("remote_repo", "remote_path", "rclone_path")) or ""
+        copy_tier = normalize_tier(_first_nonempty_str(rec, ("storage_tier", "tier")))
+        copy_verified = bool(_as_bool(rec.get("verified")))
+        copy_released = bool(_as_bool(rec.get("local_released")))
+        copy_key = (prov, repo, snap or "")
+        if copy_key not in copies_by_key:
+            copy_order.append(copy_key)
+        copies_by_key[copy_key] = {
+            "remote_provider": prov,
+            "cloud_snapshot_id": snap,
+            "remote_repo": repo or None,
+            "storage_tier": copy_tier or _first_nonempty_str(rec, ("storage_tier", "tier")),
+            "verified": copy_verified,
+            "verified_at": _first_nonempty_str(rec, ("verified_at",)),
+            "uploaded_at": _first_nonempty_str(rec, ("uploaded_at", "archived_at", "synced_at", "created_at")),
+            "released_at": _first_nonempty_str(rec, ("released_at", "local_released_at", "evicted_at", "purged_at")),
+            "local_released": copy_released,
+            "last_error": _first_nonempty_str(rec, ("last_error",)),
+        }
+    cloud_copies = [copies_by_key[k] for k in copy_order]
+
+    remote_providers: list[str] = []
+    verified_providers: list[str] = []
+    for cp in cloud_copies:
+        p = cp["remote_provider"]
+        if p and p != "unknown" and p not in remote_providers:
+            remote_providers.append(p)
+        if cp["verified"] and p and p != "unknown" and p not in verified_providers:
+            verified_providers.append(p)
 
     cloud_snapshot_id = _first_nonempty_str(
         ca,
@@ -352,10 +504,16 @@ def _resolve_version_tier_meta(
         ),
     ) or _first_nonempty_str(fv, ("cloud_snapshot_id", "remote_snapshot_id", "archive_id"))
 
-    remote_provider = _first_nonempty_str(
-        ca,
-        ("remote_provider", "provider", "cloud_provider", "remote_name", "backend"),
-    ) or _first_nonempty_str(fv, ("remote_provider", "cloud_provider"))
+    remote_provider = (
+        remote_providers[0]
+        if remote_providers
+        else (
+            _first_nonempty_str(ca, ("remote_provider", "provider", "cloud_provider", "remote_name", "backend"))
+            or _first_nonempty_str(fv, ("remote_provider", "cloud_provider"))
+        )
+    )
+    if remote_provider and remote_provider not in remote_providers:
+        remote_providers.append(remote_provider)
 
     archived_at = _first_nonempty_str(
         ca,
@@ -367,10 +525,22 @@ def _resolve_version_tier_meta(
         ("released_at", "local_released_at", "evicted_at", "purged_at"),
     ) or _first_nonempty_str(fv, ("released_at", "local_released_at"))
 
-    explicit_tier = normalize_tier(
-        _first_nonempty_str(ca, ("storage_tier", "tier"))
-        or _first_nonempty_str(fv, ("storage_tier", "tier"))
-    )
+    # 多云情况下：只要任一云记录仍标 synced_both 或 local_released=0，则本地仍存在，不误判 cold_cloud
+    explicit_tiers = [
+        t
+        for t in (
+            normalize_tier(_first_nonempty_str(rec, ("storage_tier", "tier")))
+            for rec in ca_list
+        )
+        if t is not None
+    ]
+    fv_explicit_tier = normalize_tier(_first_nonempty_str(fv, ("storage_tier", "tier")))
+    if "synced_both" in explicit_tiers:
+        explicit_tier: str | None = "synced_both"
+    elif explicit_tiers:
+        explicit_tier = explicit_tiers[-1]
+    else:
+        explicit_tier = fv_explicit_tier
 
     raw_status = (
         _first_nonempty_str(ca, ("status", "archive_status", "sync_status"))
@@ -378,10 +548,11 @@ def _resolve_version_tier_meta(
         or ""
     ).lower()
 
-    released_flag: bool | None = None
-    for rec in (ca, fv):
+    released_flags: list[bool] = []
+    for rec in (*ca_list, fv):
         if not isinstance(rec, dict):
             continue
+        found_flag: bool | None = None
         for k in (
             "local_released",
             "local_evicted",
@@ -392,19 +563,21 @@ def _resolve_version_tier_meta(
         ):
             b = _as_bool(rec.get(k))
             if b is not None:
-                released_flag = b
+                found_flag = b
                 break
-        if released_flag is not None:
-            break
-        for k in ("local_exists", "has_local_copy"):
-            b = _as_bool(rec.get(k))
-            if b is not None:
-                released_flag = not b
-                break
-        if released_flag is not None:
-            break
+        if found_flag is None:
+            for k in ("local_exists", "has_local_copy"):
+                b = _as_bool(rec.get(k))
+                if b is not None:
+                    found_flag = not b
+                    break
+        if found_flag is not None:
+            released_flags.append(found_flag)
 
-    is_local_released = bool(released_flag) or bool(released_at) or (raw_status in _COLD_STATUSES)
+    if released_flags:
+        is_local_released = all(released_flags) if ca_list else released_flags[0]
+    else:
+        is_local_released = bool(released_at) or (raw_status in _COLD_STATUSES)
 
     if explicit_tier is not None:
         storage_tier = explicit_tier
@@ -422,30 +595,52 @@ def _resolve_version_tier_meta(
 
     if storage_tier == "cold_cloud":
         freed_override = None
-        if ca is not None:
-            freed_override = _as_nonneg_int(ca.get("freed_bytes"))
+        for rec in reversed(ca_list):
+            freed_override = _as_nonneg_int(rec.get("freed_bytes"))
             if freed_override is None:
-                freed_override = _as_nonneg_int(ca.get("released_bytes"))
-        freed_bytes = freed_override if freed_override is not None else size_bytes
-        local_used_bytes = 0
+                freed_override = _as_nonneg_int(rec.get("released_bytes"))
+            if freed_override is not None:
+                break
+        freed_bytes: int | None = freed_override if freed_override is not None else size_bytes
+        local_used_bytes: int | None = 0
         needs_cloud_retrieve = True
     else:
         freed_bytes = 0
         local_used_bytes = size_bytes
         needs_cloud_retrieve = False
 
+    # 修订计划：单云当场校验通过即可释放且提醒冗余不足
+    is_archived = storage_tier in ("synced_both", "cold_cloud") or bool(cloud_copies)
+    low_redundancy = bool(is_archived and len(remote_providers) == 1)
+    redundancy_warning = (
+        "当前仅单云副本，冗余不足，建议补充第二家独立网盘备份。"
+        if low_redundancy
+        else None
+    )
+
     return {
         "version_id": version_id,
         "file_path": file_path,
+        "canonical_path": canon_path,
         "file_name": file_name,
         "version_num": version_num,
         "sha256": sha256,
         "size_bytes": size_bytes,
+        "size_known": size_known,
+        "size_display": _format_size_display(size_bytes),
+        "total_bytes": size_bytes,
         "local_used_bytes": local_used_bytes,
         "freed_bytes": freed_bytes,
         "storage_tier": storage_tier,
         "cloud_snapshot_id": cloud_snapshot_id,
         "remote_provider": remote_provider,
+        "remote_providers": remote_providers,
+        "cloud_copies": cloud_copies,
+        "cloud_copy_count": len(cloud_copies),
+        "verified": len(verified_providers) > 0,
+        "verified_providers": verified_providers,
+        "low_redundancy": low_redundancy,
+        "redundancy_warning": redundancy_warning,
         "archived_at": archived_at,
         "released_at": released_at,
         "needs_cloud_retrieve": needs_cloud_retrieve,
@@ -454,14 +649,8 @@ def _resolve_version_tier_meta(
     }
 
 
-def get_storage_tier_summary(db_path: str | os.PathLike[str]) -> dict[str, Any]:
-    """统计热数据（hot_local）、双份已同步（synced_both）、纯云端冷数据（cold_cloud）的
-    文件数、版本数、本地占用字节数与已释放空间字节数。
-
-    若 `cloud_archives` 表尚不存在，优雅返回全部为 `hot_local` 的零报错结果。
-    """
-    entries, fv_exists, ca_exists = _load_tiered_version_entries(db_path)
-
+def _aggregate_entries_summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """按统一规范化路径与多云副本汇总冷热分层统计（支持 >4GB 整数与未知大小计数）。"""
     tier_files: dict[str, set[str]] = {t: set() for t in VALID_TIERS}
     tiers: dict[str, dict[str, int]] = {
         t: {
@@ -470,70 +659,172 @@ def get_storage_tier_summary(db_path: str | os.PathLike[str]) -> dict[str, Any]:
             "local_used_bytes": 0,
             "freed_bytes": 0,
             "total_bytes": 0,
+            "unknown_size_count": 0,
         }
         for t in VALID_TIERS
     }
     all_files: set[str] = set()
+    archived_files: set[str] = set()
     providers: dict[str, dict[str, int]] = {}
 
     total_local_used = 0
     total_freed = 0
     total_bytes = 0
+    unknown_size_count = 0
 
     for entry in entries:
         meta = entry["meta"]
         t = meta["storage_tier"]
-        file_key = meta["file_path"] or meta["file_name"] or meta["version_id"]
+        file_key = meta.get("canonical_path") or meta["file_path"] or meta["file_name"] or meta["version_id"]
         all_files.add(file_key)
         tier_files[t].add(file_key)
+        if t in ("synced_both", "cold_cloud"):
+            archived_files.add(file_key)
 
-        sz = int(meta["size_bytes"])
-        loc = int(meta["local_used_bytes"])
-        freed = int(meta["freed_bytes"])
+        sz_opt = meta["size_bytes"]
+        loc_opt = meta["local_used_bytes"]
+        freed_opt = meta["freed_bytes"]
 
         tiers[t]["version_count"] += 1
-        tiers[t]["local_used_bytes"] += loc
-        tiers[t]["freed_bytes"] += freed
-        tiers[t]["total_bytes"] += sz
+        if sz_opt is None:
+            unknown_size_count += 1
+            tiers[t]["unknown_size_count"] += 1
+        else:
+            sz = int(sz_opt)
+            tiers[t]["total_bytes"] += sz
+            total_bytes += sz
+        if loc_opt is not None:
+            loc = int(loc_opt)
+            tiers[t]["local_used_bytes"] += loc
+            total_local_used += loc
+        if freed_opt is not None:
+            freed = int(freed_opt)
+            tiers[t]["freed_bytes"] += freed
+            total_freed += freed
 
-        total_local_used += loc
-        total_freed += freed
-        total_bytes += sz
-
-        prov = meta.get("remote_provider")
-        if prov and t in ("synced_both", "cold_cloud"):
+        # 多云逐提供方统计
+        seen_provs: set[str] = set()
+        for cp in meta.get("cloud_copies") or []:
+            prov = cp.get("remote_provider")
+            if not prov or prov == "unknown" or prov in seen_provs:
+                continue
+            seen_provs.add(prov)
             pstat = providers.setdefault(
                 prov,
                 {
                     "version_count": 0,
                     "synced_version_count": 0,
                     "cold_version_count": 0,
+                    "verified_version_count": 0,
                     "total_bytes": 0,
                     "freed_bytes": 0,
                 },
             )
             pstat["version_count"] += 1
-            if t == "synced_both":
-                pstat["synced_version_count"] += 1
-            else:
+            if t == "cold_cloud":
                 pstat["cold_version_count"] += 1
-            pstat["total_bytes"] += sz
-            pstat["freed_bytes"] += freed
+            else:
+                pstat["synced_version_count"] += 1
+            if cp.get("verified"):
+                pstat["verified_version_count"] += 1
+            if sz_opt is not None:
+                pstat["total_bytes"] += int(sz_opt)
+            if freed_opt is not None:
+                pstat["freed_bytes"] += int(freed_opt)
+
+        if not seen_provs:
+            prov = meta.get("remote_provider")
+            if prov and t in ("synced_both", "cold_cloud"):
+                pstat = providers.setdefault(
+                    prov,
+                    {
+                        "version_count": 0,
+                        "synced_version_count": 0,
+                        "cold_version_count": 0,
+                        "verified_version_count": 0,
+                        "total_bytes": 0,
+                        "freed_bytes": 0,
+                    },
+                )
+                pstat["version_count"] += 1
+                if t == "synced_both":
+                    pstat["synced_version_count"] += 1
+                else:
+                    pstat["cold_version_count"] += 1
+                if meta.get("verified"):
+                    pstat["verified_version_count"] += 1
+                if sz_opt is not None:
+                    pstat["total_bytes"] += int(sz_opt)
+                if freed_opt is not None:
+                    pstat["freed_bytes"] += int(freed_opt)
 
     for t in VALID_TIERS:
         tiers[t]["file_count"] = len(tier_files[t])
 
     return {
-        "ok": True,
-        "file_versions_table_exists": fv_exists,
-        "cloud_archives_table_exists": ca_exists,
         "total_files": len(all_files),
+        "archived_files": len(archived_files),
         "total_versions": len(entries),
         "local_used_bytes": total_local_used,
         "freed_bytes": total_freed,
         "total_bytes": total_bytes,
+        "unknown_size_count": unknown_size_count,
         "tiers": tiers,
         "providers": providers,
+    }
+
+
+def get_storage_tier_summary(
+    db_path: str | os.PathLike[str],
+    *,
+    allowed_projects: Iterable[str] | None = None,
+    allowed_dirs: Iterable[str] | None = None,
+    scope: str | None = None,
+) -> dict[str, Any]:
+    """统计热数据（hot_local）、双份已同步（synced_both）、纯云端冷数据（cold_cloud）的
+    文件数、版本数、本地占用字节数与已释放空间字节数。
+
+    - 按 version_id 严格关联 cloud_archives（禁止仅凭共享快照判断归档）；
+    - 等价路径别名归一化后统计文件数；
+    - 当显式传入白名单（allowed_projects / allowed_dirs）或 scope='current' 时，
+      将当前范围与全部历史明确分开，空白名单严格返回 0 项。
+    """
+    entries, fv_exists, ca_exists = _load_tiered_version_entries(db_path)
+    all_summary = _aggregate_entries_summary(entries)
+
+    use_scope_filter = (
+        allowed_projects is not None
+        or allowed_dirs is not None
+        or (isinstance(scope, str) and scope.strip().lower() == "current")
+    )
+    if use_scope_filter:
+        scoped_entries: list[dict[str, Any]] = []
+        for entry in entries:
+            meta = entry["meta"]
+            ok, _ = match_version_scope(
+                meta["file_path"],
+                project=meta.get("project"),
+                allowed_projects=allowed_projects if allowed_projects is not None else [],
+                allowed_dirs=allowed_dirs if allowed_dirs is not None else [],
+            )
+            if ok:
+                scoped_entries.append(entry)
+        scope_summary = _aggregate_entries_summary(scoped_entries)
+        active = scope_summary
+        active_scope_label = "current"
+    else:
+        scope_summary = all_summary
+        active = all_summary
+        active_scope_label = "all_history"
+
+    return {
+        "ok": True,
+        "scope": active_scope_label,
+        "file_versions_table_exists": fv_exists,
+        "cloud_archives_table_exists": ca_exists,
+        **active,
+        "current_scope": scope_summary,
+        "all_history": all_summary,
     }
 
 
@@ -680,14 +971,19 @@ def search_tiered_versions(
     tier: str | Iterable[str] | None = None,
     project: str | None = None,
     *,
+    allowed_projects: Iterable[str] | None = None,
+    allowed_dirs: Iterable[str] | None = None,
+    scope: str | None = None,
     order: str = "desc",
     target_tz: tzinfo | None = None,
 ) -> dict[str, Any]:
     """冷热感知版本检索：
     - 即使文件本地热副本已释放（storage_tier == "cold_cloud"），本地 SQLite 索引依然能秒搜命中，
-      明确返回 storage_tier、cloud_snapshot_id、remote_provider、needs_cloud_retrieve=True 与明确提示，
-      绝不编造正文；
+      明确返回 storage_tier、cloud_snapshot_id、remote_provider、remote_providers、cloud_copies、
+      verified、needs_cloud_retrieve=True 与明确提示，绝不编造正文；
+    - 保留真实大小（未知大小返回 None，不伪装成 0 B）、多云信息与逐云校验状态；
     - 严格保留 P1-5 版本号防错引锁（搜「第 N 版」绝不错引其他版本）；
+    - 支持 allowed_projects / allowed_dirs 范围过滤（空白名单返回 0 条）；
     - 若 cloud_archives 表尚不存在，优雅按全部 hot_local 处理并零报错返回。
     """
     q_clean = str(query or "").strip()
@@ -711,16 +1007,33 @@ def search_tiered_versions(
     if not fv_exists or not entries:
         return _empty_search_result(q_clean, tier_label, proj_clean, ca_exists)
 
-    # 1. 构造检索行并按 tier 预过滤
+    use_scope_filter = (
+        allowed_projects is not None
+        or allowed_dirs is not None
+        or (isinstance(scope, str) and scope.strip().lower() == "current")
+    )
+
+    # 1. 构造检索行并按 tier 与白名单范围预过滤
     entry_by_uid: dict[str, dict[str, Any]] = {}
     search_rows: list[dict[str, Any]] = []
     for entry in entries:
-        t = entry["meta"]["storage_tier"]
+        meta = entry["meta"]
+        t = meta["storage_tier"]
         if allowed_tiers is not None and t not in allowed_tiers:
             continue
+        scope_reason = "unrestricted"
+        if use_scope_filter:
+            in_scope, scope_reason = match_version_scope(
+                meta["file_path"],
+                project=meta.get("project"),
+                allowed_projects=allowed_projects if allowed_projects is not None else [],
+                allowed_dirs=allowed_dirs if allowed_dirs is not None else [],
+            )
+            if not in_scope:
+                continue
         srow = _build_enriched_search_row(entry)
         uid = str(srow["id"])
-        entry_by_uid[uid] = {**entry, "search_row": srow}
+        entry_by_uid[uid] = {**entry, "search_row": srow, "scope_match_reason": scope_reason}
         search_rows.append(srow)
 
     if not search_rows:
@@ -774,40 +1087,65 @@ def search_tiered_versions(
 
     timeline_by_uid = {str(item.get("id")): item for item in timeline if isinstance(item, dict)}
 
-    # 3. 逐条拼装冷热感知结果项
+    # 3. 逐条拼装冷热感知结果项（完整保留真实大小、多云副本、逐云校验与范围匹配原因）
     items: list[dict[str, Any]] = []
     single_match = len(matched_ids) == 1
+
+    def _base_item_fields(
+        uid_val: str,
+        meta_val: dict[str, Any],
+        tl_val: dict[str, Any],
+        scope_reason_val: str,
+    ) -> dict[str, Any]:
+        return {
+            "id": uid_val,
+            "version_id": meta_val["version_id"],
+            "file_path": meta_val["file_path"],
+            "canonical_path": meta_val["canonical_path"],
+            "file_name": meta_val["file_name"],
+            "version_num": meta_val["version_num"],
+            "sha256": meta_val["sha256"],
+            "size_bytes": meta_val["size_bytes"],
+            "size_known": meta_val["size_known"],
+            "size_display": meta_val["size_display"],
+            "total_bytes": meta_val["size_bytes"],
+            "captured_at": meta_val["captured_at"],
+            "project": tl_val.get("project") or meta_val.get("project"),
+            "timestamp": tl_val.get("timestamp"),
+            "storage_tier": meta_val["storage_tier"],
+            "cloud_snapshot_id": meta_val["cloud_snapshot_id"],
+            "remote_provider": meta_val["remote_provider"],
+            "remote_providers": list(meta_val["remote_providers"]),
+            "cloud_copies": list(meta_val["cloud_copies"]),
+            "cloud_copy_count": meta_val["cloud_copy_count"],
+            "verified": meta_val["verified"],
+            "verified_providers": list(meta_val["verified_providers"]),
+            "low_redundancy": meta_val["low_redundancy"],
+            "redundancy_warning": meta_val["redundancy_warning"],
+            "archived_at": meta_val["archived_at"],
+            "released_at": meta_val["released_at"],
+            "scope_match_reason": scope_reason_val,
+        }
 
     for uid in matched_ids:
         bound = entry_by_uid[uid]
         fv = bound["fv"]
         meta = bound["meta"]
+        scope_reason = bound.get("scope_match_reason", "unrestricted")
         tl_item = timeline_by_uid.get(uid) or build_timeline_entry(bound["search_row"], target_tz=target_tz)
         t = meta["storage_tier"]
+        base_fields = _base_item_fields(uid, meta, tl_item, scope_reason)
 
         if t == "cold_cloud":
-            item = {
-                "id": uid,
-                "version_id": meta["version_id"],
-                "file_path": meta["file_path"],
-                "file_name": meta["file_name"],
-                "version_num": meta["version_num"],
-                "sha256": meta["sha256"],
-                "size_bytes": meta["size_bytes"],
-                "captured_at": meta["captured_at"],
-                "project": tl_item.get("project") or meta.get("project"),
-                "timestamp": tl_item.get("timestamp"),
-                "storage_tier": "cold_cloud",
-                "cloud_snapshot_id": meta["cloud_snapshot_id"],
-                "remote_provider": meta["remote_provider"],
-                "archived_at": meta["archived_at"],
-                "released_at": meta["released_at"],
-                "needs_cloud_retrieve": True,
-                "hint": _build_cold_hint(meta),
-                "evidence_valid": False,
-                "quote": None,
-            }
-            items.append(item)
+            items.append(
+                {
+                    **base_fields,
+                    "needs_cloud_retrieve": True,
+                    "hint": _build_cold_hint(meta),
+                    "evidence_valid": False,
+                    "quote": None,
+                }
+            )
             continue
 
         # 热数据（hot_local）或双份已同步（synced_both）
@@ -817,25 +1155,11 @@ def search_tiered_versions(
                 hint = (
                     "本地热副本已通过 SHA-256 校验，可直接查看原文。"
                     if t == "hot_local"
-                    else f"本地热副本已通过 SHA-256 校验（云端 {meta.get('remote_provider') or '归档'} 亦有备份），可直接查看原文。"
+                    else f"本地热副本已通过 SHA-256 校验（云端 {', '.join(meta['remote_providers']) or '归档'} 亦有备份），可直接查看原文。"
                 )
                 items.append(
                     {
-                        "id": uid,
-                        "version_id": meta["version_id"],
-                        "file_path": meta["file_path"],
-                        "file_name": meta["file_name"],
-                        "version_num": meta["version_num"],
-                        "sha256": meta["sha256"],
-                        "size_bytes": meta["size_bytes"],
-                        "captured_at": meta["captured_at"],
-                        "project": tl_item.get("project") or meta.get("project"),
-                        "timestamp": tl_item.get("timestamp"),
-                        "storage_tier": t,
-                        "cloud_snapshot_id": meta["cloud_snapshot_id"],
-                        "remote_provider": meta["remote_provider"],
-                        "archived_at": meta["archived_at"],
-                        "released_at": meta["released_at"],
+                        **base_fields,
                         "needs_cloud_retrieve": False,
                         "hint": hint,
                         "evidence_valid": True,
@@ -844,25 +1168,11 @@ def search_tiered_versions(
                 )
             elif t == "synced_both":
                 # 本地热副本损坏/缺失但云端有双份归档：绝不编造正文，提示从云端按需取回
-                prov = meta.get("remote_provider") or "云端"
+                prov = ", ".join(meta["remote_providers"]) or meta.get("remote_provider") or "云端"
                 snap = meta.get("cloud_snapshot_id") or "未知云端快照"
                 items.append(
                     {
-                        "id": uid,
-                        "version_id": meta["version_id"],
-                        "file_path": meta["file_path"],
-                        "file_name": meta["file_name"],
-                        "version_num": meta["version_num"],
-                        "sha256": meta["sha256"],
-                        "size_bytes": meta["size_bytes"],
-                        "captured_at": meta["captured_at"],
-                        "project": tl_item.get("project") or meta.get("project"),
-                        "timestamp": tl_item.get("timestamp"),
-                        "storage_tier": t,
-                        "cloud_snapshot_id": meta["cloud_snapshot_id"],
-                        "remote_provider": meta["remote_provider"],
-                        "archived_at": meta["archived_at"],
-                        "released_at": meta["released_at"],
+                        **base_fields,
                         "needs_cloud_retrieve": True,
                         "hint": f"本地副本缺失或 SHA-256 校验失败，已拒绝直接引用；可从云端（{prov}，快照：{snap}）按需取回并校验后查看。",
                         "evidence_valid": False,
@@ -882,27 +1192,16 @@ def search_tiered_versions(
             # 多候选 ASK 场景：绝不泄露正文，仅返回安全元数据与冷热状态
             items.append(
                 {
-                    "id": uid,
-                    "version_id": meta["version_id"],
-                    "file_path": meta["file_path"],
-                    "file_name": meta["file_name"],
-                    "version_num": meta["version_num"],
-                    "sha256": meta["sha256"],
-                    "size_bytes": meta["size_bytes"],
-                    "captured_at": meta["captured_at"],
-                    "project": tl_item.get("project") or meta.get("project"),
-                    "timestamp": tl_item.get("timestamp"),
-                    "storage_tier": t,
-                    "cloud_snapshot_id": meta["cloud_snapshot_id"],
-                    "remote_provider": meta["remote_provider"],
-                    "archived_at": meta["archived_at"],
-                    "released_at": meta["released_at"],
+                    **base_fields,
                     "needs_cloud_retrieve": False,
                     "hint": f"本地热副本可用（{_TIER_LABELS_ZH.get(t, t)}），请指定版本号后校验原文。",
                     "evidence_valid": False,
                     "quote": None,
                 }
             )
+
+    known_sizes = [int(it["size_bytes"]) for it in items if it.get("size_bytes") is not None]
+    total_bytes_val: int | None = sum(known_sizes) if known_sizes else None
 
     if len(items) == 1:
         top = items[0]
@@ -914,10 +1213,16 @@ def search_tiered_versions(
             "project_filter": proj_clean,
             "ids": [top["id"]],
             "total": 1,
+            "total_bytes": top["size_bytes"],
             "items": items,
             "storage_tier": top["storage_tier"],
             "cloud_snapshot_id": top["cloud_snapshot_id"],
             "remote_provider": top["remote_provider"],
+            "remote_providers": top["remote_providers"],
+            "verified": top["verified"],
+            "verified_providers": top["verified_providers"],
+            "low_redundancy": top["low_redundancy"],
+            "redundancy_warning": top["redundancy_warning"],
             "needs_cloud_retrieve": top["needs_cloud_retrieve"],
             "hint": top["hint"],
             "evidence_valid": top["evidence_valid"],
@@ -940,6 +1245,7 @@ def search_tiered_versions(
         "project_filter": proj_clean,
         "ids": [it["id"] for it in items],
         "total": len(items),
+        "total_bytes": total_bytes_val,
         "items": items,
         "storage_tier": top_tier,
         "cloud_snapshot_id": None,

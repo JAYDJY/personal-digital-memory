@@ -23,6 +23,8 @@ import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.utils import formatdate
 import fcntl
+import tempfile
+from contextlib import contextmanager
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -192,8 +194,8 @@ def save_auth_credentials(auth_path: Path, updates: dict[str, Any]) -> dict[str,
                 current[k] = v
     current["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     auth_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = auth_path.with_suffix(".json.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, name = tempfile.mkstemp(dir=auth_path.parent)
+    tmp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(current, f, ensure_ascii=False, indent=2)
@@ -209,12 +211,17 @@ def save_auth_credentials(auth_path: Path, updates: dict[str, Any]) -> dict[str,
     return current
 
 
+@contextmanager
+def _auth_lock(path):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with open(path.with_suffix(".lock"),"a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        yield
+
+
 def clear_auth_credentials(auth_path: Path) -> None:
-    """安全清除本机夸克网盘 Cookie 凭据。"""
-    try:
+    with _auth_lock(auth_path):
         auth_path.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def public_auth_status(auth_path: Path) -> dict[str, Any]:
@@ -230,7 +237,8 @@ def public_auth_status(auth_path: Path) -> dict[str, Any]:
         "auth_file": str(auth_path),
         "has_cookie": has_cookie,
         "has_session_keys": has_pus,
-        "authorized": has_cookie,
+        "authorized": bool(has_cookie and creds.get("verified")),
+        "verified": bool(has_cookie and creds.get("verified")),
         "nickname": str(creds.get("nickname") or ""),
         "member_type": str(creds.get("member_type") or ""),
         "total_gb": round(total_b / (1024 ** 3), 2) if total_b > 0 else 0.0,
@@ -281,6 +289,7 @@ class QuarkNetdiskClient:
         self.dlink_ttl = max(60, int(dlink_ttl))
         self._lock = threading.RLock()
         self._creds = load_auth_credentials(auth_path)
+        self._generation = self._creds.get("generation")
         self._dlink_cache: dict[str, tuple[str, float]] = {}  # fid -> (download_url, fetched_mono)
         # 夸克网盘为国内直连域名，禁用环境代理以免 Clash/系统代理拖慢或劫持
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -321,15 +330,20 @@ class QuarkNetdiskClient:
             return dict(self._creds)
 
     def _get_cookie(self) -> str:
-        with self._lock:
-            cookie = str(self._creds.get("cookie") or "").strip()
-        if not cookie:
-            self.reload_credentials()
-            with self._lock:
-                cookie = str(self._creds.get("cookie") or "").strip()
-        if not cookie:
-            raise QuarkAPIError("尚未配置夸克网盘 Cookie，请先点击「配置夸克网盘 Cookie」完成授权。", code=401, status_code=401)
+        credentials = self.reload_credentials()
+        cookie = str(credentials.get("cookie") or "").strip()
+        if not cookie or credentials.get("generation") != self._generation:
+            raise QuarkAPIError("授权已清除或变更，请重新连接。", code=401, status_code=401)
+        self._tls_local.request_cookie = cookie
         return cookie
+
+    def close(self):
+        for key in list(getattr(self._tls_local, "conns", {})):
+            self._drop_keepalive_conn(*key)
+
+    def __del__(self):
+        if hasattr(self,"_tls_local"):
+            self.close()
 
     def _secrets(self) -> list[str]:
         with self._lock:
@@ -347,12 +361,15 @@ class QuarkNetdiskClient:
         if not set_cookies:
             return
         with self._lock:
-            old_cookie = str(self._creds.get("cookie") or "")
+            old_cookie = getattr(self._tls_local, "request_cookie", str(self._creds.get("cookie") or ""))
             new_cookie = _merge_set_cookies(old_cookie, set_cookies)
             if new_cookie and new_cookie != old_cookie:
                 self._creds["cookie"] = new_cookie
                 try:
-                    save_auth_credentials(self.auth_path, {"cookie": new_cookie})
+                    with _auth_lock(self.auth_path):
+                        disk = load_auth_credentials(self.auth_path)
+                        if disk.get("cookie") == old_cookie and disk.get("generation") == self._generation:
+                            save_auth_credentials(self.auth_path, {"cookie": new_cookie})
                 except OSError:
                     pass
 
@@ -397,6 +414,8 @@ class QuarkNetdiskClient:
                 conn.request(method, req_path, body=data, headers=hdrs)
                 resp = conn.getresponse()
                 raw_bytes = resp.read()
+                if threading.current_thread() is not threading.main_thread():
+                    self._drop_keepalive_conn(scheme, host, port)
                 status_code = int(resp.status)
                 resp_headers = resp.headers
             except (http.client.HTTPException, socket.timeout, TimeoutError, OSError) as exc:
@@ -782,6 +801,18 @@ class QuarkNetdiskClient:
         # 5. upload/finish
         fin_data = self._finish_upload(task_id, obj_key)
         return {"fid": str(fin_data.get("fid") or pre_data.get("fid") or ""), "size": size, "rapid": False}
+
+    def wait_until_listed(self, parent: str, name: str, fid: str, size: int) -> str:
+        """Wait for a confirmed write to appear. Never repeat the write."""
+        for delay in (0, 0.25, 0.75, 1.5):
+            if delay:
+                time.sleep(delay)
+            for item in self.list_dir_by_fid(parent):
+                actual = str(item.get("fid") or "")
+                if (actual and (not fid or actual == fid)
+                        and item.get("file_name") == name and int(item.get("size", -1)) == size):
+                    return actual
+        raise QuarkAPIError("上传已提交，目录暂未确认，请稍后重新校验")
 
     def _finish_upload(self, task_id: str, obj_key: str) -> dict[str, Any]:
         url = self._api_url("/1/clouddrive/file/upload/finish")
@@ -1189,6 +1220,9 @@ class QuarkResticServer:
                             existing_fid=existing_fid,
                         )
                         fid = str(created.get("fid") or "")
+                        # A snapshot is the publication point for other readers.
+                        if bucket == "snapshots" or not fid:
+                            fid = parent.client.wait_until_listed(bfid, name, fid, len(req_body))
                         with parent._lock:
                             if bucket in parent._dir_cache:
                                 parent._dir_cache[bucket][name] = {"fid": fid, "size": len(req_body)}
@@ -1271,6 +1305,7 @@ def _serve_quark_proxy_daemon(
                 "port": port,
                 "remote_root": server_adapter.remote_root,
                 "auth_file": str(auth_path),
+                "generation": load_auth_credentials(auth_path).get("generation"),
                 "started_at": time.time(),
             },
             ensure_ascii=False,
@@ -1319,6 +1354,7 @@ def ensure_quark_proxy(
                 if (
                     data.get("remote_root") == norm_root
                     and data.get("auth_file") == str(auth_path)
+                    and data.get("generation") == load_auth_credentials(auth_path).get("generation")
                     and _pid_alive(pid)
                     and port > 0
                     and _port_open(port, timeout=0.15)
@@ -1397,44 +1433,35 @@ def configure_quark_cookie(
     if not cleaned:
         return {"ok": False, "reason": "empty_cookie", "message": "Cookie 不能为空，请从浏览器复制 pan.quark.cn 的完整 Cookie。"}
 
-    save_auth_credentials(auth_path, {"cookie": cleaned})
     if not verify:
-        return {"ok": True, "verified": False, **public_auth_status(auth_path), "message": "已保存夸克网盘 Cookie（0600 权限）。"}
-
-    client = QuarkNetdiskClient(auth_path)
-    try:
-        acct = client.get_account_info()
-        member = client.get_member_info()
-        nickname = str(acct.get("nickname") or acct.get("mobilekps") or "夸克用户")
-        member_type = str(member.get("member_type") or "NORMAL")
-        total_bytes = int(member.get("total_capacity") or 0)
-        used_bytes = int(member.get("use_capacity") or 0)
-        save_auth_credentials(
-            auth_path,
-            {
-                "nickname": nickname,
-                "member_type": member_type,
-                "total_bytes": total_bytes,
-                "used_bytes": used_bytes,
-            },
-        )
-        status = public_auth_status(auth_path)
-        return {
-            "ok": True,
-            "verified": True,
-            **status,
-            "message": (
-                f"夸克网盘 Cookie 校验通过（账号：{nickname} · {member_type} · "
-                f"可用 {status['free_gb']:.1f} GB / {status['total_gb']:.1f} GB）。"
-            ),
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "verified": False,
-            "reason": "quark_cookie_invalid",
-            "message": f"夸克网盘 Cookie 校验失败：{_mask_secret(str(exc), [cleaned])}",
-        }
+        return dict(ok=False,verified=False,message="请先校验，现有账户未改动。")
+    auth_path.parent.mkdir(parents=True,exist_ok=True)
+    previous = load_auth_credentials(auth_path)
+    with tempfile.TemporaryDirectory(dir=auth_path.parent,prefix=".verify-") as scratch:
+        candidate = Path(scratch) / "candidate.json"
+        save_auth_credentials(candidate, {"cookie":cleaned, "generation":os.urandom(16).hex()})
+        client = QuarkNetdiskClient(candidate, timeout=12)
+        try:
+            acct = client.get_account_info()
+            member = client.get_member_info()
+            if not acct or not member:
+                raise ValueError("无法确认账户")
+            save_auth_credentials(candidate, dict(
+                nickname=str(acct.get("nickname") or "夸克用户"),
+                member_type=str(member.get("member_type") or "NORMAL"),
+                total_bytes=int(member.get("total_capacity") or 0),
+                used_bytes=int(member.get("use_capacity") or 0),
+                verified=True))
+            with _auth_lock(auth_path):
+                if previous != load_auth_credentials(auth_path):
+                    return dict(ok=False,verified=False,message="授权已发生变化，请重试。")
+                candidate.replace(auth_path)
+            return dict(ok=True,**public_auth_status(auth_path),message="已验证并保存夸克账户。")
+        except Exception:
+            return dict(ok=False,verified=False,reason="quark_cookie_invalid",
+                        message="验证失败，请检查网络与 Cookie 有效期。原授权未改动。")
+        finally:
+            client.close()
 
 
 def main() -> None:

@@ -53,6 +53,8 @@ SOURCE_ALIASES: dict[str, tuple[str, ...]] = {
     "codex": ("codex",),
     "dsh": ("dsh",),
     "claude_code": ("claude code", "claudecode", "claude"),
+    "wechat": ("微信", "wechat", "wx"),
+    "documents": ("普通文档", "本地文档", "文档资料", "documents"),
 }
 
 # Bilingual / synonym groups (all lowercase)
@@ -1977,6 +1979,9 @@ def _score_text_with_type(
     if not text_norm:
         return 0.0, "none"
 
+    # Short project aliases must be whole tokens, not e.g. the prefix of pdm81.
+    synonym_variants = [v for v in synonym_variants if v != "pdm"
+                        or re.search(r"(?<![a-z0-9])pdm(?![a-z0-9])", text_norm)]
     # 1. Exact match
     if text_norm == primary_kw:
         return 100.0, "exact"
@@ -2189,10 +2194,34 @@ def _vector_fallback_candidates(
     return out
 
 
+def _resolve_explicit_source_groups(
+    source: str | None,
+    candidate_groups: Sequence[tuple[str, ...]],
+) -> list[tuple[str, ...]]:
+    """Resolve an explicit source filter argument into matching source alias group(s)."""
+    if not isinstance(source, str):
+        return []
+    cleaned = _normalize_text(source)
+    if not cleaned or cleaned in ("all", "any", "*", "全部", "全部来源"):
+        return []
+    matched: list[tuple[str, ...]] = []
+    for grp in candidate_groups:
+        if any(cleaned == alias or alias == cleaned for alias in grp):
+            matched.append(grp)
+    if not matched:
+        for grp in candidate_groups:
+            if any(cleaned in alias or alias in cleaned for alias in grp):
+                matched.append(grp)
+    if not matched:
+        matched.append((cleaned,))
+    return matched
+
+
 def parse_query_plan(
     query: str,
     *,
     project: str | None = None,
+    source: str | None = None,
     known_sources: Sequence[str] | None = None,
     alias_groups: Sequence[tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
@@ -2205,8 +2234,10 @@ def parse_query_plan(
         if isinstance(project, str) and project.strip()
         else None
     )
+    candidate_source_groups = _build_source_groups_from_names(known_sources)
+    explicit_source_groups = _resolve_explicit_source_groups(source, candidate_source_groups)
 
-    if not query.strip() and target_project_key is None:
+    if not query.strip() and target_project_key is None and not explicit_source_groups:
         return {
             "is_empty": True,
             "id_filters": [],
@@ -2228,8 +2259,10 @@ def parse_query_plan(
     id_filters, query_without_ids = _extract_id_filters(query)
     norm_q = _normalize_text(query_without_ids)
 
-    candidate_source_groups = _build_source_groups_from_names(known_sources)
     source_groups, remaining = _extract_sources(norm_q, candidate_source_groups)
+    for grp in explicit_source_groups:
+        if grp not in source_groups:
+            source_groups.append(grp)
     time_intent, query_order, remaining = _extract_time_intent(remaining)
     kw = _strip_conversational_noise(remaining)
 
@@ -2322,6 +2355,7 @@ def _search_detailed(
     rows: Iterable[dict[str, Any]],
     *,
     project: str | None = None,
+    source: str | None = None,
     order: str | None = None,
     alias_groups: Sequence[tuple[str, ...]] | None = None,
     target_tz: tzinfo | None = None,
@@ -2342,15 +2376,19 @@ def _search_detailed(
         if isinstance(project, str) and project.strip()
         else None
     )
+    candidate_source_groups = _build_source_groups(row_list)
+    explicit_source_groups = _resolve_explicit_source_groups(source, candidate_source_groups)
 
-    if not query.strip() and target_project_key is None:
+    if not query.strip() and target_project_key is None and not explicit_source_groups:
         return [], None, None
 
     id_filters, query_without_ids = _extract_id_filters(query)
     norm_q = _normalize_text(query_without_ids)
 
-    candidate_source_groups = _build_source_groups(row_list)
     source_groups, remaining = _extract_sources(norm_q, candidate_source_groups)
+    for grp in explicit_source_groups:
+        if grp not in source_groups:
+            source_groups.append(grp)
     time_intent, query_order, remaining = _extract_time_intent(remaining)
     kw = _strip_conversational_noise(remaining)
 
@@ -2619,6 +2657,7 @@ def search(
     rows: Iterable[dict[str, Any]],
     *,
     project: str | None = None,
+    source: str | None = None,
     order: str | None = None,
     alias_groups: Sequence[tuple[str, ...]] | None = None,
     target_tz: tzinfo | None = None,
@@ -2631,6 +2670,7 @@ def search(
         query,
         rows,
         project=project,
+        source=source,
         order=order,
         alias_groups=alias_groups,
         target_tz=target_tz,
@@ -2745,6 +2785,7 @@ def resolve(
     rows: Iterable[dict[str, Any]],
     *,
     project: str | None = None,
+    source: str | None = None,
     order: str | None = None,
     alias_groups: Sequence[tuple[str, ...]] | None = None,
     target_tz: tzinfo | None = None,
@@ -2769,6 +2810,7 @@ def resolve(
         query,
         rows,
         project=project,
+        source=source,
         order=order,
         alias_groups=alias_groups,
         target_tz=target_tz,

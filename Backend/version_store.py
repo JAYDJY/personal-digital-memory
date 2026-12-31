@@ -1369,7 +1369,13 @@ def scan_file_versions(
                             [item["staged_rel_path"] for item in staged_items],
                             str(backend_info["restic_bin"]),
                             repo_root,
-                            low_impact=True,
+                            # Avoid background scheduling delays on a single small
+                            # interactive text save. Large and bulk jobs stay throttled.
+                            low_impact=not (
+                                trigger_type == "auto_watch" and len(staged_items) == 1
+                                and staged_items[0]["size_bytes"] <= 256 * 1024
+                                and Path(staged_items[0]["real_path"]).suffix.lower() in {".md", ".txt"}
+                            ),
                         )
                         repo_path_str = str((repo_root / "restic_repo").resolve())
                         captured_at = _now_iso()

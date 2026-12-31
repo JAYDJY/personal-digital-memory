@@ -781,7 +781,8 @@ def _sanitize_cloud_snippet(text: str, max_len: int = 48) -> str:
     """外发云端前的最小化脱敏裁剪，剥离疑似密钥/Bearer 凭据并控制长度。"""
     import re
 
-    cleaned = " ".join((text or "").split())
+    from source_plugins import redact_sensitive_text
+    cleaned = " ".join(redact_sensitive_text(text).split())
     cleaned = re.sub(r"(?i)bearer\s+[a-z0-9._\-]{8,}", "Bearer [REDACTED]", cleaned)
     cleaned = re.sub(r"\bsk-[a-zA-Z0-9_\-]{10,}\b", "[REDACTED_KEY]", cleaned)
     return cleaned[:max_len]
@@ -827,6 +828,8 @@ def collect_semantic_catalog(
     target_proj_lower = target_proj.lower() if target_proj else None
     try:
         with closing(sqlite3.connect(db_file)) as conn:
+            import collector
+            collector.filter_visible_events(conn)
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT source, id, project, source_file, text FROM events ORDER BY rowid DESC LIMIT 260"
@@ -846,7 +849,7 @@ def collect_semantic_catalog(
             if not proj or proj.lower() != target_proj_lower:
                 continue
         raw_text = str(row["text"] or "")
-        snippet = _sanitize_cloud_snippet(raw_text, max_len=48) if for_cloud else " ".join(raw_text.split())[:90]
+        snippet = _sanitize_cloud_snippet(raw_text, max_len=48) if for_cloud else _sanitize_cloud_snippet(raw_text, max_len=90)
         if not snippet:
             continue
         key = f"{proj}|{snippet[:28]}"
@@ -918,7 +921,7 @@ def semantic_expand_with_ollama(
         "options": {"temperature": 0.0, "num_predict": 1024 if think else 120},
         "messages": [
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": _sanitize_cloud_snippet(user_prompt, max_len=len(user_prompt))},
         ],
     }
     req = urllib_request.Request(
@@ -1012,7 +1015,7 @@ def semantic_expand_with_cloud(
         "max_tokens": 96,
         "messages": [
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": _sanitize_cloud_snippet(user_prompt, max_len=len(user_prompt))},
         ],
     }
     if reasoning_effort:
@@ -1066,6 +1069,8 @@ def _lookup_candidate_summaries(
     out: list[tuple[str, str]] = []
     try:
         with closing(sqlite3.connect(db_file)) as conn:
+            import collector
+            collector.filter_visible_events(conn)
             conn.row_factory = sqlite3.Row
             for uid in ids[:limit]:
                 if ":" not in uid:
@@ -1080,7 +1085,7 @@ def _lookup_candidate_summaries(
                     if target_proj_lower is not None and proj.strip().lower() != target_proj_lower:
                         continue
                     raw_text = str(row["text"] or "")
-                    snippet = _sanitize_cloud_snippet(raw_text, max_len=64) if for_cloud else " ".join(raw_text.split())[:100]
+                    snippet = _sanitize_cloud_snippet(raw_text, max_len=64) if for_cloud else _sanitize_cloud_snippet(raw_text, max_len=100)
                     out.append((uid, f"[{proj}] {snippet}"))
     except sqlite3.OperationalError:
         return []
@@ -1129,7 +1134,7 @@ def semantic_rerank_with_ollama(
         "options": {"temperature": 0.0, "num_predict": 1024 if think else 120},
         "messages": [
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": _sanitize_cloud_snippet(user_prompt, max_len=len(user_prompt))},
         ],
     }
     req = urllib_request.Request(
@@ -1223,7 +1228,7 @@ def semantic_rerank_with_cloud(
         "max_tokens": 96,
         "messages": [
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": _sanitize_cloud_snippet(user_prompt, max_len=len(user_prompt))},
         ],
     }
     if reasoning_effort:
@@ -1589,7 +1594,7 @@ def call_llm_chat(
             "options": {"temperature": 0.2, "num_predict": max_output_tokens},
             "messages": [
                 {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": _sanitize_cloud_snippet(user_prompt, max_len=len(user_prompt))},
             ],
         }
         req = urllib_request.Request(
@@ -1724,7 +1729,7 @@ def call_llm_chat(
             "max_tokens": max(max_output_tokens, 2048),
             "temperature": 0.2,
             "system": sys_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
+            "messages": [{"role": "user", "content": _sanitize_cloud_snippet(user_prompt, max_len=len(user_prompt))}],
         }
         if reasoning_effort:
             body["output_config"] = {"effort": reasoning_effort}
@@ -1743,7 +1748,7 @@ def call_llm_chat(
             "max_tokens": effective_max_tokens,
             "messages": [
                 {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": _sanitize_cloud_snippet(user_prompt, max_len=len(user_prompt))},
             ],
         }
         if not reasoning_effort or reasoning_effort == "none":

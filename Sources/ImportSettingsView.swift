@@ -15,16 +15,21 @@ public final class ImportSettingsView: NSView {
     private let codexSwitch = NSSwitch()
     private let antigravitySwitch = NSSwitch()
     private let wechatSwitch = NSSwitch()
+    private let documentsSwitch = NSSwitch()
     private let dshSwitch = NSSwitch()
     private let claudeSwitch = NSSwitch()
+    private let timezonePopup = NSPopUpButton()
+    private var timezoneValues: [String] = []
 
     // 目录列表容器
     private let authorizedDirsStack = NSStackView()
     private let excludedDirsStack = NSStackView()
 
     // 操作与状态反馈控件
+    private let previewImportButton = NSButton(title: "导入前预览", target: nil, action: nil)
     private let importButton = NSButton(title: "立即增量导入", target: nil, action: nil)
     private let clearScopePopup = NSPopUpButton()
+    private var clearScopeItems: [(title: String, value: String)] = []
     private let clearButton = NSButton(title: "清除已导入记录...", target: nil, action: nil)
     private let statsSummaryLabel = NSTextField(wrappingLabelWithString: "")
     private let recordCountLabel = NSTextField(labelWithString: "")
@@ -104,7 +109,7 @@ public final class ImportSettingsView: NSView {
         // 隐私承诺提示条
         let privacyBanner = makeCardBox(fillColor: NSColor.systemBlue.withAlphaComponent(0.08))
         let privacyLabel = NSTextField(
-            wrappingLabelWithString: "隐私边界：默认不授权任何目录，绝不自动扫描全盘或读取未授权路径。仅在您手动选择授权目录、开启对应来源开关并点击「立即增量导入」后，才以只读方式增量索引并排除指定目录。"
+            wrappingLabelWithString: "隐私与授权边界：关闭来源开关仅暂停增量导入；移除授权目录即撤权（立即停止原文读取与检索共享，保留隐藏的脱敏索引以便重新授权，独立文件历史不受影响）；如需彻底删除本地索引请使用下方「清除已导入记录」，所有操作绝不修改或删除硬盘原文件。"
         )
         privacyLabel.font = NSFont.systemFont(ofSize: 12)
         privacyLabel.textColor = .labelColor
@@ -114,7 +119,7 @@ public final class ImportSettingsView: NSView {
 
         // 1. 来源开关卡片
         let sourcesCard = makeCardBox()
-        let sourcesStack = makeSectionStack(title: "1. 数据来源开关", subtitle: "选择允许从授权目录中增量导入的来源格式")
+        let sourcesStack = makeSectionStack(title: "1. 数据来源开关与时区", subtitle: "普通文档与微信聊天独立归类；关闭仅暂停增量导入")
 
         codexSwitch.target = self
         codexSwitch.action = #selector(handleSourceToggleChanged)
@@ -125,6 +130,9 @@ public final class ImportSettingsView: NSView {
         wechatSwitch.target = self
         wechatSwitch.action = #selector(handleSourceToggleChanged)
 
+        documentsSwitch.target = self
+        documentsSwitch.action = #selector(handleSourceToggleChanged)
+
         dshSwitch.state = .off
         dshSwitch.isEnabled = false
         claudeSwitch.state = .off
@@ -132,9 +140,38 @@ public final class ImportSettingsView: NSView {
 
         sourcesStack.addArrangedSubview(makeSourceRow(name: "Codex", badge: "已支持 · 只读增量", control: codexSwitch, enabled: true))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "Antigravity（反重力）", badge: "已支持 · 只读增量", control: antigravitySwitch, enabled: true))
-        sourcesStack.addArrangedSubview(makeSourceRow(name: "微信导出记录（只读）", badge: "已支持 · pdf/docx/xlsx/pptx/md/txt/json/csv 脱敏导入", control: wechatSwitch, enabled: true))
+        sourcesStack.addArrangedSubview(makeSourceRow(name: "微信导出记录（只读）", badge: "已支持 · 微信聊天导出（txt/csv/json 等，默认脱敏）", control: wechatSwitch, enabled: true))
+        sourcesStack.addArrangedSubview(makeSourceRow(name: "普通文档（documents）", badge: "已支持 · pdf/docx/xlsx/pptx/md/txt/csv 独立来源", control: documentsSwitch, enabled: true))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "DSH", badge: "即将支持", control: dshSwitch, enabled: false))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "Claude Code", badge: "即将支持", control: claudeSwitch, enabled: false))
+
+        let tzRow = NSStackView()
+        tzRow.orientation = .horizontal
+        tzRow.alignment = .centerY
+        tzRow.spacing = 8
+        let tzLabel = NSTextField(labelWithString: "无时区记录默认时区：")
+        tzLabel.font = NSFont.systemFont(ofSize: 12)
+        tzLabel.textColor = .secondaryLabelColor
+
+        let localTz = TimeZone.current.identifier
+        let tzCandidates = [localTz, "Asia/Shanghai", "UTC", "Asia/Tokyo", "America/New_York", "America/Los_Angeles", "Europe/London"]
+        var uniqueTz: [String] = []
+        for tz in tzCandidates where !uniqueTz.contains(tz) {
+            uniqueTz.append(tz)
+        }
+        timezoneValues = uniqueTz
+        timezonePopup.removeAllItems()
+        for (idx, tz) in timezoneValues.enumerated() {
+            let label = idx == 0 ? "\(tz)（本机默认）" : tz
+            timezonePopup.addItem(withTitle: label)
+        }
+        timezonePopup.controlSize = .small
+        timezonePopup.target = self
+        timezonePopup.action = #selector(handleTimezoneChanged)
+
+        tzRow.addArrangedSubview(tzLabel)
+        tzRow.addArrangedSubview(timezonePopup)
+        sourcesStack.addArrangedSubview(tzRow)
 
         embedSingleView(sourcesStack, in: sourcesCard)
         stack.addArrangedSubview(sourcesCard)
@@ -201,16 +238,20 @@ public final class ImportSettingsView: NSView {
         buttonRow.alignment = .centerY
         buttonRow.spacing = 10
 
+        previewImportButton.bezelStyle = .rounded
+        previewImportButton.target = self
+        previewImportButton.action = #selector(handlePreviewImportClicked)
+
         importButton.bezelStyle = .rounded
         importButton.contentTintColor = .controlAccentColor
         importButton.target = self
-        importButton.action = #selector(handleImportNow)
+        importButton.action = #selector(handlePreviewImportClicked)
 
         let clearLabel = NSTextField(labelWithString: "清除范围：")
         clearLabel.font = NSFont.systemFont(ofSize: 12)
         clearLabel.textColor = .secondaryLabelColor
 
-        clearScopePopup.addItems(withTitles: ["全部来源", "Codex", "Antigravity（反重力）"])
+        rebuildClearScopePopup()
         clearScopePopup.controlSize = .regular
 
         clearButton.bezelStyle = .rounded
@@ -221,6 +262,7 @@ public final class ImportSettingsView: NSView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+        buttonRow.addArrangedSubview(previewImportButton)
         buttonRow.addArrangedSubview(importButton)
         buttonRow.addArrangedSubview(spacer)
         buttonRow.addArrangedSubview(clearLabel)
@@ -315,16 +357,50 @@ public final class ImportSettingsView: NSView {
         return row
     }
 
+    private func rebuildClearScopePopup() {
+        let prevIdx = clearScopePopup.indexOfSelectedItem
+        clearScopeItems = [
+            ("全部来源", "all"),
+            ("Codex", "Codex"),
+            ("Antigravity（反重力）", "Antigravity"),
+            ("微信导出", "wechat"),
+            ("普通文档 (documents)", "documents")
+        ]
+        clearScopePopup.removeAllItems()
+        for item in clearScopeItems {
+            clearScopePopup.addItem(withTitle: item.title)
+        }
+        if prevIdx >= 0 && prevIdx < clearScopeItems.count {
+            clearScopePopup.selectItem(at: prevIdx)
+        } else {
+            clearScopePopup.selectItem(at: 0)
+        }
+    }
+
     // MARK: - 状态渲染
 
     private func renderState() {
         codexSwitch.state = (settings.sources["codex"]?.enabled ?? false) ? .on : .off
         antigravitySwitch.state = (settings.sources["antigravity"]?.enabled ?? false) ? .on : .off
         wechatSwitch.state = (settings.sources["wechat"]?.enabled ?? false) ? .on : .off
+        documentsSwitch.state = (settings.sources["documents"]?.enabled ?? false) ? .on : .off
         dshSwitch.state = .off
         dshSwitch.isEnabled = false
         claudeSwitch.state = .off
         claudeSwitch.isEnabled = false
+
+        let savedTz = settings.timezoneName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !savedTz.isEmpty {
+            if let idx = timezoneValues.firstIndex(of: savedTz) {
+                timezonePopup.selectItem(at: idx)
+            } else {
+                timezoneValues.append(savedTz)
+                timezonePopup.addItem(withTitle: savedTz)
+                timezonePopup.selectItem(at: timezoneValues.count - 1)
+            }
+        } else if !timezoneValues.isEmpty {
+            timezonePopup.selectItem(at: 0)
+        }
 
         renderDirectoryList(
             dirs: settings.authorizedDirs,
@@ -341,10 +417,11 @@ public final class ImportSettingsView: NSView {
         )
 
         let total = recordCounts["total"] ?? 0
-        let codexCnt = recordCounts["Codex"] ?? 0
-        let agyCnt = recordCounts["Antigravity"] ?? 0
+        let codexCnt = recordCounts["Codex"] ?? recordCounts["codex"] ?? 0
+        let agyCnt = recordCounts["Antigravity"] ?? recordCounts["antigravity"] ?? 0
         let wechatCnt = recordCounts["wechat"] ?? recordCounts["WeChat"] ?? 0
-        recordCountLabel.stringValue = "当前本地库索引统计：共 \(total) 条（Codex: \(codexCnt) · Antigravity: \(agyCnt) · 微信导出: \(wechatCnt)）"
+        let docsCnt = recordCounts["documents"] ?? recordCounts["Documents"] ?? 0
+        recordCountLabel.stringValue = "当前本地库索引统计：共 \(total) 条（Codex: \(codexCnt) · Antigravity: \(agyCnt) · 微信导出: \(wechatCnt) · 普通文档: \(docsCnt)）"
     }
 
     private func renderDirectoryList(
@@ -389,7 +466,7 @@ public final class ImportSettingsView: NSView {
         }
     }
 
-    private func persistSettings(notice: String? = nil) {
+    private func persistSettings(notice: String? = nil, notifyMutation: Bool = false) {
         let backend = PythonBridgeBackend(config: bridgeConfig)
         let snapshot = settings
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -403,6 +480,9 @@ public final class ImportSettingsView: NSView {
                     if let notice {
                         self.statsSummaryLabel.textColor = .labelColor
                         self.statsSummaryLabel.stringValue = notice
+                    }
+                    if notifyMutation {
+                        self.onDataMutated?()
                     }
                 } else {
                     self.statsSummaryLabel.textColor = .systemRed
@@ -427,7 +507,18 @@ public final class ImportSettingsView: NSView {
         wechat.enabled = (wechatSwitch.state == .on)
         settings.sources["wechat"] = wechat
 
-        persistSettings(notice: "已保存来源开关设置。")
+        var docs = settings.sources["documents"] ?? SourceToggleSpec(enabled: false, supported: true, label: "普通文档（只读）")
+        docs.enabled = (documentsSwitch.state == .on)
+        settings.sources["documents"] = docs
+
+        persistSettings(notice: "已保存来源开关设置（关闭仅暂停增量导入，不删除已有索引）。")
+    }
+
+    @objc private func handleTimezoneChanged() {
+        let idx = timezonePopup.indexOfSelectedItem
+        guard idx >= 0 && idx < timezoneValues.count else { return }
+        settings.timezoneName = timezoneValues[idx]
+        persistSettings(notice: "已将无时区记录的默认时区更新为 \(settings.timezoneName)。")
     }
 
     @objc private func handleAddAuthorizedDir() {
@@ -533,8 +624,23 @@ public final class ImportSettingsView: NSView {
 
     @objc private func handleRemoveAuthorizedDir(_ sender: NSButton) {
         guard let target = sender.identifier?.rawValue else { return }
-        settings.authorizedDirs.removeAll { $0 == target }
-        persistSettings(notice: "已移除授权目录：\(target)")
+        let alert = NSAlert()
+        alert.messageText = "撤销此目录的读取授权？"
+        alert.informativeText = """
+        目录：\(target)
+
+        撤权后将立即停止原文读取与检索/MCP 共享，并保留隐藏的脱敏索引（重新授权该目录即可恢复；独立文件历史不受影响）。如需彻底删除索引，请使用下方「清除已导入记录」。
+        """
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "确认撤权")
+        guard let window else { return }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertSecondButtonReturn,
+                  self.settings.authorizedDirs.contains(target) else { return }
+            self.settings.authorizedDirs.removeAll { $0 == target }
+            self.persistSettings(notice: "已撤销目录授权并隐藏相关检索结果（保留脱敏索引）：\(target)", notifyMutation: true)
+        }
     }
 
     @objc private func handleAddExcludedDir() {
@@ -566,6 +672,52 @@ public final class ImportSettingsView: NSView {
         persistSettings(notice: "已移除排除目录：\(target)")
     }
 
+    @objc private func handlePreviewImportClicked() {
+        importButton.isEnabled = false
+        previewImportButton.isEnabled = false
+        statsSummaryLabel.textColor = .secondaryLabelColor
+        statsSummaryLabel.stringValue = "正在预扫描授权目录并预览待导入来源与文件分类..."
+
+        let backend = PythonBridgeBackend(config: bridgeConfig)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let preview = backend.previewImport()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.importButton.isEnabled = true
+                self.previewImportButton.isEnabled = true
+                if preview.ok {
+                    self.statsSummaryLabel.textColor = .systemBlue
+                    self.statsSummaryLabel.stringValue = "预览完成，请核对文件和来源后再导入。"
+                    let alert = NSAlert()
+                    alert.messageText = "导入前预览结果"
+                    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 480, height: 260))
+                    scroll.hasVerticalScroller = true
+                    scroll.borderType = .bezelBorder
+                    let list = NSTextView(frame: scroll.contentView.bounds)
+                    list.isEditable = false
+                    list.isSelectable = true
+                    list.isVerticallyResizable = true
+                    list.maxSize = NSSize(width: 480, height: CGFloat.greatestFiniteMagnitude)
+                    list.autoresizingMask = [.width]
+                    list.textContainer?.widthTracksTextView = true
+                    list.string = preview.message
+                    scroll.documentView = list
+                    alert.accessoryView = scroll
+                    alert.alertStyle = .informational
+                    alert.addButton(withTitle: "知道了")
+                    alert.addButton(withTitle: "立即增量导入")
+                    guard let window = self.window else { return }
+                    alert.beginSheetModal(for: window) { [weak self] response in
+                        if response == .alertSecondButtonReturn { self?.handleImportNow() }
+                    }
+                } else {
+                    self.statsSummaryLabel.textColor = .systemRed
+                    self.statsSummaryLabel.stringValue = "导入预览失败：\(preview.message)"
+                }
+            }
+        }
+    }
+
     @objc private func handleImportNow() {
         importButton.isEnabled = false
         statsSummaryLabel.textColor = .secondaryLabelColor
@@ -587,19 +739,19 @@ public final class ImportSettingsView: NSView {
                 if result.ok {
                     if result.scannedFiles == 0 {
                         self.statsSummaryLabel.textColor = .systemOrange
-                        if result.message.contains("扫描 0 个文件") || result.message.contains("未开启") || result.message.contains("尚未选择") {
+                        if !result.message.isEmpty {
                             self.statsSummaryLabel.stringValue = result.message
                         } else {
-                            self.statsSummaryLabel.stringValue = "扫描 0 个文件：当前仅启用 Codex (.jsonl) / Antigravity (.jsonl/.md)，所选目录中未发现匹配格式文件；普通 Word/PDF/Excel 将在后续版本支持。"
+                            self.statsSummaryLabel.stringValue = "扫描 0 个文件：所选授权目录中未发现匹配已开启来源（Codex / Antigravity / 微信导出 / 普通文档）的文件，请检查目录或来源开关。"
                         }
                     } else {
                         self.statsSummaryLabel.textColor = .systemGreen
-                        self.statsSummaryLabel.stringValue = "\(result.message)（新增 \(result.inserted) · 跳过/重复 \(result.skipped) · 排除 \(result.excluded)）"
+                        self.statsSummaryLabel.stringValue = "\(result.message)（扫描文件 \(result.scannedFiles) · 新增记录 \(result.inserted) · 跳过/重复 \(result.skipped) · 排除 \(result.excluded)）"
                     }
                     self.onDataMutated?()
                 } else {
                     self.statsSummaryLabel.textColor = .systemRed
-                    self.statsSummaryLabel.stringValue = "增量导入失败：\(result.error ?? result.message)"
+                    self.statsSummaryLabel.stringValue = "增量导入存在失败（可修正或重试）：\(result.error ?? result.message)"
                 }
             }
         }
@@ -607,52 +759,66 @@ public final class ImportSettingsView: NSView {
 
     @objc private func handleClearRecordsClicked() {
         let selectedIndex = clearScopePopup.indexOfSelectedItem
-        let scopeValue: String
-        let scopeTitle: String
-        switch selectedIndex {
-        case 1:
-            scopeValue = "Codex"
-            scopeTitle = "Codex 来源"
-        case 2:
-            scopeValue = "Antigravity"
-            scopeTitle = "Antigravity（反重力）来源"
-        default:
-            scopeValue = "all"
-            scopeTitle = "全部来源"
-        }
-
-        let alert = NSAlert()
-        alert.messageText = "确认清除「\(scopeTitle)」的已导入记录？"
-        alert.informativeText = "此操作将从本地 SQLite 索引库中删除「\(scopeTitle)」的已导入记录及导入游标，绝不会修改或删除您硬盘上的原始导出文件。"
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "确认清除")
-        alert.addButton(withTitle: "取消")
-
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let scopeEntry: (title: String, value: String) = (selectedIndex >= 0 && selectedIndex < clearScopeItems.count)
+            ? clearScopeItems[selectedIndex]
+            : (title: "全部来源", value: "all")
+        let scopeValue = scopeEntry.value
+        let scopeTitle = scopeEntry.title
 
         clearButton.isEnabled = false
         statsSummaryLabel.textColor = .secondaryLabelColor
-        statsSummaryLabel.stringValue = "正在清除「\(scopeTitle)」索引记录..."
+        statsSummaryLabel.stringValue = "正在统计「\(scopeTitle)」待清除记录数量..."
 
         let backend = PythonBridgeBackend(config: bridgeConfig)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = backend.clearRecords(source: scopeValue)
-            let updatedConfig = backend.listConfig()
+            let affectedCount = backend.countRecords(source: scopeValue)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.clearButton.isEnabled = true
-                if updatedConfig.ok {
-                    self.settings = updatedConfig.config
-                    self.recordCounts = updatedConfig.recordCounts
-                    self.renderState()
+
+                let alert = NSAlert()
+                alert.messageText = "确认彻底清除「\(scopeTitle)」的已导入索引？"
+                alert.informativeText = """
+                预计影响：将从本地 SQLite 索引库中删除 \(affectedCount) 条「\(scopeTitle)」记录及对应导入游标。
+                • 不会影响其他来源索引；
+                • 不会删除独立「文件历史」版本；
+                • 绝不会修改或删除您硬盘上的任何原始文件。
+                """
+                alert.alertStyle = .warning
+                // 破坏性操作默认取消（第一按钮为取消）
+                alert.addButton(withTitle: "取消")
+                alert.addButton(withTitle: "确认清除 (\(affectedCount) 条)")
+
+                guard alert.runModal() == .alertSecondButtonReturn else {
+                    self.statsSummaryLabel.textColor = .secondaryLabelColor
+                    self.statsSummaryLabel.stringValue = "已取消清除操作（零变更）。"
+                    return
                 }
-                if res.ok {
-                    self.statsSummaryLabel.textColor = .systemOrange
-                    self.statsSummaryLabel.stringValue = res.message
-                    self.onDataMutated?()
-                } else {
-                    self.statsSummaryLabel.textColor = .systemRed
-                    self.statsSummaryLabel.stringValue = "清除失败：\(res.error ?? res.message)"
+
+                self.clearButton.isEnabled = false
+                self.statsSummaryLabel.textColor = .secondaryLabelColor
+                self.statsSummaryLabel.stringValue = "正在清除「\(scopeTitle)」索引记录..."
+
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let res = backend.clearRecords(source: scopeValue)
+                    let updatedConfig = backend.listConfig()
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.clearButton.isEnabled = true
+                        if updatedConfig.ok {
+                            self.settings = updatedConfig.config
+                            self.recordCounts = updatedConfig.recordCounts
+                            self.renderState()
+                        }
+                        if res.ok {
+                            self.statsSummaryLabel.textColor = .systemOrange
+                            self.statsSummaryLabel.stringValue = res.message
+                            self.onDataMutated?()
+                        } else {
+                            self.statsSummaryLabel.textColor = .systemRed
+                            self.statsSummaryLabel.stringValue = "清除失败：\(res.error ?? res.message)"
+                        }
+                    }
                 }
             }
         }

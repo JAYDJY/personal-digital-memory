@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import hashlib
 import os
 from pathlib import Path
@@ -21,6 +21,11 @@ import re
 import sqlite3
 from typing import Any, Iterable
 from urllib.parse import urlparse
+
+try:
+    import collector  # type: ignore[import-not-found]
+except ImportError:
+    collector = None  # type: ignore[assignment]
 
 __all__ = [
     "ACTIVITY_KIND_LABELS",
@@ -39,6 +44,8 @@ ACTIVITY_KIND_LABELS: dict[str, str] = {
     "window_focus": "窗口",
     "file_version": "文档",
     "ai_chat": "AI对话",
+    "chat": "聊天",
+    "document": "文档资料",
 }
 
 # 复盘证据价值优先级（数值越大越优先）
@@ -55,9 +62,11 @@ _HEADLINE_ORDER: tuple[tuple[str, str], ...] = (
     ("browser_visit", "浏览 {n} 网页"),
     ("web_clip", "保存 {n} 正文"),
     ("file_version", "修改 {n} 文档"),
+    ("document", "{n} 份文档资料"),
     ("quick_note", "{n} 条手记"),
     ("clipboard", "{n} 条剪贴板"),
     ("ai_chat", "{n} 次 AI 对话"),
+    ("chat", "{n} 条聊天"),
     ("window_focus", "切换 {n} 窗口"),
 )
 
@@ -65,8 +74,10 @@ _HEADLINE_ORDER: tuple[tuple[str, str], ...] = (
 _PROJECT_INFER_WEIGHT: dict[str, float] = {
     "quick_note": 3.0,
     "file_version": 2.6,
+    "document": 2.4,
     "web_clip": 2.4,
     "ai_chat": 2.2,
+    "chat": 1.8,
     "clipboard": 1.6,
     "browser_visit": 1.2,
     "window_focus": 0.8,
@@ -101,14 +112,20 @@ _KIND_ALIASES: dict[str, str] = {
     "file_version": "file_version",
     "version": "file_version",
     "doc": "file_version",
-    "document": "file_version",
     "文档": "file_version",
+    "document": "document",
+    "documents": "document",
+    "普通文档": "document",
+    "文档资料": "document",
     "ai_chat": "ai_chat",
     "event": "ai_chat",
     "events": "ai_chat",
-    "chat": "ai_chat",
     "ai": "ai_chat",
     "ai对话": "ai_chat",
+    "chat": "chat",
+    "wechat": "chat",
+    "微信": "chat",
+    "聊天": "chat",
 }
 
 _ALL_WORKFLOW_KINDS: tuple[str, ...] = (
@@ -118,7 +135,9 @@ _ALL_WORKFLOW_KINDS: tuple[str, ...] = (
     "window_focus",
     "quick_note",
     "file_version",
+    "document",
     "ai_chat",
+    "chat",
 )
 
 _GENERIC_DIR_NAMES: frozenset[str] = frozenset(
@@ -218,12 +237,50 @@ _DOMAIN_LIKE_RE = re.compile(r"^(?:https?://)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:/.
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
-def _parse_utc_dt(raw: Any) -> datetime | None:
-    """将常见 ISO-8601 / Unix 时间戳解析为 UTC datetime；无法解析返回 None。"""
+def _local_tz() -> tzinfo:
+    return datetime.now().astimezone().tzinfo or timezone.utc
+
+
+def _apply_visible_events_filter(conn: sqlite3.Connection) -> None:
+    """Apply collector.filter_visible_events(conn) TEMP VIEW mask if available."""
+    mod = collector
+    if mod is None:
+        try:
+            import collector as runtime_collector  # type: ignore[import-not-found]
+            mod = runtime_collector
+        except ImportError:
+            return
+    filter_fn = getattr(mod, "filter_visible_events", None)
+    if callable(filter_fn):
+        filter_fn(conn)
+
+
+def _classify_event_kind(source: str, plugin: str | None = None) -> str:
+    """区分微信聊天(chat)、普通文档(document)与 AI 对话(ai_chat)，微信消息绝不计入 AI 次数。"""
+    src_low = (source or "").strip().lower()
+    plug_low = (plugin or "").strip().lower()
+    if (
+        src_low in ("wechat", "wx", "微信", "wechat_export")
+        or plug_low in ("wechat", "wx")
+        or "wechat" in src_low
+        or "微信" in src_low
+    ):
+        return "chat"
+    if (
+        src_low in ("documents", "document", "普通文档", "本地文档")
+        or plug_low in ("documents", "document")
+    ):
+        return "document"
+    return "ai_chat"
+
+
+def _parse_utc_dt(raw: Any, *, default_tz: tzinfo | None = None) -> datetime | None:
+    """将常见 ISO-8601 / Unix 时间戳解析为 UTC datetime；无时区时间按确认的来源/本地时区解析，带偏移按原始偏移解析。"""
     if raw is None or isinstance(raw, bool):
         return None
+    fallback_tz = default_tz or _local_tz()
     if isinstance(raw, datetime):
-        dt = raw if raw.tzinfo is not None else raw.replace(tzinfo=timezone.utc)
+        dt = raw if raw.tzinfo is not None else raw.replace(tzinfo=fallback_tz)
         return dt.astimezone(timezone.utc)
     if isinstance(raw, (int, float)):
         val = float(raw)
@@ -240,7 +297,7 @@ def _parse_utc_dt(raw: Any) -> datetime | None:
         return None
 
     if re.fullmatch(r"\d+(?:\.\d+)?", text):
-        return _parse_utc_dt(float(text))
+        return _parse_utc_dt(float(text), default_tz=fallback_tz)
 
     m = _ISO_RE.match(text)
     if not m:
@@ -253,7 +310,9 @@ def _parse_utc_dt(raw: Any) -> datetime | None:
         frac = m.group(7) or ""
         microsecond = int((frac + "000000")[:6]) if frac else 0
         tz_tok = m.group(8)
-        if not tz_tok or tz_tok.upper() == "Z":
+        if not tz_tok:
+            tz: tzinfo = fallback_tz
+        elif tz_tok.upper() == "Z":
             tz = timezone.utc
         else:
             sign = 1 if tz_tok[0] == "+" else -1
@@ -270,10 +329,15 @@ def _to_iso_utc(dt: datetime | None, fallback: str = "") -> str:
     return dt.astimezone(timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _format_display_time(dt: datetime | None, fallback: str = "") -> str:
+def _format_display_time(
+    dt: datetime | None,
+    fallback: str = "",
+    *,
+    target_tz: tzinfo | None = None,
+) -> str:
     if dt is None:
         return (fallback or "")[:19] or "未知时间"
-    return dt.astimezone().strftime("%Y-%m-%d %H:%M")
+    return dt.astimezone(target_tz or _local_tz()).strftime("%Y-%m-%d %H:%M")
 
 
 def _normalize_project_filter(project: str | None) -> str | None:
@@ -447,6 +511,8 @@ def build_workflow_sessions(
     kind_filter: str | Iterable[str] | None = None,
     gap_minutes: int = 30,
     limit: int = 50,
+    source_tz: tzinfo | None = None,
+    target_tz: tzinfo | None = None,
 ) -> dict[str, Any]:
     """跨源聚合「做事过程」工作流会话（activity_events + file_versions + events）。"""
     safe_days = max(0, int(days)) if days is not None else 0
@@ -455,6 +521,8 @@ def build_workflow_sessions(
     proj_filter = _normalize_project_filter(project)
     allowed_kinds = _normalize_kind_filter(kind_filter)
     cutoff_dt = (datetime.now(timezone.utc) - timedelta(days=safe_days)) if safe_days > 0 else None
+    eff_source_tz = source_tz or _local_tz()
+    eff_target_tz = target_tz or _local_tz()
 
     empty_payload = {
         "ok": True,
@@ -513,7 +581,7 @@ def build_workflow_sessions(
                         continue
                     if allowed_kinds is not None and kind not in allowed_kinds:
                         continue
-                    dt = _parse_utc_dt(rd.get("occurred_at"))
+                    dt = _parse_utc_dt(rd.get("occurred_at"), default_tz=eff_source_tz)
                     if dt is None:
                         continue
                     if cutoff_dt is not None and dt < cutoff_dt:
@@ -551,7 +619,7 @@ def build_workflow_sessions(
                             "project": proj,
                             "duration_sec": duration_sec,
                             "occurred_at": _to_iso_utc(dt, str(rd.get("occurred_at") or "")),
-                            "display_time": _format_display_time(dt),
+                            "display_time": _format_display_time(dt, target_tz=eff_target_tz),
                             "file_path": None,
                             "version_id": None,
                             "_epoch_sec": dt.timestamp(),
@@ -585,7 +653,7 @@ def build_workflow_sessions(
 
                 for row in rows:
                     rd = dict(row)
-                    dt = _parse_utc_dt(rd.get("captured_at"))
+                    dt = _parse_utc_dt(rd.get("captured_at"), default_tz=eff_source_tz)
                     if dt is None:
                         continue
                     if cutoff_dt is not None and dt < cutoff_dt:
@@ -621,19 +689,21 @@ def build_workflow_sessions(
                             "project": proj,
                             "duration_sec": 0,
                             "occurred_at": _to_iso_utc(dt, str(rd.get("captured_at") or "")),
-                            "display_time": _format_display_time(dt),
+                            "display_time": _format_display_time(dt, target_tz=eff_target_tz),
                             "file_path": fp or None,
                             "version_id": ver_id,
                             "_epoch_sec": dt.timestamp(),
                         }
                     )
 
-        # 3. 读取 events（AI 对话 / 工具记录）
-        if "events" in schema and (allowed_kinds is None or "ai_chat" in allowed_kinds):
+        # 3. 读取 events（AI 对话 / 微信聊天 / 普通文档，经 TEMP VIEW 遮蔽未授权记录）
+        event_kinds = {"ai_chat", "chat", "document"}
+        if "events" in schema and (allowed_kinds is None or bool(allowed_kinds & event_kinds)):
+            _apply_visible_events_filter(conn)
             cols = schema["events"]
             wanted = [
                 c
-                for c in ("source", "id", "text", "project", "timestamp", "title", "source_file", "cwd")
+                for c in ("source", "id", "text", "project", "timestamp", "title", "source_file", "cwd", "plugin")
                 if c in cols
             ]
             if "source" in wanted and "id" in wanted and "timestamp" in wanted:
@@ -647,7 +717,11 @@ def build_workflow_sessions(
 
                 for row in rows:
                     rd = dict(row)
-                    dt = _parse_utc_dt(rd.get("timestamp"))
+                    src = str(rd.get("source") or "AI").strip()
+                    ev_kind = _classify_event_kind(src, rd.get("plugin"))
+                    if allowed_kinds is not None and ev_kind not in allowed_kinds:
+                        continue
+                    dt = _parse_utc_dt(rd.get("timestamp"), default_tz=eff_source_tz)
                     if dt is None:
                         continue
                     if cutoff_dt is not None and dt < cutoff_dt:
@@ -661,18 +735,18 @@ def build_workflow_sessions(
                     if not _project_matches(proj, proj_filter):
                         continue
 
-                    src = str(rd.get("source") or "AI").strip()
                     eid = str(rd.get("id") or "").strip()
                     text = str(rd.get("text") or "").strip()
-                    title = str(rd.get("title") or "").strip() or f"{src} 对话 · {eid}"
+                    default_title_prefix = "微信聊天" if ev_kind == "chat" else ("文档资料" if ev_kind == "document" else f"{src} 对话")
+                    title = str(rd.get("title") or "").strip() or f"{default_title_prefix} · {eid}"
                     uid = f"{src}:{eid}"
 
                     unified_items.append(
                         {
                             "item_id": f"event:{uid}",
                             "event_id": uid,
-                            "kind": "ai_chat",
-                            "kind_label": ACTIVITY_KIND_LABELS["ai_chat"],
+                            "kind": ev_kind,
+                            "kind_label": ACTIVITY_KIND_LABELS.get(ev_kind, ev_kind),
                             "source_table": "events",
                             "source_app": src,
                             "title": title,
@@ -681,7 +755,7 @@ def build_workflow_sessions(
                             "project": proj,
                             "duration_sec": 0,
                             "occurred_at": _to_iso_utc(dt, str(rd.get("timestamp") or "")),
-                            "display_time": _format_display_time(dt),
+                            "display_time": _format_display_time(dt, target_tz=eff_target_tz),
                             "file_path": str(rd.get("source_file") or "").strip() or None,
                             "version_id": None,
                             "_epoch_sec": dt.timestamp(),

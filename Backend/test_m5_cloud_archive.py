@@ -329,7 +329,10 @@ class TestM5CloudArchive(unittest.TestCase):
         self.assertFalse(p_low["on_ac_power"])
         self.assertEqual(p_low["battery_percent"], 15)
 
-        ver = self._capture_sample_file("queued_doc.md", b"offline queue resume payload\n")
+        # 授权必须与历史版本真实父目录一致，客户端 project 不能代为授权。
+        project_dir = self.root / "TitanThesis"
+        project_dir.mkdir()
+        ver = self._capture_sample_file("queued_doc.md", b"offline queue resume payload\n", project_dir)
         vid = ver["version_id"]
 
         cloud_archive.save_cloud_archive_config(
