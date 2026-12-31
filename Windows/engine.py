@@ -8,6 +8,7 @@ import tempfile
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Backend"))
 
+import integration
 import bridge
 import collector
 import mcp_server
@@ -42,13 +43,47 @@ def settings(db):
 
 
 def dispatch(db, req):
+    db = Path(db)
+    if req.get("action") in ("autoSync","add","remove","sync"):
+        db.parent.mkdir(exist_ok=True, parents=True)
+        with platform_support.exclusive_lock(db.parent / "sources.lock"):
+            return _dispatch(db, req)
+    return _dispatch(db, req)
+
+
+def _dispatch(db, req):
     if not db.exists():
         collector.save_sources_config(db, collector.default_sources_config())
     action = req["action"]
+    marker = db.parent / "sync.enabled"
+    if action == "autoSync":
+        if req["enabled"] is True:
+            marker.touch()
+        else:
+            marker.unlink(missing_ok=True)
+        return dict(enabled=marker.is_file())
+    if action == "activity":
+        import activity_win
+        return activity_win.dispatch(db, req)
+    if action == "storage":
+        import storage_win
+        return storage_win.dispatch(db, req)
+    if action == "pets":
+        return integration.pets()
+    if action == "autostart":
+        return dict(enabled=integration.startup(req["enabled"]))
+    if action == "models":
+        provider = req["provider"]
+        key = req.get("key", "").strip()
+        if provider != "ollama" and not key and provider in model_budget.CLOUD_PROVIDER_PRESETS:
+            if (db.parent / (provider + ".dpapi")).exists():
+                key = credential(db, provider)
+        return model_budget.fetch_provider_models(provider, api_key=key)
     sources = collector.load_sources_config(db)
     config = settings(db)
     if action == "state":
-        return dict(sources={k: v["directories"] for k, v in sources["sources"].items()
+        return dict(autoSync=marker.is_file(),usage=model_budget.load_usage_stats(db), autostart=integration.startup(),
+                    wechatPath=integration.wechat(), sources={k: v["directories"] for k, v in sources["sources"].items()
                              if k in SOURCES and v.get("supported")},
                     model=config, providers=[p for p in model_budget.list_provider_presets()["providers"] if p["id"] != "custom"],
                     mcp=collector.load_mcp_config(db), projects=bridge._collect_available_projects(db),
@@ -69,7 +104,7 @@ def dispatch(db, req):
                     raise ValueError("请选择本地子目录")
                 if os.name == "nt" and (len(folder.drive) != 2 or folder.resolve() != collector._lexical_path(folder)):
                     raise ValueError("请选择本地真实目录")
-                if db.parent.resolve().is_relative_to(folder.resolve()):
+                if db.parent.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(db.parent.resolve()):
                     raise ValueError("请勿导入包含程序数据库的目录")
                 if str(folder) not in paths:
                     paths.append(str(folder))
@@ -98,7 +133,7 @@ def dispatch(db, req):
         saved = (db.parent / (provider + ".dpapi")).exists()
         if mode == "cloud" and not saved:
             raise ValueError("请先填写该供应商的密钥")
-        config.update(mode=mode)
+        config.update(mode=mode, budget=req.get("budget", config["budget"]))
         config["ollama"]["model"] = req["localModel"]
         config["cloud"].update(enabled=mode == "cloud", provider=provider, model=req["model"],
                                base_url=preset["default_base_url"], api_key_configured=saved)
@@ -115,6 +150,7 @@ def dispatch(db, req):
             raise ValueError("需要确认发送到云端")
         return smart_review.synthesize_review(
             db, req["query"], req["items"], days=req["days"],
+            stream_progress=bool(req.get("stream", True)),
             target_engine="local_only" if mode == "offline" else mode,
             provider=cloud["provider"], model=cloud["model"] if mode == "cloud" else config["ollama"]["model"],
             base_url=cloud["base_url"] if mode == "cloud" else config["ollama"]["base_url"],
@@ -123,7 +159,14 @@ def dispatch(db, req):
 
 
 if __name__ == "__main__":
+    bridge._configure_utf8_io()
+    if getattr(sys,"frozen",False):
+        os.environ["PDM_BUNDLED_BIN_DIR"] = str(Path(sys.executable).parent.parent / "bin")
+        os.environ["PDM_FORCE_BUNDLED"] = "1"
     db = platform_support.data_directory() / "Windows" / "memory.db"
+    if sys.argv[1:] == ["--background"]:
+        integration.background(db)
+        raise SystemExit(0)
     if sys.argv[1:] == ["--mcp"]:
         raise SystemExit(mcp_server.main(["--db", str(db)]))
     try:

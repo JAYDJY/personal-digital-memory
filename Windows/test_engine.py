@@ -44,7 +44,17 @@ def verify(cmd):
         call("remove", **args)
         assert not call("state")["mcp"]["enabled"]
         assert not call("search", **query)["items"]
-        print("PASS desktop protocol")
+        cfg = call("activity", op="state")["config"]
+        assert not any(cfg[k] for k in ("clipboard", "windows", "clipper", "profiles"))
+        note = call("activity", op="note", text="虚构工作手记验证", project="样本")
+        assert note["recorded"]
+        query = dict(query="工作手记", days=0)
+        evidence = call("search", **query)["items"]
+        assert len(evidence) == 1
+        assert call("review", mode="offline", items=evidence, **query)["evidence_count"] == 1
+        call("activity", op="delete", id=note["event_id"])
+        assert call("review", mode="offline", items=evidence, **query)["evidence_count"] == 0
+        print("PASS desktop protocol, activity and evidence revocation")
 
 
 if __name__ == "__main__":

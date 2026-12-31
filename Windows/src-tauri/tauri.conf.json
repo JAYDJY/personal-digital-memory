@@ -1,6 +1,6 @@
 {
   "productName": "个人数字记忆",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "identifier": "io.github.jaydjy.pdm",
   "build": {
     "frontendDist": "../dist",
@@ -25,7 +25,7 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.png", "icons/icon.ico"],
-    "resources": ["engine/"],
+    "resources": ["engine/", "bin/", "ChromeExtension/"],
     "windows": {
       "nsis": {
         "installMode": "currentUser",

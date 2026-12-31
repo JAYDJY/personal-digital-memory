@@ -1,0 +1,44 @@
+name: Windows M9
+on:
+  push:
+    branches: [feature/windows-m9]
+    paths: ['ChromeExtension/**', 'Backend/**', 'Windows/**', 'Scripts/build.sh', '.github/workflows/windows-m9.yml']
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: python -m pip install pyinstaller==6.22.3 tzdata==2026.6 pywin32==312 pypdf==7.4.2 striprtf==0.0.35 zstandard==0.26.0
+      - run: python Windows/test_documents.py
+      - run: python Windows/test_activity_win.py
+      - run: python Windows/test_engine.py
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            Windows/src-tauri/target/release/deps
+            Windows/src-tauri/target/release/build
+            Windows/src-tauri/target/release/.fingerprint
+          key: windows-m9-${{ hashFiles('Windows/src-tauri/Cargo.lock') }}
+      - run: ./Windows/desktop.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-m9-x64
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            Windows/dist/PDM-M9-*.zip
+            Windows/dist/PDM-M9-*.exe
+            Windows/dist/SHA256SUMS.txt

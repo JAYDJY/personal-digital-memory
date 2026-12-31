@@ -2505,6 +2505,36 @@ def _parse_export_pptx(
     )
 
 
+def _windows_document_text(raw: bytes, suffix: str) -> str:
+    """Parse only the verified byte snapshot. Never launch Word or run document macros."""
+    if suffix == ".pdf":
+        from pypdf import PdfReader
+        doc = PdfReader(io.BytesIO(raw))
+        if doc.is_encrypted and not doc.decrypt(""):
+            raise ValueError("PDF 需要密码")
+        return "\n---PAGE---\n".join(page.extract_text() or "" for page in doc.pages)
+    if suffix == ".rtf":
+        from striprtf.striprtf import rtf_to_text
+        return rtf_to_text(raw.decode("latin1"), errors="replace")
+    # Legacy binary .doc only. Do not pick an arbitrary executable from PATH.
+    for env in ("ProgramFiles", "ProgramFiles(x86)"):
+        root = os.environ.get(env)
+        if not root:
+            continue
+        exe = Path(root) / "LibreOffice/program/soffice.com"
+        if exe.is_file():
+            with tempfile.TemporaryDirectory() as folder:
+                tmp = Path(folder)
+                src = tmp / "input.doc"
+                src.write_bytes(raw)
+                subprocess.run([str(exe), "-env:UserInstallation=" + (tmp / "profile").as_uri(),
+                                "--headless", "--convert-to", "txt:Text (encoded):UTF8",
+                                "--outdir", folder, str(src)], capture_output=True, check=True,
+                               timeout=25, creationflags=subprocess.CREATE_NO_WINDOW)
+                return (tmp / "input.txt").read_text(encoding="utf-8-sig")
+    raise ValueError("旧版 DOC 需要 LibreOffice，请另存为 DOCX 或 TXT")
+
+
 def _parse_export_doc_or_rtf(
     path: Path,
     raw: bytes,
@@ -2529,29 +2559,35 @@ def _parse_export_doc_or_rtf(
 
     text = ""
     try:
-        with tempfile.TemporaryDirectory(prefix="pdm_textutil_") as tmp_dir:
-            tmp_copy = Path(tmp_dir) / f"input{suffix}"
-            tmp_copy.write_bytes(raw)
-            os.chmod(tmp_copy, 0o600)
-            proc = subprocess.run(
-                ["/usr/bin/textutil", "-convert", "txt", "-stdout", os.fspath(tmp_copy)],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            if proc.returncode != 0:
-                err_detail = (proc.stderr or "").strip() or f"exit={proc.returncode}"
-                return ParseResult(
-                    records=[],
-                    offset=len(raw),
-                    line_number=0,
-                    invalid_lines=1,
-                    error_code="converter_error",
-                    error_message=f"textutil 转换 {suffix} 失败: {err_detail}",
-                    detected_source=classification["suggested_source"],
-                    classification_confidence=classification["confidence"],
+        if os.name == "nt":
+            try:
+                text = _windows_document_text(raw, suffix)
+            except Exception as error:
+                raise OSError("文档转换失败，请检查文件格式、密码和转换工具") from error
+        else:
+            with tempfile.TemporaryDirectory(prefix="pdm_textutil_") as tmp_dir:
+                tmp_copy = Path(tmp_dir) / f"input{suffix}"
+                tmp_copy.write_bytes(raw)
+                os.chmod(tmp_copy, 0o600)
+                proc = subprocess.run(
+                    ["/usr/bin/textutil", "-convert", "txt", "-stdout", os.fspath(tmp_copy)],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
                 )
-            text = proc.stdout or ""
+                if proc.returncode != 0:
+                    err_detail = (proc.stderr or "").strip() or f"exit={proc.returncode}"
+                    return ParseResult(
+                        records=[],
+                        offset=len(raw),
+                        line_number=0,
+                        invalid_lines=1,
+                        error_code="converter_error",
+                        error_message=f"textutil 转换 {suffix} 失败: {err_detail}",
+                        detected_source=classification["suggested_source"],
+                        classification_confidence=classification["confidence"],
+                    )
+                text = proc.stdout or ""
     except (subprocess.TimeoutExpired, OSError) as exc:
         return ParseResult(
             records=[],
@@ -2612,29 +2648,35 @@ def _parse_export_pdf(
     )
     text = ""
     try:
-        with tempfile.TemporaryDirectory(prefix="pdm_pdfkit_") as tmp_dir:
-            tmp_copy = Path(tmp_dir) / "input.pdf"
-            tmp_copy.write_bytes(raw)
-            os.chmod(tmp_copy, 0o600)
-            proc = subprocess.run(
-                ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa, os.fspath(tmp_copy)],
-                capture_output=True,
-                text=True,
-                timeout=20,
-            )
-            if proc.returncode != 0:
-                err_detail = (proc.stderr or "").strip() or f"exit={proc.returncode}"
-                return ParseResult(
-                    records=[],
-                    offset=len(raw),
-                    line_number=0,
-                    invalid_lines=1,
-                    error_code="converter_error",
-                    error_message=f"PDFKit 解析失败: {err_detail}",
-                    detected_source=classification["suggested_source"],
-                    classification_confidence=classification["confidence"],
+        if os.name == "nt":
+            try:
+                text = _windows_document_text(raw, ".pdf")
+            except Exception as error:
+                raise OSError("文档转换失败，请检查文件格式、密码和转换工具") from error
+        else:
+            with tempfile.TemporaryDirectory(prefix="pdm_pdfkit_") as tmp_dir:
+                tmp_copy = Path(tmp_dir) / "input.pdf"
+                tmp_copy.write_bytes(raw)
+                os.chmod(tmp_copy, 0o600)
+                proc = subprocess.run(
+                    ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa, os.fspath(tmp_copy)],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
                 )
-            text = (proc.stdout or "").rstrip("\r\n")
+                if proc.returncode != 0:
+                    err_detail = (proc.stderr or "").strip() or f"exit={proc.returncode}"
+                    return ParseResult(
+                        records=[],
+                        offset=len(raw),
+                        line_number=0,
+                        invalid_lines=1,
+                        error_code="converter_error",
+                        error_message=f"PDFKit 解析失败: {err_detail}",
+                        detected_source=classification["suggested_source"],
+                        classification_confidence=classification["confidence"],
+                    )
+                text = (proc.stdout or "").rstrip("\r\n")
     except (subprocess.TimeoutExpired, OSError) as exc:
         return ParseResult(
             records=[],
@@ -3112,6 +3154,13 @@ def _find_zstd_binary() -> str | None:
 
 def _decompress_zstd_bytes(raw_bytes: bytes) -> bytes:
     """只读内存流式解压 zstd 数据（不修改任何源文件，不触碰锁文件）。"""
+    if os.name == "nt":
+        import zstandard
+        with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw_bytes)) as stream:
+            data = stream.read(128 * 1024 * 1024 + 1)
+            if len(data) > 128 * 1024 * 1024:
+                raise RuntimeError("解压内容超过 128 MiB")
+            return data
     zstd_bin = _find_zstd_binary()
     if not zstd_bin:
         raise RuntimeError("未找到 zstd 解压工具（请安装 zstd 或使用完整安装包）")

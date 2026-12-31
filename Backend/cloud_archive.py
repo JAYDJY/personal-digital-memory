@@ -30,7 +30,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
-from bundled_tools import tool_candidates
+from bundled_tools import tool_candidates, read_private, save_windows_private, run_tool
 import os
 from pathlib import Path
 from platform_support import windows_power_status
@@ -336,7 +336,7 @@ def _probe_binary(
         if not p.is_file() or not os.access(p, os.X_OK):
             continue
         try:
-            proc = subprocess.run(
+            proc = run_tool(
                 [str(p), *version_args],
                 capture_output=True,
                 text=True,
@@ -451,6 +451,14 @@ class GDriveRcloneAdapter(CloudStorageAdapter):
 
     def build_rclone_env(self, config: dict[str, Any], base_env: dict[str, str], repo_root: Path) -> dict[str, str]:
         env = dict(base_env)
+        if os.name == "nt" and os.environ.get("PDM_WINDOWS_STORAGE"):
+            token = repo_root.parent / "gdrive.dpapi"
+            env["RCLONE_CONFIG"] = "NUL"
+            if token.exists():
+                env["RCLONE_CONFIG_GDRIVE_TYPE"] = "drive"
+                env["RCLONE_CONFIG_GDRIVE_TOKEN"] = read_private(token)
+                env["RCLONE_CONFIG_GDRIVE_SCOPE"] = "drive.file"
+            return env
         if not env.get("RCLONE_CONFIG"):
             home_cfg = Path.home() / ".config" / "rclone" / "rclone.conf"
             if os.name != "nt" and not home_cfg.is_file():
@@ -487,7 +495,7 @@ class GDriveRcloneAdapter(CloudStorageAdapter):
         env = self.build_rclone_env(config, dict(os.environ), repo_root)
 
         try:
-            proc = subprocess.run(
+            proc = run_tool(
                 [str(tools["rclone_bin"]), "listremotes"],
                 env=env,
                 capture_output=True,
@@ -517,7 +525,7 @@ class GDriveRcloneAdapter(CloudStorageAdapter):
 
         # 远端已配置，进一步只读探测连通性
         try:
-            probe = subprocess.run(
+            probe = run_tool(
                 [str(tools["rclone_bin"]), "lsd", f"{remote_name}:", "--max-depth", "1"],
                 env=env,
                 capture_output=True,
@@ -615,7 +623,7 @@ class LocalRcloneAdapter(CloudStorageAdapter):
         env = self.build_rclone_env(config, dict(os.environ), repo_root)
 
         try:
-            proc = subprocess.run(
+            proc = run_tool(
                 [str(tools["rclone_bin"]), "lsd", f"{rname}:{target_dir}"],
                 env=env,
                 capture_output=True,
@@ -1220,7 +1228,7 @@ def get_power_status(
         return windows_power_status()
 
     try:
-        proc = subprocess.run(
+        proc = run_tool(
             ["pmset", "-g", "batt"],
             capture_output=True,
             text=True,
@@ -1374,10 +1382,13 @@ def _ensure_cloud_repo_password(repo_root: Path) -> str:
     repo_root.mkdir(parents=True, exist_ok=True)
     key_file = repo_root / ".cloud_repo_key"
     if key_file.is_file():
-        pw = key_file.read_text(encoding="utf-8").strip()
+        pw = read_private(key_file).strip()
         if pw:
             return pw
     pw = secrets.token_urlsafe(32)
+    if os.name == "nt":
+        save_windows_private(key_file, pw)
+        return pw
     fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(pw + "\n")
@@ -1418,7 +1429,7 @@ def _run_cloud_restic(
         env.update(extra_env)
 
     # 释放/验证时不能复用常驻代理中可能已经过期的快照目录或元数据。
-    fresh = bool(config.get("_fresh_restore"))
+    fresh = os.name == "nt" or bool(config.get("_fresh_restore"))
     if fresh and isinstance(adapter, (BaiduCloudAdapter, QuarkCloudAdapter)):
         import threading
         remote = adapter.resolve_remote_path(config, repo_root)
@@ -1434,7 +1445,7 @@ def _run_cloud_restic(
             try:
                 clean = {k:v for k,v in env.items() if k.lower() not in ("http_proxy","https_proxy","all_proxy")}
                 clean["RESTIC_REPOSITORY"] = f"rest:http://127.0.0.1:{server.server_port}/"
-                return subprocess.run(_wrap_efficiency_cmd([str(tools["restic_bin"]),*args]),
+                return run_tool(_wrap_efficiency_cmd([str(tools["restic_bin"]),*args]),
                                       cwd=cwd or repo_root, env=clean, capture_output=True, text=True, timeout=timeout)
             finally:
                 server.shutdown()
@@ -1454,7 +1465,7 @@ def _run_cloud_restic(
         }
         restic_env["RESTIC_REPOSITORY"] = proxy_repo
         cmd = _wrap_efficiency_cmd([str(tools["restic_bin"]), *args])
-        return subprocess.run(
+        return run_tool(
             cmd,
             cwd=str(cwd) if cwd is not None else str(repo_root),
             env=restic_env,
@@ -1477,7 +1488,7 @@ def _run_cloud_restic(
         }
         restic_env["RESTIC_REPOSITORY"] = proxy_repo
         cmd = _wrap_efficiency_cmd([str(tools["restic_bin"]), *args])
-        return subprocess.run(
+        return run_tool(
             cmd,
             cwd=str(cwd) if cwd is not None else str(repo_root),
             env=restic_env,
@@ -1524,7 +1535,7 @@ def _run_cloud_restic(
         }
         restic_env["RESTIC_REPOSITORY"] = proxy_repo
         cmd = _wrap_efficiency_cmd([str(tools["restic_bin"]), *args])
-        return subprocess.run(
+        return run_tool(
             cmd,
             cwd=str(cwd) if cwd is not None else str(repo_root),
             env=restic_env,
@@ -1545,7 +1556,7 @@ def _run_cloud_restic(
         f"rclone.args={rclone_args}",
         *args,
     ])
-    return subprocess.run(
+    return run_tool(
         cmd,
         cwd=str(cwd) if cwd is not None else str(repo_root),
         env=env,
@@ -3040,7 +3051,8 @@ def retrieve_from_cloud(
         stage_dest = dest.parent / f".pdm_cloud_retrieve_{uuid.uuid4().hex[:10]}.tmp"
         try:
             with stage_dest.open("xb") as stream:
-                os.fchmod(stream.fileno(),0o600)
+                if os.name != "nt":
+                    os.fchmod(stream.fileno(),0o600)
                 with extracted.open("rb") as src:
                     shutil.copyfileobj(src,stream)
             if _sha256_file(stage_dest) != (expected_sha256,expected_size):

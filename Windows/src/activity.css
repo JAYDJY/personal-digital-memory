@@ -1,0 +1,39 @@
+.pdm-activity .tabs {
+  margin: 18px 0;
+  flex-wrap: wrap;
+}
+.pdm-activity textarea {
+  display: block;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #afbdd066;
+  background: transparent;
+  color: inherit;
+  min-height: 85px;
+  resize: vertical;
+  font: inherit;
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+.pdm-activity summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.pdm-activity .body {
+  white-space: pre-wrap;
+  max-height: 260px;
+  overflow: auto;
+}
+.pdm-activity label {
+  display: block;
+  margin: 12px 0;
+}
+.pdm-activity h2 {
+  margin: 20px 0 10px;
+}
+.pdm-activity .box > .primary {
+  margin-top: 20px;
+}
+.pdm-activity .row {
+  flex-wrap: wrap;
+}

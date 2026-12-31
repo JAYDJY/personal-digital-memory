@@ -24,6 +24,23 @@ import {
   Plus,
   BookOpen,
 } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import {
+  Cloud,
+  FolderClock,
+  Activity as Pulse,
+  Palette,
+  Copy,
+  SunMoon,
+  Settings,
+  CodeXml,
+  Eye,
+  Download,
+  NotebookPen,
+} from "lucide-react";
+import { Appearance, Companion, useAppearance } from "./Companion";
+import Activity from "./Activity";
+import Storage from "./Storage";
 import "./style.css";
 
 const pages = [
@@ -33,9 +50,29 @@ const pages = [
   "数据来源",
   "模型设置",
   "MCP 共享",
+  "文件历史",
+  "过程记忆",
+  "云归档",
+  "外观与个性化",
+  "通用与路径",
 ];
-const icons = [Search, History, Sparkles, Database, Settings2, Network];
+const icons = [
+  Search,
+  History,
+  Sparkles,
+  Database,
+  Settings2,
+  Network,
+  FolderClock,
+  Pulse,
+  Cloud,
+  Palette,
+  Settings,
+];
 const labels: Record<string, string> = {
+  dsh: "DSH",
+  deepseek_export: "DeepSeek",
+  other_ai: "其他 AI",
   documents: "本地文档",
   wechat: "微信导出",
   codex: "Codex",
@@ -70,9 +107,27 @@ type Provider = {
   id: string;
   label: string;
   default_model: string;
-  preset_models: { id: string; label: string }[];
+  preset_models: { id: string; label: string; efforts?: string[] }[];
+};
+const budgetLabels = {
+  per_call_limit_cny: "单次上限",
+  daily_limit_cny: "每日上限",
+  monthly_limit_cny: "每月上限",
+};
+const defaultBudget = {
+  per_call_limit_cny: 0.05,
+  daily_limit_cny: 1,
+  monthly_limit_cny: 10,
 };
 type State = {
+  autostart?: boolean;
+  autoSync?: boolean;
+  usage?: {
+    daily_cost_cny: number;
+    monthly_cost_cny: number;
+    cloud_tokens: number;
+  };
+  wechatPath?: string;
   sources: Record<string, string[]>;
   keys: string[];
   projects: string[];
@@ -81,6 +136,7 @@ type State = {
   root: string;
   mcp: { enabled: boolean; allowed_projects: string[] };
   model: {
+    budget?: typeof defaultBudget;
     mode: string;
     cloud: { provider: string; model: string };
     ollama: { model: string };
@@ -88,6 +144,17 @@ type State = {
 };
 function friendlyTime(value: string) {
   const time = new Date(value);
+  const now = new Date();
+  if (!Number.isNaN(time.getTime())) {
+    const hour = time.toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    if (time.toDateString() === now.toDateString()) return "今天 " + hour;
+    now.setDate(now.getDate() - 1);
+    if (time.toDateString() === now.toDateString()) return "昨天 " + hour;
+  }
   return Number.isNaN(time.getTime())
     ? value
     : time.toLocaleString("zh-CN", {
@@ -107,10 +174,19 @@ async function api(action: string, fields = {}) {
     : await (
         await fetch("/preview", { method: "POST", body: JSON.stringify(body) })
       ).json();
-  if (data.error) throw Error(data.error + " " + (data.type || ""));
+  if (data.error && !data.ok) throw Error(data.error + " " + (data.type || ""));
   return data;
 }
 function App() {
+  const appearance = useAppearance();
+  const [budget, setBudget] = useState(defaultBudget),
+    [models, setModels] = useState<string[]>([]);
+  const [feedback, feedbackState] = useState("空闲");
+  const [stream, setStream] = useState(""),
+    [thinking, setThinking] = useState(""),
+    [raw, setRaw] = useState(false);
+  const [cost, setCost] = useState(0),
+    [tokens, setTokens] = useState(0);
   const [page, P] = useState(0),
     [s, S] = useState<State>(),
     [busy, B] = useState(""),
@@ -133,6 +209,86 @@ function App() {
     [model, W] = useState(""),
     [key, K] = useState(""),
     [local, U] = useState("");
+  const petState = busy ? (busy.includes("复盘") ? "复盘" : "工作") : feedback;
+  const currentProvider = s?.providers.find((x) => x.id === provider);
+  const [shortModel, effort] = model.split("@");
+  const efforts = currentProvider?.preset_models.find(
+    (x) => x.id === shortModel,
+  )?.efforts;
+  function fetchModels() {
+    run("正在拉取模型列表", async () => {
+      const r = await api("models", {
+        provider: mode === "ollama" ? "ollama" : provider,
+        key: mode === "cloud" ? key : "",
+      });
+      const ids: string[] = (r.models || [])
+        .map((m: any) => (typeof m === "string" ? m : m.id || m.name))
+        .filter(Boolean);
+      setModels(ids);
+      N(
+        r.message ||
+          (ids.length ? "已加载 " + ids.length + " 个模型" : "未找到可用模型"),
+      );
+    });
+  }
+  useEffect(() => {
+    if (feedback === "空闲") return;
+    const timer = setTimeout(() => feedbackState("空闲"), 2500);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+  useEffect(() => {
+    if (!native) return;
+    const sub = listen<{ phase: string; delta: string }>(
+      "review-progress",
+      ({ payload: r }) => {
+        if (r.phase === "content") setStream((t) => t + r.delta);
+        if (r.phase === "thinking") setThinking((t) => t + r.delta);
+      },
+    );
+    return () => {
+      sub.then((f) => f());
+    };
+  }, []);
+  function navigate(target: string) {
+    if (busy) return;
+    if (target === "settings") go(10);
+    if (target === "note") {
+      go(7);
+      window.setTimeout(() => window.dispatchEvent(new Event("pdm-note")), 120);
+    }
+    if (target === "search") {
+      go(0);
+      window.setTimeout(
+        () =>
+          document
+            .querySelector<HTMLInputElement>('input[aria-label="检索关键词"]')
+            ?.focus(),
+        160,
+      );
+    }
+  }
+  const navRef = React.useRef(navigate);
+  navRef.current = navigate;
+  useEffect(() => {
+    function hotkey(e: KeyboardEvent) {
+      if (!e.ctrlKey || e.shiftKey || e.altKey) return;
+      const target = (
+        { n: "note", ",": "settings", k: "search" } as Record<string, string>
+      )[e.key.toLowerCase()];
+      if (target) {
+        e.preventDefault();
+        navRef.current(target);
+      }
+    }
+    window.addEventListener("keydown", hotkey);
+    const sub = native
+      ? listen<string>("navigate", (e) => navRef.current(e.payload))
+      : undefined;
+    return () => {
+      window.removeEventListener("keydown", hotkey);
+      sub?.then((f) => f());
+    };
+  }, []);
   async function run(text: string, fn: () => Promise<void>) {
     if (busy) return;
     B(text);
@@ -155,6 +311,8 @@ function App() {
   async function refresh() {
     const a: State = await api("state");
     S(a);
+    setBudget(a.model.budget || defaultBudget);
+    setModels([]);
     L(a.mcp.allowed_projects);
     M(a.model.mode);
     V(a.model.cloud.provider);
@@ -174,6 +332,11 @@ function App() {
   }, [s, busy]);
   function reset() {
     R(null);
+    setStream("");
+    setThinking("");
+    setRaw(false);
+    setTokens(0);
+    setCost(0);
     A("");
     C([]);
     E(-1);
@@ -183,6 +346,8 @@ function App() {
     document.querySelector("main")?.scrollTo(0, 0);
     if (s) {
       M(s.model.mode);
+      setBudget(s.model.budget || defaultBudget);
+      setModels([]);
       V(s.model.cloud.provider);
       W(s.model.cloud.model);
       U(s.model.ollama.model);
@@ -195,7 +360,8 @@ function App() {
     D(0);
     K("");
     J("");
-    if (p < 3) run("读取时间线", () => timeline());
+    if (p < 3 || p === 3 || p === 4 || p === 5 || p === 10)
+      run("读取本地记忆", refresh);
   }
   async function search() {
     await run("正在本地核验原文", async () => {
@@ -203,12 +369,20 @@ function App() {
       const r = await api("search", { query: q, days, project });
       const verified: Item[] = r.items.filter((i: Item) => i.verified);
       R(verified);
+      feedbackState(verified.length ? "完成" : "空结果");
+      setTokens(r.estimated_tokens || 0);
+      setCost(r.estimated_cost_cny || 0);
       C(verified.map((_, i) => i));
       if (page === 0) E(0);
     });
   }
   function review() {
     run("根据已选证据生成复盘", async () => {
+      H(false);
+      A("");
+      setThinking("");
+      setStream("");
+      setRaw(false);
       const r = await api("review", {
         query: q,
         items: results
@@ -224,6 +398,10 @@ function App() {
           .replace(/\n> 提示：可在左侧勾选.*$/, "")
           .replace("已在左侧列表列出", "见下方列表"),
       );
+      feedbackState("完成");
+      setThinking(r.thinking_text || "");
+      setStream("");
+      if (r.usage && s) S({ ...s, usage: r.usage });
       N(r.message);
       H(false);
     });
@@ -231,6 +409,7 @@ function App() {
   function sync(action: string, fields = {}) {
     run("同步授权目录", async () => {
       const result = await api(action, fields);
+      feedbackState("完成");
       await refresh();
       N(
         action === "remove"
@@ -247,13 +426,15 @@ function App() {
     });
   }
   const count = s ? Object.values(s.sources).flat().length : 0;
-  const list = page === 1 ? items : (results ?? items.slice(0, 4));
+  const list = page === 1 ? items : (results ?? items.slice(0, 8));
   const cloud = s?.model.mode === "cloud";
   const toggle = (n: number) => {
     C(
       selected.includes(n) ? selected.filter((x) => x !== n) : [...selected, n],
     );
     A("");
+    setThinking("");
+    setStream("");
     H(false);
   };
   function save(forget = false) {
@@ -265,6 +446,7 @@ function App() {
         localModel: local,
         key,
         forget,
+        budget,
       });
       await refresh();
       N("设置已保存");
@@ -277,7 +459,8 @@ function App() {
           <img src="/icon.png" />
           个人数字记忆
         </div>
-        {pages.map((p, i) => {
+        {[0, 1, 2, 6, 7, 8, 3, 4, 5, 9, 10].map((i) => {
+          const p = pages[i];
           const Icon = icons[i];
           return (
             <React.Fragment key={p}>
@@ -293,18 +476,48 @@ function App() {
             </React.Fragment>
           );
         })}
+        <button className="mini" onClick={() => go(9)} disabled={!!busy}>
+          <Companion pet={appearance.pet} state={petState} />
+          <span>
+            {busy
+              ? "正在" + petState
+              : petState === "空闲"
+                ? "记忆伴侣"
+                : petState}
+          </span>
+        </button>
         <div className="foot">
           <div>
             <Lock />
             本地存储
           </div>
-          <span>Windows · M9.1</span>
+          <span>Windows · M9</span>
         </div>
       </aside>
       <main>
         <header>
           <strong>{pages[page]}</strong>
           <div className="grow" />
+          <button
+            disabled={!!busy}
+            title="快速手记 · Ctrl+N"
+            onClick={() => navigate("note")}
+          >
+            <NotebookPen />
+            手记
+          </button>
+          <button
+            title="切换深浅模式"
+            onClick={() =>
+              appearance.setMode(
+                document.documentElement.dataset.mode === "dark"
+                  ? "light"
+                  : "dark",
+              )
+            }
+          >
+            <SunMoon />
+          </button>
           <span className="status">
             <i />
             {modes[s?.model.mode || "offline"]}
@@ -330,6 +543,62 @@ function App() {
           <button onClick={() => run("重试", refresh)}>重新加载</button>
         )}
         <fieldset disabled={!!busy}>
+          {s && page === 6 && <Storage api={api} cloud={false} />}
+          {s && page === 7 && <Activity api={api} />}
+          {s && page === 8 && <Storage api={api} cloud={true} />}
+          {s && page === 9 && <Appearance a={appearance} api={api} />}
+          {s && page === 10 && (
+            <>
+              <h1>通用与路径</h1>
+              <div className="box grid">
+                <h2>应用行为</h2>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!s.autostart}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      run("更新启动设置", async () => {
+                        await api("autostart", { enabled });
+                        S({ ...s, autostart: enabled });
+                      });
+                    }}
+                  />
+                  登录 Windows 后自动启动
+                </label>
+                <p>
+                  关闭窗口后继续在托盘运行，右键托盘图标可完全退出。全局快捷键
+                  Ctrl+Alt+Space 检索、Ctrl+Alt+N 手记、Ctrl+Alt+,
+                  设置。窗口内支持 Ctrl+K、Ctrl+N 与 Ctrl+,。
+                </p>
+                <h2>本地数据</h2>
+                <p>{s.root}</p>
+                <button
+                  onClick={() =>
+                    navigator.clipboard
+                      .writeText(s.root)
+                      .then(() => N("已复制路径"))
+                      .catch(() => N("无法复制，请手动选择路径"))
+                  }
+                >
+                  <Copy />
+                  复制路径
+                </button>
+                <div className="row wrap">
+                  <button onClick={() => go(3)}>来源管理</button>
+                  <button onClick={() => go(7)}>采集权限</button>
+                  <button onClick={() => go(8)}>云归档策略</button>
+                </div>
+              </div>
+              <div className="box">
+                <h2>个人数字记忆 · 2.4.0</h2>
+                <p>Windows x64 · M9</p>
+                <p>
+                  安装版与便携版共用当前用户的数据目录。卸载前请确认本地记录已备份。
+                </p>
+              </div>
+            </>
+          )}
           {s && page < 3 && (
             <>
               {page !== 1 && (
@@ -349,6 +618,13 @@ function App() {
                       />
                     ))}
                   </div>
+                  <button
+                    className="heroPet"
+                    onClick={() => go(9)}
+                    title="调整外观与伴侣"
+                  >
+                    <Companion pet={appearance.pet} state={petState} />
+                  </button>
                   <h1>
                     {page === 0 ? "想找回哪段记忆？" : "回顾这段时间的进展"}
                   </h1>
@@ -363,7 +639,17 @@ function App() {
                       search();
                     }}
                   >
-                    <Search />
+                    <select
+                      aria-label="当前任务"
+                      value={page}
+                      onChange={(e) => {
+                        P(+e.target.value);
+                        reset();
+                      }}
+                    >
+                      <option value="0">记忆检索</option>
+                      <option value="2">智能复盘</option>
+                    </select>
                     <input
                       aria-label="检索关键词"
                       value={q}
@@ -379,12 +665,71 @@ function App() {
                     />
                     <button
                       className="primary"
-                      disabled={!count || (!q.trim() && page === 0)}
+                      disabled={!q.trim() && page === 0}
                     >
                       {page === 0 ? "检索" : "查找证据"}
                       <ArrowRight />
                     </button>
                   </form>
+                  <div className="row wrap chips">
+                    {page === 2
+                      ? [
+                          ["近 24 小时做了什么", 1],
+                          ["近 7 天复盘", 7],
+                          ["本周文档变化", 7],
+                        ].map(([title, n]) => (
+                          <button
+                            key={title}
+                            onClick={() => {
+                              Q(title === "本周文档变化" ? "文档变化" : "");
+                              D(Number(n));
+                              reset();
+                              J("");
+                              run("读取复盘证据", async () => {
+                                const r = await api("search", {
+                                  query:
+                                    title === "本周文档变化" ? "文档变化" : "",
+                                  days: n,
+                                });
+                                const rows = r.items.filter(
+                                  (x: Item) => x.verified,
+                                );
+                                R(rows);
+                                C(rows.map((_: Item, i: number) => i));
+                                setTokens(r.estimated_tokens || 0);
+                                setCost(r.estimated_cost_cny || 0);
+                              });
+                            }}
+                          >
+                            {title}
+                          </button>
+                        ))
+                      : [
+                          ...new Set([
+                            ...items.map((x) => x.project),
+                            ...s.projects,
+                          ]),
+                        ]
+                          .filter(Boolean)
+                          .slice(0, 3)
+                          .map((p) => (
+                            <button
+                              key={p}
+                              title={p}
+                              onClick={() => {
+                                Q(p);
+                                reset();
+                                document
+                                  .querySelector<HTMLInputElement>(
+                                    'input[aria-label="检索关键词"]',
+                                  )
+                                  ?.focus();
+                              }}
+                            >
+                              {p}
+                            </button>
+                          ))}
+                  </div>
                 </section>
               )}
               <div className="row filters">
@@ -424,7 +769,7 @@ function App() {
                   {count} 个目录 · {total} 条记忆
                 </span>
               </div>
-              {!count ? (
+              {!count && !results && total === 0 ? (
                 <div className="box start">
                   <div className="tile">
                     <FolderPlus />
@@ -466,6 +811,17 @@ function App() {
                       </button>
                     )}
                   </div>
+                  {results?.length === 0 && page === 0 && (
+                    <button
+                      onClick={() => {
+                        P(2);
+                        reset();
+                      }}
+                    >
+                      <Sparkles />
+                      转到智能复盘
+                    </button>
+                  )}
                   {page === 2 && results && results.length > 0 && (
                     <div className="box review">
                       <div className="row">
@@ -474,6 +830,8 @@ function App() {
                             C(selected.length ? [] : results.map((_, i) => i));
                             H(false);
                             A("");
+                            setThinking("");
+                            setStream("");
                           }}
                         >
                           {selected.length ? "取消全选" : "全选"}
@@ -490,6 +848,11 @@ function App() {
                           生成复盘
                         </button>
                       </div>
+                      {tokens > 0 && cloud && (
+                        <p>
+                          全部证据预计 {tokens} tokens · 约 ¥{cost.toFixed(4)}
+                        </p>
+                      )}
                       {cloud && (
                         <label>
                           <input
@@ -501,15 +864,45 @@ function App() {
                           {s.model.cloud.provider}，可能产生费用
                         </label>
                       )}
+                      {thinking && (
+                        <details>
+                          <summary>模型思考 · {thinking.length} 字</summary>
+                          <pre>{thinking}</pre>
+                        </details>
+                      )}
+                      {stream && !answer && <article>{stream}</article>}
+                      {answer && (
+                        <div className="row wrap preferences">
+                          <button onClick={() => setRaw(!raw)}>
+                            {raw ? <Eye /> : <CodeXml />}
+                            {raw ? "预览" : "Markdown 源码"}
+                          </button>
+                          <button
+                            onClick={() =>
+                              navigator.clipboard
+                                .writeText(answer)
+                                .then(() => N("已复制复盘"))
+                                .catch(() => N("请切换源码后手动复制"))
+                            }
+                          >
+                            <Copy />
+                            复制
+                          </button>
+                        </div>
+                      )}
                       {answer && (
                         <article>
-                          <Markdown
-                            skipHtml
-                            disallowedElements={["img", "a"]}
-                            unwrapDisallowed
-                          >
-                            {answer}
-                          </Markdown>
+                          {raw ? (
+                            <pre>{answer}</pre>
+                          ) : (
+                            <Markdown
+                              skipHtml
+                              disallowedElements={["img", "a"]}
+                              unwrapDisallowed
+                            >
+                              {answer}
+                            </Markdown>
+                          )}
                         </article>
                       )}
                     </div>
@@ -596,7 +989,7 @@ function App() {
                   <select value={source} onChange={(e) => F(e.target.value)}>
                     {Object.keys(s.sources).map((k) => (
                       <option key={k} value={k}>
-                        {labels[k]}
+                        {labels[k] || k}
                       </option>
                     ))}
                   </select>
@@ -615,8 +1008,36 @@ function App() {
                 </div>
                 <p>
                   首次体验可选择只含 TXT 或 Markdown
-                  的目录。微信仅支持导出文件。PDF 和旧版 Office 暂未适配。
+                  的目录。微信仅支持用户提供的导出记录和接收的文档。
                 </p>
+                {source === "wechat" && (
+                  <div>
+                    {s.wechatPath && <p>检测到微信文件目录 · {s.wechatPath}</p>}
+                    <p>
+                      聊天导出文件与接收文档请分开选择。不会读取微信加密数据库。
+                    </p>
+                    <button onClick={() => go(6)}>
+                      前往文件历史追踪微信文档
+                    </button>
+                  </div>
+                )}
+                <label className="row preferences">
+                  <input
+                    type="checkbox"
+                    checked={!!s.autoSync}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      run("设置自动同步", async () => {
+                        await api("autoSync", { enabled });
+                        S({ ...s, autoSync: enabled });
+                        N(
+                          enabled ? "已开启授权目录自动同步" : "已关闭自动同步",
+                        );
+                      });
+                    }}
+                  />
+                  自动同步已授权的数据来源
+                </label>
               </div>
               {Object.entries(s.sources).flatMap(([k, paths]) =>
                 paths.map((path) => (
@@ -650,7 +1071,14 @@ function App() {
               <div className="box grid">
                 <label>
                   复盘方式
-                  <select value={mode} onChange={(e) => M(e.target.value)}>
+                  <select
+                    value={mode}
+                    onChange={(e) => {
+                      M(e.target.value);
+                      K("");
+                      setModels([]);
+                    }}
+                  >
                     {Object.entries(modes).map(([k, v]) => (
                       <option value={k} key={k}>
                         {v}
@@ -663,7 +1091,16 @@ function App() {
                 ) : mode === "ollama" ? (
                   <label>
                     本机模型 · 127.0.0.1:11434
-                    <input value={local} onChange={(e) => U(e.target.value)} />
+                    <input
+                      list="ollama"
+                      value={local}
+                      onChange={(e) => U(e.target.value)}
+                    />
+                    <datalist id="ollama">
+                      {models.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
                   </label>
                 ) : (
                   <>
@@ -673,6 +1110,7 @@ function App() {
                         value={provider}
                         onChange={(e) => {
                           V(e.target.value);
+                          setModels([]);
                           K("");
                           W(
                             s.providers.find((p) => p.id === e.target.value)!
@@ -695,6 +1133,9 @@ function App() {
                         onChange={(e) => W(e.target.value)}
                       />
                       <datalist id="preset">
+                        {models.map((m) => (
+                          <option key={"live" + m} value={m} />
+                        ))}
                         {s.providers
                           .find((p) => p.id === provider)
                           ?.preset_models.map((m) => (
@@ -704,6 +1145,25 @@ function App() {
                           ))}
                       </datalist>
                     </label>
+                    {!!efforts?.length && (
+                      <label>
+                        推理档位
+                        <select
+                          value={effort || ""}
+                          onChange={(e) =>
+                            W(
+                              shortModel +
+                                (e.target.value ? "@" + e.target.value : ""),
+                            )
+                          }
+                        >
+                          <option value="">默认</option>
+                          {efforts.map((e) => (
+                            <option key={e}>{e}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                     <label>
                       API 密钥 · Windows 当前用户加密保护
                       <input
@@ -724,6 +1184,43 @@ function App() {
                       </button>
                     )}
                   </>
+                )}
+                {mode !== "offline" && (
+                  <button onClick={fetchModels}>
+                    <Download />
+                    拉取模型列表
+                  </button>
+                )}
+                <h2>预算上限 · 人民币</h2>
+                <div className="row wrap">
+                  {(
+                    Object.keys(defaultBudget) as Array<
+                      keyof typeof defaultBudget
+                    >
+                  ).map((k) => (
+                    <label className="budget" key={k}>
+                      {budgetLabels[k]}
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={budget[k]}
+                        onChange={(e) =>
+                          setBudget({
+                            ...budget,
+                            [k]: Math.max(0, Number(e.target.value)),
+                          })
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+                {s.usage && (
+                  <p>
+                    今日 ¥{Number(s.usage.daily_cost_cny || 0).toFixed(4)} ·
+                    本月 ¥{Number(s.usage.monthly_cost_cny || 0).toFixed(4)} ·
+                    云端 {s.usage.cloud_tokens || 0} tokens
+                  </p>
                 )}
                 <button className="primary" onClick={() => save()}>
                   <Check />
@@ -773,7 +1270,30 @@ function App() {
                   <span>当前{s.mcp.enabled ? "已开启" : "已关闭"}</span>
                 </div>
               </div>
-              <h2>客户端配置</h2>
+              <div className="row">
+                <h2>客户端配置</h2>
+                <button
+                  onClick={() =>
+                    navigator.clipboard
+                      .writeText(
+                        JSON.stringify(
+                          {
+                            mcpServers: {
+                              memory: { command: s.command, args: ["--mcp"] },
+                            },
+                          },
+                          null,
+                          2,
+                        ),
+                      )
+                      .then(() => N("已复制 MCP 配置"))
+                      .catch(() => N("请手动复制配置"))
+                  }
+                >
+                  <Copy />
+                  复制配置
+                </button>
+              </div>
               <pre>
                 {JSON.stringify(
                   {

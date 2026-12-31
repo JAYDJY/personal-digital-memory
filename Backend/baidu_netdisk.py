@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import atexit
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from bundled_tools import read_private, save_windows_private
 from platform_support import data_directory, exclusive_lock
 import hashlib
 import http.client
@@ -102,7 +103,7 @@ def load_oauth_credentials(oauth_path: Path) -> dict[str, Any]:
     if not oauth_path.is_file():
         return base
     try:
-        raw = json.loads(oauth_path.read_text(encoding="utf-8"))
+        raw = json.loads(read_private(oauth_path))
         if isinstance(raw, dict):
             base.update(raw)
     except (OSError, json.JSONDecodeError):
@@ -112,7 +113,7 @@ def load_oauth_credentials(oauth_path: Path) -> dict[str, Any]:
 
 def save_oauth_credentials(oauth_path: Path, data: dict[str, Any]) -> dict[str, Any]:
     """原子保存百度网盘 OAuth 凭据文件并强制设置 0600 权限。"""
-    if os.name == "nt":
+    if os.name == "nt" and not os.environ.get("PDM_WINDOWS_STORAGE"):
         raise NotImplementedError("Windows 凭据保护尚未启用，拒绝明文保存")
     current = load_oauth_credentials(oauth_path)
     for k in (
@@ -129,6 +130,9 @@ def save_oauth_credentials(oauth_path: Path, data: dict[str, Any]) -> dict[str, 
     ):
         if k in data and data[k] is not None:
             current[k] = data[k]
+    if os.name == "nt":
+        save_windows_private(oauth_path, json.dumps(current, ensure_ascii=False))
+        return current
     oauth_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = oauth_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")

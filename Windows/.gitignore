@@ -7,3 +7,5 @@ src-tauri/icons/*
 !src-tauri/icons/icon.ico
 !src-tauri/icons/icon.png
 output/
+src-tauri/bin/
+src-tauri/ChromeExtension/
