@@ -41,7 +41,7 @@
 
 ### 第一步：下载并安装
 1. **系统要求**：Apple Silicon（M1 / M2 / M3 / M4 / M5，arm64）Mac，macOS 15 / 26 及以上。
-2. 前往本仓库右侧 **[Releases 页面](https://github.com/JAYDJY/personal-digital-memory/releases/latest)**，下载最新的 **`个人数字记忆-M8.1-arm64.dmg`**。
+2. 前往本仓库右侧 **[Releases 页面](https://github.com/JAYDJY/personal-digital-memory/releases/latest)**，下载 **`PersonalDigitalMemory-M8.1-arm64.dmg`** 和 `SHA256SUMS.txt`。在下载目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认结果为 `OK`。
 3. 双击打开 DMG，把 **`个人数字记忆.app`** 拖入右侧的 **`Applications`（应用程序）** 文件夹。
 4. 推出磁盘镜像。
 
