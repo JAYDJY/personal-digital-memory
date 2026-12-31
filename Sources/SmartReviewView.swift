@@ -4,9 +4,10 @@ import Foundation
 /// M7-1 独立「智能复盘」标签页（证据先行 + 两段可控式 + 顶部快捷可搜索模型选择器）：
 /// - 第一段（纯本地毫秒级、断网可用）：检索并核验本地真实记录与文档版本演变，按项目分组列出，每条可勾选/剔除、看原文或跳文件历史对比
 /// - 第二段（严格基于已勾选一手证据）：通过顶部快捷模型选择器切换纯本地汇总 / 本机 Ollama / 云端强模型，生成带 [E编号] 溯源的结构化复盘
-public final class SmartReviewView: NSView, NSTextFieldDelegate {
+public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDelegate {
     private var bridgeConfig: BridgeConfig
     private var currentModelConfig = ModelBudgetConfig()
+    private var hasAppliedInitialSplitPosition = false
 
     // 顶部快捷模型与筛选栏
     private let enginePopup = NSPopUpButton()
@@ -20,7 +21,10 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
 
     // 提问栏 + 快捷问题芯片
     private let queryField = NSTextField()
+    private let gatherSpinner = NSProgressIndicator()
     private let gatherButton = NSButton(title: "① 检索核验证据", target: nil, action: nil)
+    private var gatherTimer: Timer?
+    private var gatherStartTime: CFAbsoluteTime = 0
     private let quickChipsStack = NSStackView()
 
     // 左右分栏
@@ -230,6 +234,11 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         queryField.delegate = self
         queryField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+        gatherSpinner.style = .spinning
+        gatherSpinner.controlSize = .small
+        gatherSpinner.isDisplayedWhenStopped = false
+        gatherSpinner.isHidden = true
+
         gatherButton.bezelStyle = .rounded
         gatherButton.contentTintColor = .controlAccentColor
         gatherButton.target = self
@@ -237,6 +246,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         gatherButton.setContentHuggingPriority(.required, for: .horizontal)
 
         queryRow.addArrangedSubview(queryField)
+        queryRow.addArrangedSubview(gatherSpinner)
         queryRow.addArrangedSubview(gatherButton)
 
         // 快捷问题芯片行
@@ -278,20 +288,44 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         // 2. 主分栏区（左：一手核验证据清单，右：AI 结构化复盘）
         splitView.isVertical = true
         splitView.dividerStyle = .thin
+        splitView.delegate = self
         splitView.translatesAutoresizingMaskIntoConstraints = false
 
         let leftPane = buildEvidencePane()
         let rightPane = buildReviewPane()
         splitView.addArrangedSubview(leftPane)
         splitView.addArrangedSubview(rightPane)
-        splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
+        // 左栏高保持优先级 + 委托限宽：用户拖动分割线后稳稳停在目标位置，绝不反弹、绝不抖动
+        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
         splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
 
         root.addArrangedSubview(splitView)
         splitView.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         splitView.heightAnchor.constraint(greaterThanOrEqualToConstant: 320).isActive = true
-        leftPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
-        rightPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
+    }
+
+    public override func layout() {
+        super.layout()
+        if !hasAppliedInitialSplitPosition && splitView.bounds.width > 640 {
+            hasAppliedInitialSplitPosition = true
+            let preferredLeft = max(350, min(420, round(splitView.bounds.width * 0.40)))
+            splitView.setPosition(preferredLeft, ofDividerAt: 0)
+        }
+    }
+
+    // MARK: - NSSplitViewDelegate（防抖动、防拖动后反弹）
+
+    public func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        return max(proposedMinimumPosition, 300)
+    }
+
+    public func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        return min(proposedMaximumPosition, max(340, splitView.bounds.width - 320))
+    }
+
+    public func splitView(_ splitView: NSSplitView, shouldAdjustSizeOfSubview view: NSView) -> Bool {
+        // 窗口缩放时仅调整右栏，保持用户手动拖好的左栏宽度不变
+        return view !== splitView.arrangedSubviews.first
     }
 
     private func buildEvidencePane() -> NSView {
@@ -324,9 +358,12 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         headerRow.addArrangedSubview(selectAllButton)
         headerRow.addArrangedSubview(clearSelectButton)
 
-        evidenceStatsLabel.font = NSFont.systemFont(ofSize: 11)
+        evidenceStatsLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         evidenceStatsLabel.textColor = .secondaryLabelColor
+        evidenceStatsLabel.usesSingleLineMode = true
         evidenceStatsLabel.lineBreakMode = .byTruncatingTail
+        evidenceStatsLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        evidenceStatsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         groupSummaryLabel.font = NSFont.systemFont(ofSize: 11)
         groupSummaryLabel.textColor = .controlAccentColor
@@ -590,24 +627,63 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate {
         performGather()
     }
 
+    private func stopGatherProgressUI() {
+        gatherTimer?.invalidate()
+        gatherTimer = nil
+        gatherSpinner.stopAnimation(nil)
+        gatherSpinner.isHidden = true
+    }
+
     private func performGather() {
         let q = queryField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let rangeIdx = rangePopup.indexOfSelectedItem
         let days = (rangeIdx >= 0 && rangeIdx < rangeValues.count) ? rangeValues[rangeIdx].days : 30
         let proj = projectPopup.titleOfSelectedItem
+        let engine = selectedEngineKey()
+        let prov = (engine == "cloud") ? selectedQuickProvider() : nil
+        let model = (engine == "local_only") ? nil : modelPicker.selectedModelId
+        let baseUrl: String? = {
+            if engine == "ollama" { return currentModelConfig.ollama.baseUrl }
+            if engine == "cloud", let p = prov {
+                return (p == currentModelConfig.cloud.provider) ? currentModelConfig.cloud.baseUrl : ProviderCatalog.preset(for: p).defaultBaseUrl
+            }
+            return nil
+        }()
 
         gatherRequestSeq += 1
         let reqSeq = gatherRequestSeq
         gatherButton.isEnabled = false
         synthesizeButton.isEnabled = false
-        evidenceStatsLabel.textColor = .secondaryLabelColor
-        evidenceStatsLabel.stringValue = "正在从本地库检索并核验一手证据..."
+        evidenceStatsLabel.textColor = .systemBlue
+        gatherTimer?.invalidate()
+        gatherStartTime = CFAbsoluteTimeGetCurrent()
+        gatherSpinner.isHidden = false
+        gatherSpinner.startAnimation(nil)
+        let modeDesc = (engine == "cloud")
+            ? "正在用 \(prov?.uppercased() ?? "AI") 提词并核验本地证据..."
+            : (engine == "ollama" ? "正在用 Ollama 提词并核验本地证据..." : "正在全量检索并核验本地证据...")
+        evidenceStatsLabel.stringValue = "\(modeDesc) 0.0s"
+        gatherTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let elapsed = CFAbsoluteTimeGetCurrent() - self.gatherStartTime
+            self.evidenceStatsLabel.stringValue = String(format: "%@ %.1fs", modeDesc, elapsed)
+        }
 
         let backend = PythonBridgeBackend(config: bridgeConfig)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let resp = backend.reviewGather(query: q, days: days, project: proj, limit: 45)
+            let resp = backend.reviewGather(
+                query: q,
+                days: days,
+                project: proj,
+                limit: 45,
+                targetEngine: engine,
+                provider: prov,
+                model: model,
+                baseUrl: baseUrl
+            )
             DispatchQueue.main.async {
                 guard let self, reqSeq == self.gatherRequestSeq else { return }
+                self.stopGatherProgressUI()
                 self.gatherButton.isEnabled = true
                 if !resp.ok {
                     self.evidenceStatsLabel.textColor = .systemRed

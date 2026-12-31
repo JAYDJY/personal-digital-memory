@@ -1,8 +1,8 @@
 # AI Agent 一键安装与配置指南（AGENT_SETUP.md）
 
-## M8.1 安装与升级说明
+## M8.2 安装与升级说明
 
-GitHub 版本为 v0.8.1，应用内显示 2.1.1（Build 6）。使用 Release 的 arm64 DMG 并按 SHA256SUMS.txt 核验。升级前备份数据库与本地版本仓，保留回退路径。旧副本需重新核验，旧导出记录可能需要重新授权导入。混合来源 JSONL 重导存在漏项风险，请保留原文件并逐来源核对数量。详见[验收标准与限制](Docs/M8.1-ACCEPTANCE.md)。
+GitHub 版本为 v0.8.2，应用内显示 2.1.2（Build 7）。使用 Release 的 `PersonalDigitalMemory-M8.2-arm64.dmg` 并按 `SHA256SUMS.txt` 核验。M8.2 新增 DSH（内置 zstd 只读解压）/ Claude Code / 更多 AI 下拉适配、检索实时转圈与⭐推荐分区、原文「✨ AI 总结」+「查看原文」秒切、智能复盘全库精准索引与 DeepSeek 提词、0600 零弹窗 API Key 存储及 macOS 26 原生满铺图标。升级前建议备份数据库与本地版本仓。
 
 > **本文档专门写给具备本机终端/工具能力的 AI Agent（Claude Code、Cursor、Antigravity、OpenClaw、Windsurf 等）阅读并执行。**  
 > 当用户把本仓库或本文档交给你，要求「帮我安装配置好个人数字记忆」时，请严格按照下面的分阶段协议执行：  

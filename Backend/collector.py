@@ -57,9 +57,17 @@ M2_EVENT_COLUMNS: tuple[tuple[str, str], ...] = (
 _FUTURE_SOURCE_SPECS: dict[str, dict[str, Any]] = {
     "codex": {"label": "Codex", "supported": True},
     "antigravity": {"label": "Antigravity（反重力）", "supported": True},
+    "dsh": {"label": "DSH（DeepSeek Harness）", "supported": True},
+    "claude_code": {"label": "Claude Code", "supported": True},
     "wechat": {"label": "微信导出记录（只读）", "supported": True},
-    "dsh": {"label": "DSH", "supported": False},
-    "claude_code": {"label": "Claude Code", "supported": False},
+    "documents": {"label": "普通文档（只读）", "supported": True},
+    "kimi": {"label": "Kimi", "supported": True},
+    "qwen": {"label": "通义千问 (Qwen)", "supported": True},
+    "chatgpt": {"label": "ChatGPT 导出", "supported": True},
+    "deepseek_export": {"label": "DeepSeek 导出", "supported": True},
+    "doubao": {"label": "豆包", "supported": True},
+    "cursor": {"label": "Cursor / Windsurf", "supported": True},
+    "other_ai": {"label": "通用 AI 对话导出", "supported": True},
 }
 
 M2_CURSOR_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -1980,6 +1988,43 @@ def trace_event(
                     return invalid("authorization_changed")
             return EvidenceTrace(source,event_id,True,"verified",source_file,byte_start,byte_end,
                 expected_sha256,expected_sha256,None,quote,line_start,line_end,record_fingerprint)
+        except Exception:
+            return invalid("source_unavailable")
+    # M8.2 压缩/整文件解析插件（如 DSH .jsonl.zstd 或其他 AI JSON/MD 导出）：按整文件 SHA-256 + 单条重解析核验
+    if source_file and (
+        str(source_file).lower().endswith((".zstd", ".zst"))
+        or (
+            rec_source in {"dsh", "kimi", "qwen", "chatgpt", "deepseek_export", "doubao", "cursor", "other_ai"}
+            and byte_start == 0
+            and not str(source_file).lower().endswith(".jsonl")
+        )
+    ):
+        invalid = lambda status: EvidenceTrace(rec_source, rec_id, False, status)
+        try:
+            with _open_checked(source_file) as handle:
+                data = handle.read()
+            actual_sha = _compute_sha256(data)
+            if actual_sha != expected_sha256:
+                return invalid("hash_mismatch")
+            plugin = get_plugin(rec_source)
+            if plugin is None:
+                return invalid("source_unavailable")
+            cache_key = ("plugin", source_file, actual_sha, rec_source)
+            if export_cache is not None and cache_key in export_cache:
+                rec_map = export_cache[cache_key]
+            else:
+                parsed = plugin.extract_records(Path(source_file))
+                rec_map = {r.event_id: r.text for r in parsed.records}
+                if export_cache is not None:
+                    if len(export_cache) >= 8:
+                        export_cache.clear()
+                    export_cache[cache_key] = rec_map
+            if rec_id not in rec_map or rec_map[rec_id] != event_text:
+                return invalid("record_mismatch")
+            return EvidenceTrace(
+                source, event_id, True, "verified", source_file, byte_start, byte_end,
+                expected_sha256, actual_sha, None, event_text, line_start, line_end, record_fingerprint,
+            )
         except Exception:
             return invalid("source_unavailable")
     return _verify_evidence_record(

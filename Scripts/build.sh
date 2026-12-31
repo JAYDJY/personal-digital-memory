@@ -47,22 +47,46 @@ done
 if [ -d "$ROOT_DIR/ChromeExtension" ]; then
   cp -R "$ROOT_DIR/ChromeExtension" "$RESOURCES_DIR/ChromeExtension"
 fi
+if [ -f "$ROOT_DIR/Resources/AppIcon.icns" ]; then
+  cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+if [ -f "$ROOT_DIR/Resources/Assets.car" ]; then
+  cp "$ROOT_DIR/Resources/Assets.car" "$RESOURCES_DIR/Assets.car"
+fi
 chmod +x "$MACOS_DIR/$EXEC_NAME" "$BACKEND_RES_DIR/bridge.py" "$BACKEND_RES_DIR/mcp_server.py"
 
-echo "==> 内置已校验 Python 与 Restic/Rclone..."
+echo "==> 内置已校验 Python、Restic/Rclone 与 zstd（DSH 只读解压）..."
 unzip -q "$SEED" '*/Contents/Resources/runtime/*' '*/Contents/Resources/bin/*' -d "$STAGE"
 for part in runtime bin; do
   mv "$STAGE/$APP_NAME.app/Contents/Resources/$part" "$RESOURCES_DIR/"
 done
+if [ ! -x "$RESOURCES_DIR/bin/zstd" ] && [ -x "/opt/homebrew/bin/zstd" ]; then
+  cp "/opt/homebrew/bin/zstd" "$RESOURCES_DIR/bin/zstd"
+  chmod 755 "$RESOURCES_DIR/bin/zstd"
+fi
 rm -rf "$STAGE"
 echo "==> 清理扩展属性并由内到外签名全部 Mach-O..."
 xattr -cr "$APP_BUNDLE"
+SIGN_ID="${PDM_CODESIGN_IDENTITY:-}"
+SIGN_KC_ARGS=()
+LOGIN_KC="/Users/dingjinyu/Library/Keychains/login.keychain-db"
+if [ -z "$SIGN_ID" ]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -q "PersonalDigitalMemory Local Signer"; then
+    SIGN_ID="PersonalDigitalMemory Local Signer"
+  elif [ -f "$LOGIN_KC" ] && security find-identity -v -p codesigning "$LOGIN_KC" 2>/dev/null | grep -q "PersonalDigitalMemory Local Signer"; then
+    SIGN_ID="PersonalDigitalMemory Local Signer"
+    SIGN_KC_ARGS=(--keychain "$LOGIN_KC")
+  else
+    SIGN_ID="-"
+  fi
+fi
+echo "    使用签名身份: $SIGN_ID"
 while IFS= read -r -d '' binary; do
   if file -b "$binary" | grep -q 'Mach-O'; then
-    codesign --force --sign - "$binary"
+    codesign --force --sign "$SIGN_ID" "${SIGN_KC_ARGS[@]}" "$binary"
   fi
 done < <(find "$CONTENTS_DIR" -type f -print0)
-codesign --force --sign - "$APP_BUNDLE"
+codesign --force --sign "$SIGN_ID" "${SIGN_KC_ARGS[@]}" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> 打包 ZIP 与拖拽安装 DMG..."
@@ -71,13 +95,13 @@ mkdir -p "$STAGE"
 mv "$APP_BUNDLE" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp "$ROOT_DIR/Docs/INSTALL.md" "$STAGE/安装说明.txt"
-hdiutil create -volname "个人数字记忆" -srcfolder "$STAGE" -format UDZO -ov "$DIST_DIR/个人数字记忆-M8.1-arm64.dmg"
+hdiutil create -volname "个人数字记忆" -srcfolder "$STAGE" -format UDZO -ov "$DIST_DIR/个人数字记忆-M8.2-arm64.dmg"
 rm -rf "$STAGE"
 
-echo "==> 打包完整 M8.1 源码压缩包（Swift 原生前端 + 20 个完整真实后端模块 + Chrome 扩展 + 全量测试 + 构建脚本）..."
+echo "==> 打包完整 M8.2 源码压缩包（Swift 原生前端 + 20 个完整真实后端模块 + Chrome 扩展 + 全量测试 + 构建脚本）..."
 (
   cd "$ROOT_DIR/.."
-  zip -r -q "$DIST_DIR/PersonalDigitalMemory-M8.1-src.zip" \
+  zip -r -q "$DIST_DIR/PersonalDigitalMemory-M8.2-src.zip" \
     PersonalDigitalMemory/Sources \
     PersonalDigitalMemory/Backend \
     PersonalDigitalMemory/ChromeExtension \

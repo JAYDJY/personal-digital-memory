@@ -137,19 +137,28 @@ public struct CandidateMeta: Codable, Sendable, Equatable {
     public let project: String?
     public let timestamp: String?
     public let summary: String
+    public let category: String?
+    public let recommended: Bool?
+    public let title: String?
 
     public init(
         id: String,
         source: String,
         project: String? = nil,
         timestamp: String? = nil,
-        summary: String
+        summary: String,
+        category: String? = nil,
+        recommended: Bool? = nil,
+        title: String? = nil
     ) {
         self.id = id
         self.source = source
         self.project = project
         self.timestamp = timestamp
         self.summary = summary
+        self.category = category
+        self.recommended = recommended
+        self.title = title
     }
 
     public static func from(idString: String) -> CandidateMeta {
@@ -176,6 +185,26 @@ public struct CandidateMeta: Codable, Sendable, Equatable {
             return "DSH"
         case "claude", "claude_code", "claudecode":
             return "Claude Code"
+        case "wechat", "wx":
+            return "微信导出"
+        case "documents", "document":
+            return "普通文档"
+        case "kimi", "moonshot":
+            return "Kimi"
+        case "qwen", "qianwen":
+            return "通义千问"
+        case "chatgpt", "openai":
+            return "ChatGPT"
+        case "deepseek_export", "deepseek":
+            return "DeepSeek"
+        case "doubao":
+            return "豆包"
+        case "cursor", "windsurf":
+            return "Cursor / Windsurf"
+        case "other_ai":
+            return "其他 AI"
+        case "fileversion":
+            return "文件版本"
         default:
             return raw
         }
@@ -233,8 +262,15 @@ public struct ImportSettingsConfig: Codable, Sendable, Equatable {
             "documents": SourceToggleSpec(enabled: false, supported: true, label: "普通资料"),
             "codex": SourceToggleSpec(enabled: false, supported: true, label: "Codex"),
             "antigravity": SourceToggleSpec(enabled: false, supported: true, label: "Antigravity（反重力）"),
-            "dsh": SourceToggleSpec(enabled: false, supported: false, label: "DSH"),
-            "claude_code": SourceToggleSpec(enabled: false, supported: false, label: "Claude Code")
+            "dsh": SourceToggleSpec(enabled: false, supported: true, label: "DSH（DeepSeek Harness）"),
+            "claude_code": SourceToggleSpec(enabled: false, supported: true, label: "Claude Code"),
+            "kimi": SourceToggleSpec(enabled: false, supported: true, label: "Kimi"),
+            "qwen": SourceToggleSpec(enabled: false, supported: true, label: "通义千问 (Qwen)"),
+            "chatgpt": SourceToggleSpec(enabled: false, supported: true, label: "ChatGPT 导出"),
+            "deepseek_export": SourceToggleSpec(enabled: false, supported: true, label: "DeepSeek 导出"),
+            "doubao": SourceToggleSpec(enabled: false, supported: true, label: "豆包"),
+            "cursor": SourceToggleSpec(enabled: false, supported: true, label: "Cursor / Windsurf"),
+            "other_ai": SourceToggleSpec(enabled: false, supported: true, label: "通用 AI 对话导出")
         ]
     }
 }
@@ -1006,56 +1042,83 @@ public struct MCPConfigResponse: Codable, Sendable, Equatable {
     }
 }
 
-/// 使用 macOS 原生 Security.framework Keychain 安全保存云端 API Key（绝不写入源码、SQLite 或日志）
+/// 安全保存云端 API Key（优先使用仅当前用户可读的 0600 独立本地凭据文件，与百度/夸克网盘方案一致，
+/// 彻底避免 macOS 钥匙串在重编译/切换证书后反复弹窗要求输入密码；绝不写入源码、SQLite 或日志）
 public enum KeychainKeyStore {
     private static let service = "com.titan.PersonalDigitalMemory.CloudAPIKey"
     private static var memoryCache: [String: String] = [:]
 
+    private static var keyFileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("个人数字记忆", isDirectory: true)
+            .appendingPathComponent("cloud_api_keys.json")
+    }
+
+    private static func readKeyFileDict() -> [String: String] {
+        guard let data = try? Data(contentsOf: keyFileURL),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return dict
+    }
+
+    @discardableResult
+    private static func writeKeyFileDict(_ dict: [String: String]) -> Bool {
+        let dir = keyFileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let data = try? JSONEncoder().encode(dict) else { return false }
+        do {
+            try data.write(to: keyFileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFileURL.path)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     @discardableResult
     public static func saveKey(_ key: String, forProvider provider: String) -> Bool {
         let p = provider.lowercased()
-        let account = "provider.\(p)"
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return false }
-
-        let baseQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        SecItemDelete(baseQuery as CFDictionary)
-
-        var addQuery = baseQuery
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
-        if status == errSecSuccess {
+        guard !trimmed.isEmpty else { return false }
+        var dict = readKeyFileDict()
+        dict[p] = trimmed
+        let ok = writeKeyFileDict(dict)
+        if ok {
             memoryCache[p] = trimmed
-            return true
         }
-        memoryCache.removeValue(forKey: p)
-        return false
+        return ok
     }
 
     @discardableResult
     public static func deleteKey(forProvider provider: String) -> Bool {
         let p = provider.lowercased()
+        var dict = readKeyFileDict()
+        dict.removeValue(forKey: p)
+        writeKeyFileDict(dict)
+        memoryCache.removeValue(forKey: p)
         let account = "provider.\(p)"
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        let status = SecItemDelete(query as CFDictionary)
-        let ok = (status == errSecSuccess || status == errSecItemNotFound)
-        if ok {
-            memoryCache.removeValue(forKey: p)
-        }
-        return ok
+        SecItemDelete(query as CFDictionary)
+        return true
     }
 
     public static func hasKey(forProvider provider: String) -> Bool {
-        let account = "provider.\(provider.lowercased())"
+        let p = provider.lowercased()
+        if let cached = memoryCache[p], !cached.isEmpty {
+            return true
+        }
+        if let fileVal = readKeyFileDict()[p], !fileVal.isEmpty {
+            memoryCache[p] = fileVal
+            return true
+        }
+        let account = "provider.\(p)"
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -1068,11 +1131,15 @@ public enum KeychainKeyStore {
         return status == errSecSuccess
     }
 
-    /// 仅在内存中读取 API Key（用于测试连接或云端兜底，绝不落盘、不写入日志）
+    /// 优先从内存与 0600 独立本地凭据文件读取（零弹窗），仅在首次迁移旧版钥匙串时兜底读一次并自动迁入 0600 文件
     public static func loadKey(forProvider provider: String) -> String? {
         let p = provider.lowercased()
         if let cached = memoryCache[p], !cached.isEmpty {
             return cached
+        }
+        if let fileVal = readKeyFileDict()[p], !fileVal.isEmpty {
+            memoryCache[p] = fileVal
+            return fileVal
         }
         let account = "provider.\(p)"
         let query: [String: Any] = [
@@ -1087,18 +1154,31 @@ public enum KeychainKeyStore {
         guard status == errSecSuccess, let data = item as? Data else { return nil }
         let val = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let val, !val.isEmpty {
+            var dict = readKeyFileDict()
+            dict[p] = val
+            writeKeyFileDict(dict)
             memoryCache[p] = val
         }
         return val
     }
 
     public static func cachedSessionKey(forProvider provider: String) -> String? {
-        return memoryCache[provider.lowercased()]
+        let p = provider.lowercased()
+        if let cached = memoryCache[p], !cached.isEmpty { return cached }
+        if let fileVal = readKeyFileDict()[p], !fileVal.isEmpty {
+            memoryCache[p] = fileVal
+            return fileVal
+        }
+        return nil
     }
 
-    /// 返回全部已缓存的供应商会话密钥（按供应商隔离透传，绝不跨供应商混用）
+    /// 返回全部已保存的供应商密钥（优先从内存与 0600 独立凭据文件合并，绝不触发钥匙串弹窗）
     public static func allCachedSessionKeys() -> [String: String] {
-        return memoryCache
+        var merged = readKeyFileDict()
+        for (k, v) in memoryCache where !v.isEmpty {
+            merged[k] = v
+        }
+        return merged
     }
 }
 

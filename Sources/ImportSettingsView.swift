@@ -10,6 +10,9 @@ public final class ImportSettingsView: NSView {
     private var bridgeConfig: BridgeConfig
     private var settings = ImportSettingsConfig()
     private var recordCounts: [String: Int] = [:]
+    private let configSerialQueue = DispatchQueue(label: "com.titan.pdm.import-config.serial", qos: .userInitiated)
+    private var configRequestSeq: Int = 0
+    private var pendingSaveCount: Int = 0
 
     // 来源开关控件
     private let codexSwitch = NSSwitch()
@@ -18,6 +21,18 @@ public final class ImportSettingsView: NSView {
     private let documentsSwitch = NSSwitch()
     private let dshSwitch = NSSwitch()
     private let claudeSwitch = NSSwitch()
+    private let otherAIPopup = NSPopUpButton()
+    private let otherAISwitch = NSSwitch()
+    private let otherAIEnabledSummaryLabel = NSTextField(labelWithString: "")
+    private let otherAIAdapters: [(key: String, label: String)] = [
+        ("kimi", "Kimi（导出 JSON/MD）"),
+        ("qwen", "通义千问 Qwen（导出 JSON/MD）"),
+        ("chatgpt", "ChatGPT（conversations.json / MD）"),
+        ("deepseek_export", "DeepSeek 网页/App 导出"),
+        ("doubao", "豆包（导出 JSON/MD）"),
+        ("cursor", "Cursor / Windsurf 对话导出"),
+        ("other_ai", "通用 AI 对话导出（JSON/JSONL/MD）")
+    ]
     private let timezonePopup = NSPopUpButton()
     private var timezoneValues: [String] = []
 
@@ -53,11 +68,15 @@ public final class ImportSettingsView: NSView {
     }
 
     public func reloadFromBackend() {
+        // 如果当前仍有未落盘的开关保存请求，跳过并发拉取，防止旧配置把刚拨开的开关覆盖回关
+        guard pendingSaveCount == 0 else { return }
+        configRequestSeq += 1
+        let reqSeq = configRequestSeq
         let backend = PythonBridgeBackend(config: bridgeConfig)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        configSerialQueue.async { [weak self] in
             let response = backend.listConfig()
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, reqSeq == self.configRequestSeq, self.pendingSaveCount == 0 else { return }
                 if response.ok {
                     self.settings = response.config
                     self.recordCounts = response.recordCounts
@@ -133,17 +152,50 @@ public final class ImportSettingsView: NSView {
         documentsSwitch.target = self
         documentsSwitch.action = #selector(handleSourceToggleChanged)
 
-        dshSwitch.state = .off
-        dshSwitch.isEnabled = false
-        claudeSwitch.state = .off
-        claudeSwitch.isEnabled = false
+        dshSwitch.target = self
+        dshSwitch.action = #selector(handleSourceToggleChanged)
+
+        claudeSwitch.target = self
+        claudeSwitch.action = #selector(handleSourceToggleChanged)
+
+        otherAIPopup.removeAllItems()
+        for item in otherAIAdapters {
+            otherAIPopup.addItem(withTitle: item.label)
+        }
+        otherAIPopup.controlSize = .small
+        otherAIPopup.target = self
+        otherAIPopup.action = #selector(handleOtherAISelectionChanged)
+
+        otherAISwitch.target = self
+        otherAISwitch.action = #selector(handleOtherAIToggleChanged)
 
         sourcesStack.addArrangedSubview(makeSourceRow(name: "Codex", badge: "已支持 · 只读增量", control: codexSwitch, enabled: true))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "Antigravity（反重力）", badge: "已支持 · 只读增量", control: antigravitySwitch, enabled: true))
+        sourcesStack.addArrangedSubview(makeSourceRow(name: "DSH", badge: "已支持 · 官方/社区/旧版 CLI 只读增量（绝不干扰锁文件）", control: dshSwitch, enabled: true))
+        sourcesStack.addArrangedSubview(makeSourceRow(name: "Claude Code", badge: "已支持 · ~/.claude/projects 只读增量", control: claudeSwitch, enabled: true))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "微信导出记录（只读）", badge: "已支持 · 微信聊天导出（txt/csv/json 等，默认脱敏）", control: wechatSwitch, enabled: true))
         sourcesStack.addArrangedSubview(makeSourceRow(name: "普通文档（documents）", badge: "已支持 · pdf/docx/xlsx/pptx/md/txt/csv 独立来源", control: documentsSwitch, enabled: true))
-        sourcesStack.addArrangedSubview(makeSourceRow(name: "DSH", badge: "即将支持", control: dshSwitch, enabled: false))
-        sourcesStack.addArrangedSubview(makeSourceRow(name: "Claude Code", badge: "即将支持", control: claudeSwitch, enabled: false))
+
+        // 更多 AI 适配下拉行（Kimi / 通义千问 / ChatGPT / DeepSeek / 豆包 / Cursor 等）
+        let otherAIRow = NSStackView()
+        otherAIRow.orientation = .horizontal
+        otherAIRow.alignment = .centerY
+        otherAIRow.spacing = 8
+        let otherAILabel = NSTextField(labelWithString: "更多 AI 适配：")
+        otherAILabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        otherAILabel.textColor = .labelColor
+        otherAIEnabledSummaryLabel.font = NSFont.systemFont(ofSize: 11)
+        otherAIEnabledSummaryLabel.textColor = .secondaryLabelColor
+        otherAIEnabledSummaryLabel.lineBreakMode = .byTruncatingTail
+        let otherSpacer = NSView()
+        otherSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        otherAIRow.addArrangedSubview(otherAILabel)
+        otherAIRow.addArrangedSubview(otherAIPopup)
+        otherAIRow.addArrangedSubview(otherAIEnabledSummaryLabel)
+        otherAIRow.addArrangedSubview(otherSpacer)
+        otherAIRow.addArrangedSubview(otherAISwitch)
+        sourcesStack.addArrangedSubview(otherAIRow)
+        otherAIRow.widthAnchor.constraint(equalTo: sourcesStack.widthAnchor).isActive = true
 
         let tzRow = NSStackView()
         tzRow.orientation = .horizontal
@@ -189,7 +241,7 @@ public final class ImportSettingsView: NSView {
         addAuthButton.bezelStyle = .rounded
 
         let detectStandardButton = NSButton(
-            title: "检测并添加本机 Codex / 反重力目录",
+            title: "检测并添加本机 AI 工具目录",
             target: self,
             action: #selector(handleDetectStandardToolDirs)
         )
@@ -363,8 +415,17 @@ public final class ImportSettingsView: NSView {
             ("全部来源", "all"),
             ("Codex", "Codex"),
             ("Antigravity（反重力）", "Antigravity"),
+            ("DSH", "dsh"),
+            ("Claude Code", "claude_code"),
             ("微信导出", "wechat"),
-            ("普通文档 (documents)", "documents")
+            ("普通文档 (documents)", "documents"),
+            ("Kimi", "kimi"),
+            ("通义千问 (Qwen)", "qwen"),
+            ("ChatGPT 导出", "chatgpt"),
+            ("DeepSeek 导出", "deepseek_export"),
+            ("豆包", "doubao"),
+            ("Cursor / Windsurf", "cursor"),
+            ("通用 AI 导出", "other_ai")
         ]
         clearScopePopup.removeAllItems()
         for item in clearScopeItems {
@@ -382,12 +443,13 @@ public final class ImportSettingsView: NSView {
     private func renderState() {
         codexSwitch.state = (settings.sources["codex"]?.enabled ?? false) ? .on : .off
         antigravitySwitch.state = (settings.sources["antigravity"]?.enabled ?? false) ? .on : .off
+        dshSwitch.state = (settings.sources["dsh"]?.enabled ?? false) ? .on : .off
+        dshSwitch.isEnabled = true
+        claudeSwitch.state = (settings.sources["claude_code"]?.enabled ?? false) ? .on : .off
+        claudeSwitch.isEnabled = true
         wechatSwitch.state = (settings.sources["wechat"]?.enabled ?? false) ? .on : .off
         documentsSwitch.state = (settings.sources["documents"]?.enabled ?? false) ? .on : .off
-        dshSwitch.state = .off
-        dshSwitch.isEnabled = false
-        claudeSwitch.state = .off
-        claudeSwitch.isEnabled = false
+        syncOtherAIControls()
 
         let savedTz = settings.timezoneName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !savedTz.isEmpty {
@@ -419,9 +481,27 @@ public final class ImportSettingsView: NSView {
         let total = recordCounts["total"] ?? 0
         let codexCnt = recordCounts["Codex"] ?? recordCounts["codex"] ?? 0
         let agyCnt = recordCounts["Antigravity"] ?? recordCounts["antigravity"] ?? 0
+        let dshCnt = recordCounts["dsh"] ?? recordCounts["DSH"] ?? 0
+        let claudeCnt = recordCounts["claude_code"] ?? recordCounts["Claude Code"] ?? 0
         let wechatCnt = recordCounts["wechat"] ?? recordCounts["WeChat"] ?? 0
         let docsCnt = recordCounts["documents"] ?? recordCounts["Documents"] ?? 0
-        recordCountLabel.stringValue = "当前本地库索引统计：共 \(total) 条（Codex: \(codexCnt) · Antigravity: \(agyCnt) · 微信导出: \(wechatCnt) · 普通文档: \(docsCnt)）"
+        recordCountLabel.stringValue = "当前本地库索引统计：共 \(total) 条（Codex: \(codexCnt) · 反重力: \(agyCnt) · DSH: \(dshCnt) · Claude: \(claudeCnt) · 微信: \(wechatCnt) · 文档: \(docsCnt)）"
+    }
+
+    private func syncOtherAIControls() {
+        let idx = max(0, min(otherAIPopup.indexOfSelectedItem, otherAIAdapters.count - 1))
+        let currentKey = otherAIAdapters[idx].key
+        otherAISwitch.state = (settings.sources[currentKey]?.enabled ?? false) ? .on : .off
+        let activeNames = otherAIAdapters
+            .filter { settings.sources[$0.key]?.enabled == true }
+            .map { CandidateMeta.prettySourceName($0.key) }
+        if activeNames.isEmpty {
+            otherAIEnabledSummaryLabel.stringValue = "可按需下拉开启（未启用）"
+            otherAIEnabledSummaryLabel.textColor = .secondaryLabelColor
+        } else {
+            otherAIEnabledSummaryLabel.stringValue = "已启用：" + activeNames.joined(separator: "、")
+            otherAIEnabledSummaryLabel.textColor = .systemGreen
+        }
     }
 
     private func renderDirectoryList(
@@ -467,12 +547,17 @@ public final class ImportSettingsView: NSView {
     }
 
     private func persistSettings(notice: String? = nil, notifyMutation: Bool = false) {
+        configRequestSeq += 1
+        let reqSeq = configRequestSeq
+        pendingSaveCount += 1
         let backend = PythonBridgeBackend(config: bridgeConfig)
         let snapshot = settings
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        configSerialQueue.async { [weak self] in
             let response = backend.saveConfig(snapshot)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.pendingSaveCount = max(0, self.pendingSaveCount - 1)
+                guard reqSeq == self.configRequestSeq else { return }
                 if response.ok {
                     self.settings = response.config
                     self.recordCounts = response.recordCounts
@@ -507,11 +592,34 @@ public final class ImportSettingsView: NSView {
         wechat.enabled = (wechatSwitch.state == .on)
         settings.sources["wechat"] = wechat
 
+        var dsh = settings.sources["dsh"] ?? SourceToggleSpec(enabled: false, supported: true, label: "DSH（DeepSeek Harness）")
+        dsh.enabled = (dshSwitch.state == .on)
+        settings.sources["dsh"] = dsh
+
+        var claude = settings.sources["claude_code"] ?? SourceToggleSpec(enabled: false, supported: true, label: "Claude Code")
+        claude.enabled = (claudeSwitch.state == .on)
+        settings.sources["claude_code"] = claude
+
         var docs = settings.sources["documents"] ?? SourceToggleSpec(enabled: false, supported: true, label: "普通文档（只读）")
         docs.enabled = (documentsSwitch.state == .on)
         settings.sources["documents"] = docs
 
         persistSettings(notice: "已保存来源开关设置（关闭仅暂停增量导入，不删除已有索引）。")
+    }
+
+    @objc private func handleOtherAISelectionChanged() {
+        syncOtherAIControls()
+    }
+
+    @objc private func handleOtherAIToggleChanged() {
+        let idx = max(0, min(otherAIPopup.indexOfSelectedItem, otherAIAdapters.count - 1))
+        let adapter = otherAIAdapters[idx]
+        var spec = settings.sources[adapter.key] ?? SourceToggleSpec(enabled: false, supported: true, label: adapter.label)
+        spec.enabled = (otherAISwitch.state == .on)
+        settings.sources[adapter.key] = spec
+        syncOtherAIControls()
+        let stateText = spec.enabled ? "已开启" : "已暂停"
+        persistSettings(notice: "\(stateText)「\(CandidateMeta.prettySourceName(adapter.key))」只读适配（将从授权目录解析对应导出文件）。")
     }
 
     @objc private func handleTimezoneChanged() {
@@ -551,7 +659,9 @@ public final class ImportSettingsView: NSView {
             ("Codex 会话目录 (~/.codex/sessions)", ".codex/sessions"),
             ("Codex 根目录 (~/.codex)", ".codex"),
             ("Antigravity 反重力目录 (~/.gemini/antigravity)", ".gemini/antigravity"),
-            ("Antigravity 应用支持目录 (~/Library/Application Support/Antigravity)", "Library/Application Support/Antigravity")
+            ("Antigravity 应用支持目录 (~/Library/Application Support/Antigravity)", "Library/Application Support/Antigravity"),
+            ("DSH 会话目录 (~/.dsh/sessions · 只读不碰锁)", ".dsh/sessions"),
+            ("Claude Code 会话目录 (~/.claude/projects)", ".claude/projects")
         ]
 
         let fm = FileManager.default

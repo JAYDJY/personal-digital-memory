@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import datetime, timedelta, timezone, tzinfo
+import json
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,7 @@ from typing import Any
 import collector
 import model_budget
 import offline
+import smart_search
 import tier_search
 import workflow_timeline
 
@@ -174,48 +176,181 @@ def _check_file_version_readability(
     }
 
 
+_QUERY_FILLER_RE = re.compile(
+    r"(?:我这两天|这两天|这几天|前两天|最近两天|近两天|这两周|这周|本周|本月|过去一个月|过去|最近|近期|今天|昨天|帮我|给我|请问|查一下|找一下|看一下|整理|复盘|总结|汇总|回顾|梳理|盘点|一下|做关于|关于|做的|的项目|项目|用的|使用|不同|工具|文档|重点|变化|进展|关键|决策|工作|记录|所有|全部|以及|相关|内容|什么|哪些|怎么|如何|里面|其中|之间|的|了|在|和|与|用|做|我|你|他|它)"
+)
+
+_GENERIC_WEAK_TERMS: frozenset[str] = frozenset({
+    "ai", "llm", "app", "doc", "docs", "code", "file", "files", "test", "demo", "chat", "note", "notes",
+    "代码", "文件", "对话", "聊天", "笔记", "资料",
+})
+
+
+def _expand_synonym_terms(terms: list[str]) -> list[str]:
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for t in terms:
+        clean = t.strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        if low not in seen:
+            seen.add(low)
+            expanded.append(clean)
+        for group in smart_search.SYNONYM_GROUPS:
+            if any(low == g.lower() or g.lower() in low for g in group):
+                for alias in group:
+                    al = alias.lower()
+                    if al not in seen:
+                        seen.add(al)
+                        expanded.append(alias)
+    return expanded
+
+
 def _extract_query_terms(query: str) -> list[str]:
     q = (query or "").strip()
     if not q:
         return []
-    # 提取英文词、数字与连续中文片段（去掉纯泛化指令词）
-    raw_tokens = re.findall(r"[A-Za-z0-9_.\-]{2,}|[\u4e00-\u9fff]{2,}", q)
-    stop = {
-        "整理", "复盘", "总结", "汇总", "回顾", "梳理", "盘点", "一下", "帮我", "请问",
-        "过去", "最近", "近期", "本周", "本月", "一个月", "不同", "工具", "项目",
-        "文档", "重点", "变化", "进展", "关键", "决策", "工作", "记录", "所有", "全部",
-    }
     terms: list[str] = []
-    for tok in raw_tokens:
+    seen_low: set[str] = set()
+
+    def _add(tok: str) -> None:
         t = tok.strip()
-        if not t or t in stop:
-            continue
-        if len(t) >= 2 and t.lower() not in {x.lower() for x in terms}:
+        if len(t) < 2:
+            return
+        tl = t.lower()
+        if tl not in seen_low:
+            seen_low.add(tl)
             terms.append(t)
-    return terms[:12]
+
+    # 1) 优先直接从原句命中已知双语/项目同义词组（例如“土豆兄弟”→同时展开“brotato”）
+    q_low = q.lower()
+    for group in smart_search.SYNONYM_GROUPS:
+        if any(g.lower() in q_low for g in group):
+            for alias in group:
+                _add(alias)
+
+    # 2) 剥离口语停用词后再提取剩余实体词（彻底避免“做关于土豆兄弟的项目”连成一大串）
+    cleaned = _QUERY_FILLER_RE.sub(" ", q)
+    raw_tokens = re.findall(r"[A-Za-z0-9_.\-]{2,}|[\u4e00-\u9fff]{2,}", cleaned)
+    for tok in raw_tokens:
+        _add(tok)
+
+    return _expand_synonym_terms(terms)[:16]
+
+
+def _split_core_terms(terms: list[str]) -> list[str]:
+    core = [t for t in terms if t.lower() not in _GENERIC_WEAK_TERMS]
+    return core if core else list(terms)
 
 
 def _is_broad_review_query(query: str, terms: list[str]) -> bool:
     q = (query or "").strip()
     if not q or not terms:
         return True
-    if any(h in q for h in _BROAD_REVIEW_HINTS) and len(terms) <= 2:
+    core = [t for t in terms if t.lower() not in _GENERIC_WEAK_TERMS]
+    if core:
+        # 只要提到了明确具体实体/项目词（如“土豆兄弟”“brotato”），绝不当成宽泛复盘
+        return False
+    if any(h in q for h in _BROAD_REVIEW_HINTS):
         return True
     return False
 
 
-def _score_text_match(text: str, terms: list[str]) -> float:
+def _term_in_text(term: str, text_low: str) -> bool:
+    tl = term.lower()
+    if not tl:
+        return False
+    if tl.isascii() and len(tl) <= 3:
+        return re.search(rf"(?<![a-z0-9]){re.escape(tl)}(?![a-z0-9])", text_low) is not None
+    return tl in text_low
+
+
+def _score_text_match(text: str, terms: list[str], *, core_terms: list[str] | None = None) -> float:
     if not terms:
         return 1.0
     low = (text or "").lower()
+    effective_core = core_terms if core_terms is not None else _split_core_terms(terms)
+    core_hits = 0
     hits = 0.0
     for t in terms:
-        tl = t.lower()
-        if tl in low:
-            hits += 2.0
-        elif len(t) >= 3 and any(t[i : i + 2].lower() in low for i in range(len(t) - 1)):
-            hits += 0.6
+        if _term_in_text(t, low):
+            if t in effective_core:
+                hits += 3.0
+                core_hits += 1
+            else:
+                hits += 0.8
+    if effective_core and core_hits == 0:
+        return 0.0
     return hits
+
+
+def _ai_expand_query_terms(
+    db_file: Path,
+    query: str,
+    *,
+    target_engine: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> tuple[list[str], str | None]:
+    """智能复盘第一步可选 AI（如 DeepSeek / 本机 Ollama）语义提词：仅发送用户问题提取检索关键词与中英别名，不上传任何本地私密记录。"""
+    eng = (target_engine or "").strip().lower()
+    if eng not in ("cloud", "ollama") or not query.strip():
+        return [], None
+
+    cfg = model_budget.load_model_budget_config(db_file)
+    if cfg.get("offline_lock", False) or cfg.get("mode") == "offline":
+        return [], None
+
+    sys_prompt = (
+        "你是个人数字记忆系统的检索词提取器。只根据用户的中文/英文提问，提取最核心的项目名、实体名和常见中英文别名"
+        "（如 土豆兄弟 -> brotato），剔除“我这两天”“帮我”“关于”“项目”“复盘”等口语废词。"
+        "严格只输出一行 JSON：{\"keywords\": [\"词1\", \"词2\"]}，最多 6 个词，不要任何额外解释。"
+    )
+    user_prompt = f"用户提问：{query.strip()}"
+
+    try:
+        prov = (provider or cfg["cloud"].get("provider") or "deepseek").strip().lower()
+        mdl = (model or (cfg["cloud"].get("model") if eng == "cloud" else cfg["ollama"].get("model")) or "").strip()
+        b_url = (base_url or (cfg["cloud"].get("base_url") if eng == "cloud" else cfg["ollama"].get("base_url")) or "").strip() or None
+        key = (api_key or os.environ.get(f"PDM_CLOUD_API_KEY_{prov.upper()}", "") or "").strip() if eng == "cloud" else ""
+        if eng == "cloud" and not key:
+            return [], None
+        res = model_budget.call_llm_chat(
+            db_file,
+            sys_prompt,
+            user_prompt,
+            target_engine=eng,
+            provider=prov,
+            model=mdl or None,
+            base_url=b_url,
+            api_key=key,
+            max_output_tokens=120,
+            timeout_sec=5.0,
+        )
+        if not res.get("ok"):
+            return [], None
+        raw_text = str(res.get("content") or "")
+        engine_label = f"{prov.upper()} ({res.get('model_used') or mdl})" if eng == "cloud" else f"Ollama ({res.get('model_used') or mdl})"
+
+        if not raw_text:
+            return [], None
+
+        m = re.search(r"\{.*\}", raw_text, flags=re.DOTALL)
+        if not m:
+            return [], None
+        obj = json.loads(m.group(0))
+        kws = obj.get("keywords")
+        if not isinstance(kws, list):
+            return [], None
+        cleaned = [str(k).strip() for k in kws if isinstance(k, str) and len(str(k).strip()) >= 2][:6]
+        if not cleaned:
+            return [], None
+        return _expand_synonym_terms(cleaned), f"已由 {engine_label} 语义提词：{'、'.join(cleaned)}"
+    except Exception:
+        return [], None
 
 
 def _build_local_markdown_summary(
@@ -278,8 +413,13 @@ def gather_review_evidence(
     days: int = 30,
     project: str | None = None,
     limit: int = 40,
+    target_engine: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
-    """智能复盘第一段：纯本地检索并核验一手证据（events + file_versions），按项目分组返回。"""
+    """智能复盘第一段：全库索引检索（可选 DeepSeek/Ollama 语义提词）并核验一手证据（events + file_versions），按项目分组返回。"""
     db_file = Path(os.path.expanduser(os.fspath(db_path)))
     q = (query or "").strip()
     proj_filter = project.strip() if isinstance(project, str) and project.strip() and project.strip() != "全部项目" else None
@@ -307,6 +447,20 @@ def gather_review_evidence(
 
     terms = _extract_query_terms(q)
     broad = _is_broad_review_query(q, terms)
+    ai_search_note: str | None = None
+    if not broad and q and (target_engine in ("cloud", "ollama")):
+        ai_terms, ai_search_note = _ai_expand_query_terms(
+            db_file,
+            q,
+            target_engine=target_engine,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+        )
+        if ai_terms:
+            terms = _expand_synonym_terms(terms + ai_terms)[:18]
+    core_terms = _split_core_terms(terms)
 
     export_cache = {}
     raw_items: list[dict[str, Any]] = []
@@ -347,10 +501,34 @@ def gather_review_evidence(
                 if has_ts
                 else "ORDER BY source ASC, id ASC"
             )
-            rows = conn.execute(
-                f"SELECT {', '.join(select_cols)} FROM events {order_clause} LIMIT 600"
-            ).fetchall()
+            if not broad and core_terms:
+                where_parts: list[str] = []
+                params: list[Any] = []
+                for term in core_terms[:10]:
+                    pat = f"%{term.lower()}%"
+                    sub = ["lower(text) LIKE ?"]
+                    params.append(pat)
+                    if has_title:
+                        sub.append("lower(COALESCE(title, '')) LIKE ?")
+                        params.append(pat)
+                    if has_project:
+                        sub.append("lower(COALESCE(project, '')) LIKE ?")
+                        params.append(pat)
+                    if has_source_file:
+                        sub.append("lower(COALESCE(source_file, '')) LIKE ?")
+                        params.append(pat)
+                    where_parts.append("(" + " OR ".join(sub) + ")")
+                where_sql = " WHERE " + " OR ".join(where_parts)
+                rows = conn.execute(
+                    f"SELECT {', '.join(select_cols)} FROM events{where_sql} {order_clause} LIMIT 500",
+                    params,
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT {', '.join(select_cols)} FROM events {order_clause} LIMIT 600"
+                ).fetchall()
 
+            event_candidates: list[tuple[float, float, dict[str, Any], str, str, str, str, str, Any]] = []
             for row in rows:
                 row_dict = dict(row)
                 proj = str(row_dict.get("project") or "").strip()
@@ -374,11 +552,24 @@ def gather_review_evidence(
                 if not text:
                     continue
 
-                haystack = f"{proj} {title} {row_dict.get('source', '')} {text}"
-                score = _score_text_match(haystack, terms)
+                haystack = f"{proj} {title} {row_dict.get('source', '')} {src_file} {text}"
+                score = _score_text_match(haystack, terms, core_terms=core_terms)
                 if not broad and score <= 0.0:
                     continue
+                # 降权纯系统提示词模板，优先突出真实 AI 对话与核心文档
+                if text.startswith("Response MUST end with a remark-directive block"):
+                    score *= 0.35
+                elif str(row_dict.get("source") or "").lower() in ("codex", "antigravity", "dsh", "claude_code", "kimi", "qwen", "chatgpt"):
+                    score += 1.5
 
+                event_candidates.append((score, dt.timestamp() if dt else 0.0, row_dict, proj, src_file, ts_raw, text, title, dt))
+
+            if broad:
+                event_candidates.sort(key=lambda x: (x[1], x[0]), reverse=True)
+            else:
+                event_candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+            for score, _sort_ts, row_dict, proj, src_file, ts_raw, text, title, dt in event_candidates[: safe_limit]:
                 has_digest = bool(str(row_dict.get("raw_sha256") or "").strip())
                 verified = False
                 safe_quote: str | None = None
@@ -449,13 +640,30 @@ def gather_review_evidence(
                         ca_by_vid.setdefault(cvid, []).append(cad)
 
             fv_cols = {r[1] for r in conn.execute("PRAGMA table_info(file_versions)").fetchall()}
-            vrows = conn.execute(
-                """
-                SELECT * FROM file_versions
-                ORDER BY captured_at DESC, version_num DESC
-                LIMIT 400
-                """
-            ).fetchall()
+            if not broad and core_terms:
+                fv_where_parts: list[str] = []
+                fv_params: list[Any] = []
+                for term in core_terms[:10]:
+                    pat = f"%{term.lower()}%"
+                    fv_where_parts.append("(lower(file_path) LIKE ? OR lower(file_name) LIKE ? OR lower(COALESCE(note, '')) LIKE ?)")
+                    fv_params.extend([pat, pat, pat])
+                vrows = conn.execute(
+                    f"""
+                    SELECT * FROM file_versions
+                    WHERE {' OR '.join(fv_where_parts)}
+                    ORDER BY captured_at DESC, version_num DESC
+                    LIMIT 400
+                    """,
+                    fv_params,
+                ).fetchall()
+            else:
+                vrows = conn.execute(
+                    """
+                    SELECT * FROM file_versions
+                    ORDER BY captured_at DESC, version_num DESC
+                    LIMIT 400
+                    """
+                ).fetchall()
 
             grouped_files: dict[str, list[dict[str, Any]]] = {}
             for vr in vrows:
@@ -465,6 +673,7 @@ def gather_review_evidence(
                     continue
                 grouped_files.setdefault(fp, []).append(vd)
 
+            fv_candidates: list[tuple[float, float, dict[str, Any]]] = []
             for fp, vlist in grouped_files.items():
                 vlist_sorted = sorted(vlist, key=lambda x: int(x.get("version_num") or 0))
                 latest = vlist_sorted[-1]
@@ -494,10 +703,43 @@ def gather_review_evidence(
                 summary_line = f"文档《{fname}》发生版本演变 {ver_span}，最新大小 {sz_desc}{note_part}{gap_part}"
 
                 haystack = f"{proj} {fname} {fp} {summary_line}"
-                score = _score_text_match(haystack, terms)
+                score = _score_text_match(haystack, terms, core_terms=core_terms)
                 if not broad and score <= 0.0 and "文档" not in q and "版本" not in q and "变化" not in q:
                     continue
+                # 人类可读文档（md/docx/pdf/txt）优先于压缩源码/快照（.js/.json）
+                low_fn = fname.lower()
+                if low_fn.endswith((".md", ".markdown", ".docx", ".doc", ".pdf", ".pptx", ".xlsx", ".txt")):
+                    score += 1.0
+                elif low_fn.endswith((".js", ".min.js", ".map", ".wasm", ".pck")) or "snapshots" in fp.lower():
+                    score *= 0.45
 
+                fv_candidates.append(
+                    (
+                        score,
+                        dt.timestamp() if dt else 0.0,
+                        {
+                            "fp": fp,
+                            "latest": latest,
+                            "proj": proj,
+                            "fname": fname,
+                            "ver_span": ver_span,
+                            "summary_line": summary_line,
+                            "ts_raw": ts_raw,
+                            "vcount": len(vlist_sorted),
+                        },
+                    )
+                )
+
+            fv_candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            fv_cap = min(safe_limit, 8) if len(raw_items) >= 10 else min(safe_limit, 14)
+            for score, sort_ts, meta_d in fv_candidates[:fv_cap]:
+                latest = meta_d["latest"]
+                fp = meta_d["fp"]
+                proj = meta_d["proj"]
+                fname = meta_d["fname"]
+                ver_span = meta_d["ver_span"]
+                summary_line = meta_d["summary_line"]
+                ts_raw = meta_d["ts_raw"]
                 vid_str = str(latest["version_id"])
                 read_state = _check_file_version_readability(db_file, latest, ca_by_vid.get(vid_str, []))
                 reason_suffix = (
@@ -518,10 +760,10 @@ def gather_review_evidence(
                         "full_text": f"文件路径：{fp}\n{summary_line}\n最新 SHA-256：{latest.get('sha256', '')}{reason_suffix}",
                         "timestamp": ts_raw,
                         "display_time": _format_short_time(ts_raw),
-                        "sort_ts": dt.timestamp() if dt else 0.0,
+                        "sort_ts": sort_ts,
                         "source_file": fp,
                         "version_id": vid_str,
-                        "version_count": len(vlist_sorted),
+                        "version_count": meta_d["vcount"],
                         "verified": read_state["verified"],
                         "has_digest": read_state["has_digest"],
                         "historical_verified": read_state["historical_verified"],
@@ -640,17 +882,20 @@ def gather_review_evidence(
     )
 
     local_summary = _build_local_markdown_summary(q, final_items, project_groups, days=safe_days)
+    if ai_search_note:
+        local_summary = f"> 🤖 {ai_search_note}\n\n" + local_summary
 
     # 预估若调用当前云端模型生成复盘的 token 与费用
     cfg = model_budget.load_model_budget_config(db_file)
-    provider = str(cfg["cloud"].get("provider") or "deepseek")
+    eff_provider = str(provider or cfg["cloud"].get("provider") or "deepseek")
     evidence_text_len = sum(len(x["snippet"]) + 40 for x in final_items)
     est_tokens = model_budget.estimate_prompt_tokens("review_sys", "x" * evidence_text_len, max_output_tokens=900)
-    est_cost = model_budget.estimate_cloud_call_cost(provider, est_tokens)
+    est_cost = model_budget.estimate_cloud_call_cost(eff_provider, est_tokens)
 
     total_events = sum(1 for x in final_items if x["kind"] == "event")
     total_versions = sum(1 for x in final_items if x["kind"] == "file_version")
     verified_count = sum(1 for x in final_items if x["verified"])
+    note_suffix = f"（{ai_search_note}）" if ai_search_note else ""
 
     return {
         "ok": True,
@@ -666,10 +911,11 @@ def gather_review_evidence(
         "local_summary": local_summary,
         "estimated_tokens": est_tokens,
         "estimated_cost_cny": est_cost,
+        "ai_search_note": ai_search_note,
         "message": (
-            f"已本地核验命中 {len(final_items)} 条一手证据（记录 {total_events} 条 · 文档演变 {total_versions} 项 · 已核验 {verified_count} 条）。"
+            f"已核验命中 {len(final_items)} 条一手证据（记录 {total_events} 条 · 文档演变 {total_versions} 项 · 已核验 {verified_count} 条）{note_suffix}。"
             if final_items
-            else "当前条件下未命中真实证据，请调整时间范围或关键词。"
+            else f"当前条件下未命中真实证据，请调整时间范围或关键词{note_suffix}。"
         ),
     }
 

@@ -51,10 +51,17 @@ except ImportError:
 SOURCE_ALIASES: dict[str, tuple[str, ...]] = {
     "antigravity": ("反重力", "antigravity", "agy"),
     "codex": ("codex",),
-    "dsh": ("dsh",),
+    "dsh": ("dsh", "deepseek harness"),
     "claude_code": ("claude code", "claudecode", "claude"),
     "wechat": ("微信", "wechat", "wx"),
     "documents": ("普通文档", "本地文档", "文档资料", "documents"),
+    "kimi": ("kimi", "moonshot"),
+    "qwen": ("通义千问", "千问", "qwen", "qianwen"),
+    "chatgpt": ("chatgpt", "openai"),
+    "deepseek_export": ("deepseek",),
+    "doubao": ("豆包", "doubao"),
+    "cursor": ("cursor", "windsurf"),
+    "other_ai": ("其他ai", "other_ai"),
 }
 
 # Bilingual / synonym groups (all lowercase)

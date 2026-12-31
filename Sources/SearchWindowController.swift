@@ -63,6 +63,12 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private let resultCardBox = NSBox()
     private let resultStack = NSStackView()
     private let statusHeaderStack = NSStackView()
+    private let searchSpinner = NSProgressIndicator()
+    private var searchElapsedTimer: Timer?
+    private var searchStartWallTime: CFAbsoluteTime = 0
+    private var searchActiveForceAI: Bool = false
+    private var collapsedCodeCandidates: [CandidateMeta] = []
+    private var showAllCodeCandidates: Bool = false
     private let statusBadge = NSTextField(labelWithString: "")
     private let metaLabel = NSTextField(labelWithString: "")
     private let resultEngineBadge = NSTextField(labelWithString: "")
@@ -85,10 +91,19 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private let moreFileActionsButton = NSButton(title: "更多 ▾", target: nil, action: nil)
     private let deepAISearchButton = NSButton(title: "用 AI 深搜重查", target: nil, action: nil)
     private let backToCandidatesButton = NSButton(title: "返回候选来源", target: nil, action: nil)
+    private let aiSummarySpinner = NSProgressIndicator()
+    private let showOriginalQuoteCheckbox = NSButton(checkboxWithTitle: "查看原文", target: nil, action: nil)
+    private let aiSummaryButton = NSButton(title: "✨ AI 总结", target: nil, action: nil)
+    private var aiSummaryTimer: Timer?
+    private var aiSummaryStartWallTime: CFAbsoluteTime = 0
+    private var aiSummaryRequestSeq: Int = 0
+    private var currentAISummaryMarkdown: String = ""
     private var currentSourceFile: String?
     private var currentCwd: String?
     private var currentSessionId: String?
     private var currentSourceName: String?
+    private var currentProjectName: String?
+    private var currentTimestampStr: String?
 
     // Timeline Box
     private let timelineBox = NSBox()
@@ -190,6 +205,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     }
 
     public func shutdownBackgroundServices() {
+        stopSearchProgressUI()
+        stopAISummaryProgressUI()
         clipboardMonitor.stop()
         windowActivityMonitor.stop()
         browserSyncTimer?.invalidate()
@@ -236,6 +253,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     /// 数据变更/清理/撤权后统一通知搜索、候选、时间线、复盘和预览，废弃所有在途旧请求
     public func handleDataMutated(invalidateSearchResults: Bool = true) {
+        stopSearchProgressUI()
+        stopAISummaryProgressUI()
         pendingSearch?.cancelSearch()
         pendingSearch = nil
         dataVersion += 1
@@ -575,10 +594,12 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         projectPopup.controlSize = .small
         projectPopup.target = self
         projectPopup.action = #selector(handleProjectPopupChanged)
+        projectPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 180).isActive = true
 
         let quickTitle = NSTextField(labelWithString: "快速示例：")
         quickTitle.font = NSFont.systemFont(ofSize: 12)
         quickTitle.textColor = .secondaryLabelColor
+        quickTitle.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         filterRow.addArrangedSubview(projLabel)
         filterRow.addArrangedSubview(projectPopup)
@@ -595,7 +616,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             chip.toolTip = sample.tooltip
             chip.bezelStyle = .inline
             chip.font = NSFont.systemFont(ofSize: 12)
-            chip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            chip.setContentCompressionResistancePriority(.required, for: .horizontal)
             filterRow.addArrangedSubview(chip)
         }
         let filterSpacer = NSView()
@@ -651,6 +672,11 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         statusHeaderStack.setContentHuggingPriority(.required, for: .vertical)
         statusHeaderStack.setContentCompressionResistancePriority(.required, for: .vertical)
 
+        searchSpinner.style = .spinning
+        searchSpinner.controlSize = .small
+        searchSpinner.isDisplayedWhenStopped = false
+        searchSpinner.isHidden = true
+
         statusBadge.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         statusBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusBadge.setContentHuggingPriority(.required, for: .horizontal)
@@ -672,6 +698,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         resultEngineBadge.setContentHuggingPriority(.required, for: .horizontal)
         resultEngineBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        statusHeaderStack.addArrangedSubview(searchSpinner)
         statusHeaderStack.addArrangedSubview(statusBadge)
         statusHeaderStack.addArrangedSubview(metaLabel)
         statusHeaderStack.addArrangedSubview(resultEngineBadge)
@@ -761,6 +788,26 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         backToCandidatesButton.target = self
         backToCandidatesButton.action = #selector(handleBackToCandidates)
 
+        aiSummarySpinner.style = .spinning
+        aiSummarySpinner.controlSize = .small
+        aiSummarySpinner.isDisplayedWhenStopped = false
+        aiSummarySpinner.isHidden = true
+
+        showOriginalQuoteCheckbox.controlSize = .small
+        showOriginalQuoteCheckbox.font = NSFont.systemFont(ofSize: 11.5)
+        showOriginalQuoteCheckbox.state = .off
+        showOriginalQuoteCheckbox.isHidden = true
+        showOriginalQuoteCheckbox.toolTip = "勾选查看原始核验正文，取消勾选切回已生成的 AI 大白话总结（不会丢失总结）"
+        showOriginalQuoteCheckbox.target = self
+        showOriginalQuoteCheckbox.action = #selector(handleToggleShowOriginalQuote)
+
+        aiSummaryButton.bezelStyle = .rounded
+        aiSummaryButton.controlSize = .small
+        aiSummaryButton.contentTintColor = .controlAccentColor
+        aiSummaryButton.toolTip = "调用 DeepSeek / 当前模型，用大白话讲清这份文件是干嘛的、什么时间、做到哪一步"
+        aiSummaryButton.target = self
+        aiSummaryButton.action = #selector(handleSummarizeCurrentQuote)
+
         let actionSpacer = NSView()
         actionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         resultActionStack.addArrangedSubview(copyQuoteButton)
@@ -770,6 +817,9 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         resultActionStack.addArrangedSubview(deepAISearchButton)
         resultActionStack.addArrangedSubview(backToCandidatesButton)
         resultActionStack.addArrangedSubview(actionSpacer)
+        resultActionStack.addArrangedSubview(aiSummarySpinner)
+        resultActionStack.addArrangedSubview(showOriginalQuoteCheckbox)
+        resultActionStack.addArrangedSubview(aiSummaryButton)
         resultActionStack.addArrangedSubview(quoteViewModeSegmented)
 
         resultStack.addArrangedSubview(statusHeaderStack)
@@ -864,7 +914,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         header.alignment = .centerY
         header.spacing = 8
 
-        let titleLbl = NSTextField(labelWithString: "记录时间线（来源 · 项目 · 时间）")
+        let titleLbl = NSTextField(labelWithString: "全部记忆时间线（与上方搜索独立 · 按时间倒序，仅受项目筛选影响）")
         titleLbl.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
         timelineCountLabel.font = NSFont.systemFont(ofSize: 11)
@@ -1372,15 +1422,27 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         }
     }
 
+    private static func isCleanProjectTag(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "未分类" { return false }
+        if trimmed.contains("%") || trimmed.contains("\\") || trimmed.hasPrefix(".") { return false }
+        // 过滤纯版本号与预发布版本号（如 0.0.2 / 0.9.0-beta.1 / v1.2.3）
+        if trimmed.range(of: #"^v?\d+\.\d+(\.\d+)*([\-+][A-Za-z0-9._-]+)?$"#, options: .regularExpression) != nil {
+            return false
+        }
+        return true
+    }
+
     private func updateProjectControls(projects: [String]) {
-        availableProjects = projects
-        if selectedProject != "全部项目" && !projects.contains(selectedProject) {
+        let cleanedProjects = projects.filter { Self.isCleanProjectTag($0) }
+        availableProjects = cleanedProjects
+        if selectedProject != "全部项目" && !cleanedProjects.contains(selectedProject) {
             selectedProject = "全部项目"
         }
 
         projectPopup.removeAllItems()
         projectPopup.addItem(withTitle: "全部项目")
-        for proj in projects {
+        for proj in cleanedProjects {
             projectPopup.addItem(withTitle: proj)
         }
         projectPopup.selectItem(withTitle: selectedProject)
@@ -1391,7 +1453,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             view.removeFromSuperview()
         }
 
-        guard !projects.isEmpty else {
+        guard !cleanedProjects.isEmpty else {
             projectChipsStack.isHidden = true
             return
         }
@@ -1402,7 +1464,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         lbl.textColor = .secondaryLabelColor
         projectChipsStack.addArrangedSubview(lbl)
 
-        for tagTitle in ["全部项目"] + projects.prefix(6) {
+        for tagTitle in ["全部项目"] + cleanedProjects.prefix(6) {
             let btn = NSButton(title: tagTitle, target: self, action: #selector(handleProjectChipClicked(_:)))
             btn.bezelStyle = .inline
             btn.font = NSFont.systemFont(ofSize: 11, weight: tagTitle == selectedProject ? .semibold : .regular)
@@ -1446,6 +1508,29 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     // MARK: - Search & Rendering
 
+    private func startSearchProgressUI(forceAI: Bool) {
+        searchElapsedTimer?.invalidate()
+        searchStartWallTime = CFAbsoluteTimeGetCurrent()
+        searchActiveForceAI = forceAI
+        searchSpinner.isHidden = false
+        searchSpinner.startAnimation(nil)
+        statusBadge.stringValue = forceAI ? "正在调用 AI 深搜... 0.0s" : "正在搜索... 0.0s"
+        statusBadge.textColor = .systemBlue
+        searchElapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let elapsed = CFAbsoluteTimeGetCurrent() - self.searchStartWallTime
+            let prefix = self.searchActiveForceAI ? "正在调用 AI 深搜..." : "正在搜索..."
+            self.statusBadge.stringValue = String(format: "%@ %.1fs", prefix, elapsed)
+        }
+    }
+
+    private func stopSearchProgressUI() {
+        searchElapsedTimer?.invalidate()
+        searchElapsedTimer = nil
+        searchSpinner.stopAnimation(nil)
+        searchSpinner.isHidden = true
+    }
+
     private func runSearch(query: String, selectedId: String?, forceAI: Bool = false) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         lastQuery = trimmed
@@ -1458,11 +1543,11 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
         if selectedId == nil {
             lastAskResponse = nil
+            showAllCodeCandidates = false
         }
 
         // 不阻塞连续输入或切项目，旧请求回执会按序号自动丢弃
-        statusBadge.stringValue = forceAI ? "正在调用 AI 模型深搜与原文校验..." : "检索与证据校验中..."
-        statusBadge.textColor = forceAI ? .systemBlue : .secondaryLabelColor
+        startSearchProgressUI(forceAI: forceAI)
 
         let backend = PythonBridgeBackend(config: config)
         pendingSearch?.cancelSearch()
@@ -1473,7 +1558,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
                 guard line == "LOCAL_MISS" else { return }
                 DispatchQueue.main.async {
                     guard let self, self.pendingSearch === backend else { return }
-                    self.statusBadge.stringValue = "本地未命中，正在扩展检索。按 Esc 取消"
+                    let elapsed = CFAbsoluteTimeGetCurrent() - self.searchStartWallTime
+                    self.statusBadge.stringValue = String(format: "本地未命中，扩展检索中... %.1fs（按 Esc 取消）", elapsed)
                 }
             }
             let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
@@ -1484,6 +1570,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
                       (selectedId != nil || reqProject == self.selectedProject) else {
                     return
                 }
+                self.stopSearchProgressUI()
                 self.searchButton.isEnabled = true
                 self.deepAISearchButton.isEnabled = true
                 self.pendingSearch = nil
@@ -1524,10 +1611,16 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         let hasFile = (currentSourceFile != nil && !currentSourceFile!.isEmpty)
         let hasQueryForAI = !lastQuery.isEmpty && (selectedId == nil)
 
+        stopAISummaryProgressUI()
+        aiSummaryRequestSeq += 1
+        currentAISummaryMarkdown = ""
+        showOriginalQuoteCheckbox.state = .off
+        showOriginalQuoteCheckbox.isHidden = true
         copyQuoteButton.isHidden = true
         revealInFinderButton.isHidden = true
         openFileButton.isHidden = true
         moreFileActionsButton.isHidden = true
+        aiSummaryButton.isHidden = true
         deepAISearchButton.isHidden = !hasQueryForAI
         backToCandidatesButton.isHidden = (lastAskResponse == nil)
 
@@ -1550,7 +1643,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             metaLabel.stringValue = "命中 \(response.ids.count) 个候选 · \(validityHint)"
             let rawQuestion = response.question ?? "检测到多个来源，请选择要校验引用的来源与编号："
             if rawQuestion.count > 140 || response.displayCandidates.count > 6 {
-                messageLabel.stringValue = "命中 \(response.displayCandidates.count) 条相关记录，请在下方可滚动列表中点选具体来源与编号查看原文引用："
+                messageLabel.stringValue = "命中 \(response.displayCandidates.count) 条相关记录，已按「推荐对话 → AI 对话 → 文档 → 文件版本」智能归类，点选查看校验原文："
             } else {
                 messageLabel.stringValue = rawQuestion
             }
@@ -1559,11 +1652,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             candidatesScrollView.isHidden = false
             resultActionStack.isHidden = !hasQueryForAI
 
-            for candidate in response.displayCandidates {
-                let rowButton = makeCandidateButton(candidate: candidate)
-                candidatesStack.addArrangedSubview(rowButton)
-                rowButton.widthAnchor.constraint(equalTo: candidatesStack.widthAnchor).isActive = true
-            }
+            renderCategorizedCandidates(response.displayCandidates)
             candidatesScrollView.contentView.scroll(to: .zero)
             candidatesScrollView.reflectScrolledClipView(candidatesScrollView.contentView)
 
@@ -1583,11 +1672,16 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
             let quote = response.quote ?? ""
             currentQuoteText = quote
+            currentProjectName = projectText
+            currentTimestampStr = timeText
             quotePreviewView.setMarkdown(quote)
             candidatesScrollView.isHidden = true
             quotePreviewView.isHidden = false
             quoteViewModeSegmented.isHidden = quote.isEmpty
             copyQuoteButton.isHidden = quote.isEmpty
+            aiSummaryButton.isHidden = quote.isEmpty
+            aiSummaryButton.isEnabled = !quote.isEmpty
+            aiSummaryButton.title = "✨ AI 总结"
             revealInFinderButton.isHidden = !hasFile
             openFileButton.isHidden = !hasFile && (currentSessionId == nil)
             if (currentSourceName?.lowercased() == "codex") && (currentSessionId != nil && !currentSessionId!.isEmpty) {
@@ -1674,13 +1768,223 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         window?.contentView?.layoutSubtreeIfNeeded()
     }
 
+    private func inferCategory(for c: CandidateMeta) -> (category: String, recommended: Bool) {
+        if let cat = c.category, !cat.isEmpty {
+            return (cat, c.recommended ?? false)
+        }
+        let lowSrc = c.source.lowercased()
+        let aiKeys = ["codex", "antigravity", "dsh", "claude", "claude_code", "kimi", "qwen", "chatgpt", "deepseek_export", "doubao", "cursor", "other_ai"]
+        if aiKeys.contains(where: { lowSrc.contains($0) }) {
+            let isSkillNoise = c.id.lowercased().contains(":skill:")
+            return ("ai_chat", !isSkillNoise)
+        }
+        if lowSrc.contains("fileversion") || c.id.hasPrefix("FileVersion:") {
+            return ("code_version", false)
+        }
+        return ("document", true)
+    }
+
+    private func makeCandidateSectionHeader(_ title: String, accent: NSColor = .secondaryLabelColor) -> NSView {
+        let lbl = NSTextField(labelWithString: title)
+        lbl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        lbl.textColor = accent
+        lbl.lineBreakMode = .byTruncatingTail
+        return lbl
+    }
+
+    private func renderCategorizedCandidates(_ all: [CandidateMeta]) {
+        clearCandidates()
+        collapsedCodeCandidates = []
+
+        // 候选数较少（≤ 4 条）时直接平铺，保持极简
+        if all.count <= 4 {
+            for c in all {
+                let btn = makeCandidateButton(candidate: c)
+                candidatesStack.addArrangedSubview(btn)
+                btn.widthAnchor.constraint(equalTo: candidatesStack.widthAnchor).isActive = true
+            }
+            return
+        }
+
+        var recommendedList: [CandidateMeta] = []
+        var aiChatRest: [CandidateMeta] = []
+        var docList: [CandidateMeta] = []
+        var codeVersionList: [CandidateMeta] = []
+        var seenRecommended = Set<String>()
+
+        for c in all {
+            let info = inferCategory(for: c)
+            if info.recommended && recommendedList.count < 8 {
+                recommendedList.append(c)
+                seenRecommended.insert(c.id)
+                continue
+            }
+            switch info.category {
+            case "ai_chat":
+                aiChatRest.append(c)
+            case "code_version":
+                codeVersionList.append(c)
+            default:
+                docList.append(c)
+            }
+        }
+
+        func addSection(title: String, accent: NSColor, items: [CandidateMeta], cap: Int? = nil) {
+            guard !items.isEmpty else { return }
+            let header = makeCandidateSectionHeader(title, accent: accent)
+            candidatesStack.addArrangedSubview(header)
+            header.widthAnchor.constraint(equalTo: candidatesStack.widthAnchor).isActive = true
+            let slice = cap.map { Array(items.prefix($0)) } ?? items
+            for c in slice {
+                let btn = makeCandidateButton(candidate: c)
+                candidatesStack.addArrangedSubview(btn)
+                btn.widthAnchor.constraint(equalTo: candidatesStack.widthAnchor).isActive = true
+            }
+        }
+
+        addSection(
+            title: "⭐ 推荐（优先展示 AI 对话与核心文档 · \(recommendedList.count) 条）",
+            accent: .controlAccentColor,
+            items: recommendedList
+        )
+        addSection(
+            title: "💬 更多 AI 对话记录（\(aiChatRest.count) 条）",
+            accent: .labelColor,
+            items: aiChatRest,
+            cap: 60
+        )
+        addSection(
+            title: "📄 文档与笔记（\(docList.count) 条）",
+            accent: .labelColor,
+            items: docList,
+            cap: 60
+        )
+
+        if !codeVersionList.isEmpty {
+            collapsedCodeCandidates = codeVersionList
+            let headerTitle = "🗂️ 代码与文件版本快照（\(codeVersionList.count) 条）"
+            let header = makeCandidateSectionHeader(headerTitle, accent: .secondaryLabelColor)
+            candidatesStack.addArrangedSubview(header)
+            header.widthAnchor.constraint(equalTo: candidatesStack.widthAnchor).isActive = true
+
+            let toggleTitle = showAllCodeCandidates
+                ? "▾ 收起代码与文件版本快照（当前已展开）"
+                : "▸ 点击展开查看全部 \(codeVersionList.count) 条代码与文件版本快照"
+            let toggleBtn = NSButton(title: toggleTitle, target: self, action: #selector(handleToggleCodeCandidates))
+            toggleBtn.bezelStyle = .recessed
+            toggleBtn.controlSize = .small
+            toggleBtn.font = NSFont.systemFont(ofSize: 11.5)
+            toggleBtn.alignment = .left
+            candidatesStack.addArrangedSubview(toggleBtn)
+            toggleBtn.widthAnchor.constraint(equalTo: candidatesStack.widthAnchor).isActive = true
+
+            if showAllCodeCandidates {
+                for c in codeVersionList.prefix(120) {
+                    let btn = makeCandidateButton(candidate: c)
+                    candidatesStack.addArrangedSubview(btn)
+                    btn.widthAnchor.constraint(equalTo: candidatesStack.widthAnchor).isActive = true
+                }
+            }
+        }
+    }
+
+    private func stopAISummaryProgressUI() {
+        aiSummaryTimer?.invalidate()
+        aiSummaryTimer = nil
+        aiSummarySpinner.stopAnimation(nil)
+        aiSummarySpinner.isHidden = true
+    }
+
+    @objc private func handleSummarizeCurrentQuote() {
+        guard !currentQuoteText.isEmpty else { return }
+        aiSummaryRequestSeq += 1
+        let reqSeq = aiSummaryRequestSeq
+        let quoteSnapshot = currentQuoteText
+        let srcSnapshot = currentSourceName
+        let projSnapshot = currentProjectName
+        let tsSnapshot = currentTimestampStr
+        let fileSnapshot = currentSourceFile
+        let provider = currentModelConfig.cloud.provider.isEmpty ? "deepseek" : currentModelConfig.cloud.provider
+        let model = currentModelConfig.cloud.model.isEmpty ? "deepseek-chat" : currentModelConfig.cloud.model
+        let baseUrl = currentModelConfig.cloud.baseUrl.isEmpty ? nil : currentModelConfig.cloud.baseUrl
+
+        aiSummaryButton.isEnabled = false
+        aiSummaryStartWallTime = CFAbsoluteTimeGetCurrent()
+        aiSummarySpinner.isHidden = false
+        aiSummarySpinner.startAnimation(nil)
+        aiSummaryButton.title = "AI 总结中... 0.0s"
+        aiSummaryTimer?.invalidate()
+        aiSummaryTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let elapsed = CFAbsoluteTimeGetCurrent() - self.aiSummaryStartWallTime
+            self.aiSummaryButton.title = String(format: "AI 总结中... %.1fs", elapsed)
+        }
+
+        let backend = PythonBridgeBackend(config: config)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resp = backend.summarizeQuote(
+                quote: quoteSnapshot,
+                source: srcSnapshot,
+                project: projSnapshot,
+                timestamp: tsSnapshot,
+                sourceFile: fileSnapshot,
+                provider: provider,
+                model: model,
+                baseUrl: baseUrl
+            )
+            DispatchQueue.main.async {
+                guard let self, reqSeq == self.aiSummaryRequestSeq else { return }
+                self.stopAISummaryProgressUI()
+                self.aiSummaryButton.isEnabled = true
+                if resp.ok, let summary = resp.summary, !summary.isEmpty {
+                    self.aiSummaryButton.title = "✨ 重新总结"
+                    let modelTag = resp.modelLabel ?? provider.uppercased()
+                    let summaryDoc = """
+                    ### ✨ AI 大白话速览（\(modelTag) · 严格基于当前已核验原文）
+
+                    \(summary)
+                    """
+                    self.currentAISummaryMarkdown = summaryDoc
+                    self.showOriginalQuoteCheckbox.isHidden = false
+                    self.showOriginalQuoteCheckbox.state = .off
+                    self.quotePreviewView.setMarkdown(summaryDoc)
+                    if let spend = resp.monthlySpendCny {
+                        self.cachedMonthlySpendCny = spend
+                        self.sampleAndRenderResourceMonitor(forceDiskRescan: false)
+                    }
+                } else {
+                    self.aiSummaryButton.title = "✨ AI 总结"
+                    let errMsg = resp.error ?? "AI 总结失败，请检查模型与密钥配置。"
+                    self.budgetNoticeLabel.stringValue = "⚠️ \(errMsg)"
+                    self.budgetNoticeLabel.isHidden = false
+                }
+            }
+        }
+    }
+
+    @objc private func handleToggleShowOriginalQuote() {
+        if showOriginalQuoteCheckbox.state == .on || currentAISummaryMarkdown.isEmpty {
+            quotePreviewView.setMarkdown(currentQuoteText)
+        } else {
+            quotePreviewView.setMarkdown(currentAISummaryMarkdown)
+        }
+    }
+
+    @objc private func handleToggleCodeCandidates() {
+        showAllCodeCandidates.toggle()
+        if let resp = lastAskResponse {
+            renderCategorizedCandidates(resp.displayCandidates)
+        }
+    }
+
     private func makeCandidateButton(candidate: CandidateMeta) -> NSButton {
         let sourceLabel = CandidateMeta.prettySourceName(candidate.source)
+        let titlePart = (candidate.title?.isEmpty == false) ? "《\(candidate.title!)》 · " : ""
         let title: String
         if let proj = candidate.project, let ts = candidate.timestamp {
-            title = "[\(sourceLabel)]  项目：\(proj)  ·  时间：\(ts)  ·  \(candidate.id)"
+            title = "[\(sourceLabel)]  \(titlePart)项目：\(proj)  ·  时间：\(ts)  ·  \(candidate.id)"
         } else {
-            title = "[\(sourceLabel)]  \(candidate.summary)"
+            title = "[\(sourceLabel)]  \(titlePart)\(candidate.summary)"
         }
         let btn = NSButton(
             title: title,

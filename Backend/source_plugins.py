@@ -99,9 +99,25 @@ _SOURCE_OWNER_ALIASES: dict[str, str] = {
     "普通文档": "documents",
     "文档": "documents",
     "dsh": "dsh",
+    "deepseek_harness": "dsh",
     "claude": "claude_code",
     "claude_code": "claude_code",
     "claudecode": "claude_code",
+    "kimi": "kimi",
+    "moonshot": "kimi",
+    "qwen": "qwen",
+    "qianwen": "qwen",
+    "千问": "qwen",
+    "通义千问": "qwen",
+    "chatgpt": "chatgpt",
+    "openai": "chatgpt",
+    "deepseek_export": "deepseek_export",
+    "deepseek": "deepseek_export",
+    "doubao": "doubao",
+    "豆包": "doubao",
+    "cursor": "cursor",
+    "windsurf": "cursor",
+    "other_ai": "other_ai",
 }
 
 
@@ -137,15 +153,26 @@ def detect_jsonl_source_owner(file_path: Path) -> str | None:
                 rec_type = obj.get("type")
                 if rec_type in ("session_meta", "response_item", "event_msg"):
                     return "codex"
+                if rec_type in ("session", "user/message", "assistant/message", "turn/start", "permission/preset"):
+                    return "dsh"
+                if ("parentUuid" in obj or "sessionId" in obj) and rec_type in (
+                    "user", "assistant", "queue-operation", "attachment", "progress", "file-history-snapshot", "system"
+                ):
+                    return "claude_code"
                 src_key = normalize_source_key(obj.get("source"))
-                if src_key in ("codex", "antigravity", "dsh", "claude_code"):
+                if src_key in ("codex", "antigravity", "dsh", "claude_code", "kimi", "qwen", "chatgpt", "deepseek_export", "doubao", "cursor", "other_ai"):
                     return src_key
                 if "conversation_id" in obj or "parts" in obj:
                     return "antigravity"
     except OSError:
         pass
 
+    lower_path = str(file_path).lower()
     lower_name = file_path.name.lower()
+    if "/.claude/" in lower_path or "claude" in lower_name:
+        return "claude_code"
+    if "/.dsh/" in lower_path or "deepseek-harness" in lower_path or "dsh" in lower_name:
+        return "dsh"
     if "codex" in lower_name or "rollout" in lower_name:
         return "codex"
     if "antigravity" in lower_name or "agy" in lower_name or "反重力" in lower_name:
@@ -232,6 +259,22 @@ def extract_text_from_verified_raw(raw_text: str, plugin_hint: str | None = None
                     val = inner.get(key)
                     if isinstance(val, str) and val.strip():
                         return val.strip()
+            # 2.5 Claude Code / DSH 嵌套结构
+            msg_obj = payload.get("message")
+            if isinstance(msg_obj, dict) and "content" in msg_obj:
+                extracted = _extract_content_text(msg_obj.get("content"))
+                if extracted:
+                    return extracted
+            data_obj = payload.get("data")
+            if isinstance(data_obj, dict):
+                if "content" in data_obj:
+                    extracted = _extract_content_text(data_obj.get("content"))
+                    if extracted:
+                        return extracted
+                if isinstance(data_obj.get("message"), dict):
+                    extracted = _extract_content_text(data_obj["message"].get("content"))
+                    if extracted:
+                        return extracted
             # 3. 通用对话 JSONL
             for key in ("content", "parts", "message"):
                 if key in payload:
@@ -3046,8 +3089,690 @@ class DocumentsSourcePlugin(ReadOnlySourcePlugin):
         return parse_export(file_path, raw_bytes, self.name, local_original=False)
 
 
+def _find_zstd_binary() -> str | None:
+    """定位 zstd 可执行文件（优先包内 Resources/bin/zstd，其次 Homebrew 与系统 PATH）。"""
+    import shutil
+    candidates: list[str] = []
+    # 内置随包二进制（位于 .../Contents/Resources/backend -> ../bin/zstd）
+    try:
+        bundled = Path(__file__).resolve().parent.parent / "bin" / "zstd"
+        candidates.append(str(bundled))
+    except Exception:
+        pass
+    candidates.extend([
+        "/opt/homebrew/bin/zstd",
+        "/usr/local/bin/zstd",
+        "/usr/bin/zstd",
+    ])
+    for c in candidates:
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return shutil.which("zstd")
+
+
+def _decompress_zstd_bytes(raw_bytes: bytes) -> bytes:
+    """只读内存流式解压 zstd 数据（不修改任何源文件，不触碰锁文件）。"""
+    zstd_bin = _find_zstd_binary()
+    if not zstd_bin:
+        raise RuntimeError("未找到 zstd 解压工具（请安装 zstd 或使用完整安装包）")
+    proc = subprocess.run(
+        [zstd_bin, "-dc", "--no-check"],
+        input=raw_bytes,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=20,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()[:160]
+        raise RuntimeError(f"zstd 解压失败: {err or proc.returncode}")
+    return proc.stdout
+
+
+def _strip_dsh_system_reminders(text: str) -> str:
+    """过滤 DSH 注入的 <system-reminder> 元数据块，只保留用户与助手的真实对话内容。"""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("<system-reminder>") and cleaned.endswith("</system-reminder>"):
+        return ""
+    cleaned = re.sub(r"<system-reminder>.*?</system-reminder>", "", cleaned, flags=re.DOTALL).strip()
+    return cleaned
+
+
+class DshSourcePlugin(ReadOnlySourcePlugin):
+    """M8.2 DSH（DeepSeek Harness 官方版/社区版/旧版 CLI）只读增量导入插件。
+
+    严格只读访问（绝不打开 .lock、绝不写入 ~/.dsh），多版本隔离环境零冲突：
+    - 支持 DSH v4 压缩会话文件（*.jsonl.zstd / *.zstd / *.zst）
+    - 兼容旧版 CLI 与社区版的纯文本 .jsonl / .json / .md 会话导出
+    """
+
+    name = "dsh"
+    display_name = "DSH（DeepSeek Harness）"
+    supported_extensions = (".zstd", ".zst", ".jsonl", ".json", ".md")
+    supports_byte_resume = False
+
+    def can_handle(self, file_path: Path) -> bool:
+        lower_name = file_path.name.lower()
+        if lower_name.startswith(".") or lower_name.endswith(".lock") or lower_name.endswith(".tmp"):
+            return False
+        suffix = file_path.suffix.lower()
+        if suffix not in self.supported_extensions:
+            return False
+        lower_path = str(file_path).lower()
+        if "/cache/" in lower_path or "/attachments/" in lower_path:
+            return False
+        try:
+            if file_path.is_symlink():
+                return False
+        except OSError:
+            return False
+        if suffix in (".zstd", ".zst"):
+            return "session" in lower_name or ".jsonl" in lower_name or "dsh" in lower_path
+        if "/.dsh/" in lower_path or "deepseek-harness" in lower_path or "dsh" in lower_name:
+            return True
+        if suffix == ".jsonl":
+            return detect_jsonl_source_owner(file_path) == "dsh"
+        return False
+
+    def _parse_dsh_jsonl_lines(
+        self,
+        lines: list[bytes],
+        *,
+        abs_path: str,
+        file_sha: str,
+        file_size: int,
+        is_compressed: bool,
+        file_mtime_ts: str,
+    ) -> ParseResult:
+        records: list[ParsedRecord] = []
+        session_id = Path(abs_path).parent.name or Path(abs_path).stem
+        session_cwd: str | None = None
+        session_project: str | None = None
+        session_title: str | None = None
+        base_ts = file_mtime_ts
+        invalid_lines = 0
+        offset = 0
+
+        for idx, raw_line in enumerate(lines, start=1):
+            line_len = len(raw_line)
+            line_start_off = offset
+            offset += line_len
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                invalid_lines += 1
+                continue
+            if not isinstance(obj, dict):
+                continue
+
+            ev_type = str(obj.get("type") or "").strip()
+            ev_time = obj.get("time") or obj.get("timestamp") or obj.get("createdAt")
+            ts_str = str(ev_time).strip() if isinstance(ev_time, str) and ev_time.strip() else base_ts
+            if isinstance(ev_time, (int, float)) and ev_time > 0:
+                sec = float(ev_time) / 1000.0 if ev_time > 1e11 else float(ev_time)
+                ts_str = datetime.fromtimestamp(sec, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            if ev_type == "session":
+                if isinstance(obj.get("id"), str) and obj["id"].strip():
+                    session_id = obj["id"].strip()
+                if isinstance(obj.get("cwd"), str) and obj["cwd"].strip():
+                    session_cwd = obj["cwd"].strip()
+                    session_project = _project_from_cwd(session_cwd)
+                if ts_str:
+                    base_ts = ts_str
+                continue
+
+            if ev_type == "session/title":
+                data = obj.get("data")
+                if isinstance(data, dict) and isinstance(data.get("title"), str) and data["title"].strip():
+                    session_title = data["title"].strip()
+                continue
+
+            role: str | None = None
+            text = ""
+            if ev_type == "user/message":
+                role = "user"
+                data = obj.get("data")
+                if isinstance(data, dict):
+                    raw_t = _extract_content_text(data.get("content"))
+                    text = _strip_dsh_system_reminders(raw_t)
+            elif ev_type == "assistant/message":
+                role = "assistant"
+                data = obj.get("data")
+                if isinstance(data, dict):
+                    msg = data.get("message")
+                    if isinstance(msg, dict):
+                        text = _extract_content_text(msg.get("content"))
+                    elif "content" in data:
+                        text = _extract_content_text(data.get("content"))
+            elif ev_type in ("user", "assistant") or obj.get("role") in ("user", "assistant"):
+                # 兼容旧版 DSH CLI / 社区版通用 JSONL
+                role = str(obj.get("role") or ev_type)
+                text = _strip_dsh_system_reminders(
+                    _extract_content_text(obj.get("content") or obj.get("text") or obj.get("message"))
+                )
+            else:
+                continue
+
+            if not text:
+                continue
+
+            seq = obj.get("seq")
+            ev_id = f"{session_id[:20]}:seq{seq}" if seq is not None else f"{session_id[:20]}:L{idx}"
+            if is_compressed:
+                b_start, b_end, r_sha = 0, file_size, file_sha
+            else:
+                b_start, b_end, r_sha = line_start_off, line_start_off + line_len, compute_sha256(raw_line)
+
+            records.append(
+                ParsedRecord(
+                    source=self.name,
+                    event_id=ev_id,
+                    text=text,
+                    source_file=abs_path,
+                    byte_start=b_start,
+                    byte_end=b_end,
+                    raw_sha256=r_sha,
+                    line_start=idx,
+                    line_end=idx,
+                    project=session_project,
+                    timestamp=ts_str,
+                    session_id=session_id,
+                    role=role,
+                    plugin=self.name,
+                    cwd=session_cwd,
+                    title=session_title,
+                )
+            )
+
+        return ParseResult(
+            records=records,
+            offset=file_size,
+            line_number=len(lines),
+            partial_line=False,
+            invalid_lines=invalid_lines,
+        )
+
+    def extract_records(
+        self,
+        file_path: Path,
+        start_offset: int = 0,
+        start_line: int = 0,
+    ) -> ParseResult:
+        abs_path = os.path.abspath(str(file_path))
+        file_mtime_ts = _file_mtime_iso(file_path)
+        try:
+            with _open_source(file_path) as f:
+                raw_bytes = f.read()
+        except OSError as exc:
+            return ParseResult(records=[], offset=start_offset, line_number=start_line, error_code="read_error", error_message=str(exc))
+
+        if not raw_bytes:
+            return ParseResult(records=[], offset=0, line_number=0)
+
+        file_sha = compute_sha256(raw_bytes)
+        suffix = file_path.suffix.lower()
+        if suffix in (".zstd", ".zst"):
+            try:
+                decompressed = _decompress_zstd_bytes(raw_bytes)
+            except Exception as exc:
+                return ParseResult(records=[], offset=0, line_number=0, error_code="zstd_error", error_message=str(exc))
+            lines = decompressed.splitlines(keepends=True)
+            return self._parse_dsh_jsonl_lines(
+                lines,
+                abs_path=abs_path,
+                file_sha=file_sha,
+                file_size=len(raw_bytes),
+                is_compressed=True,
+                file_mtime_ts=file_mtime_ts,
+            )
+
+        if suffix == ".jsonl":
+            lines = raw_bytes.splitlines(keepends=True)
+            return self._parse_dsh_jsonl_lines(
+                lines,
+                abs_path=abs_path,
+                file_sha=file_sha,
+                file_size=len(raw_bytes),
+                is_compressed=False,
+                file_mtime_ts=file_mtime_ts,
+            )
+
+        # .json / .md 通用回退（复用通用 AI 对话解析器）
+        return _parse_generic_ai_export_bytes(
+            file_path=file_path,
+            raw_bytes=raw_bytes,
+            source_name=self.name,
+            file_mtime_ts=file_mtime_ts,
+        )
+
+
+class ClaudeCodeSourcePlugin(ReadOnlySourcePlugin):
+    """M8.2 Claude Code 只读增量导入插件（支持 ~/.claude/projects/**/*.jsonl 与导出文件）。"""
+
+    name = "claude_code"
+    display_name = "Claude Code"
+    supported_extensions = (".jsonl",)
+    supports_byte_resume = True
+
+    def can_handle(self, file_path: Path) -> bool:
+        if file_path.suffix.lower() != ".jsonl":
+            return False
+        lower_name = file_path.name.lower()
+        if lower_name.startswith(".") or lower_name in ("history.jsonl",):
+            return False
+        try:
+            if file_path.is_symlink():
+                return False
+        except OSError:
+            return False
+        lower_path = str(file_path).lower()
+        if "/.claude/" in lower_path or "claude" in lower_name:
+            owner = detect_jsonl_source_owner(file_path)
+            return owner in (None, "claude_code")
+        return detect_jsonl_source_owner(file_path) == "claude_code"
+
+    def extract_records(
+        self,
+        file_path: Path,
+        start_offset: int = 0,
+        start_line: int = 0,
+    ) -> ParseResult:
+        abs_path = os.path.abspath(str(file_path))
+        file_mtime_ts = _file_mtime_iso(file_path)
+        records: list[ParsedRecord] = []
+        invalid_lines = 0
+        partial_line = False
+        offset = max(0, int(start_offset))
+        line_no = max(0, int(start_line))
+        stem = file_path.stem
+
+        try:
+            with _open_source(file_path) as f:
+                f.seek(offset)
+                while True:
+                    byte_start = f.tell()
+                    raw_line = f.readline()
+                    if not raw_line:
+                        break
+                    if not raw_line.endswith(b"\n"):
+                        # 兼容文件末尾无换行符的完整 JSON
+                        try:
+                            json.loads(raw_line.decode("utf-8"))
+                        except Exception:
+                            partial_line = True
+                            break
+                    byte_end = f.tell()
+                    line_no += 1
+                    offset = byte_end
+
+                    stripped = raw_line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        obj = json.loads(stripped.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        invalid_lines += 1
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+
+                    ev_type = str(obj.get("type") or "").strip().lower()
+                    if ev_type not in ("user", "assistant"):
+                        continue
+
+                    msg = obj.get("message")
+                    if isinstance(msg, dict):
+                        text = _extract_content_text(msg.get("content"))
+                        role = str(msg.get("role") or ev_type)
+                    else:
+                        text = _extract_content_text(obj.get("content") or obj.get("text"))
+                        role = ev_type
+
+                    if not text:
+                        continue
+
+                    cwd = obj.get("cwd") if isinstance(obj.get("cwd"), str) and obj.get("cwd").strip() else None
+                    project = _project_from_cwd(cwd) if cwd and cwd != "/" else None
+                    session_id = str(obj.get("sessionId") or stem).strip()
+                    ts_val = obj.get("timestamp")
+                    ts_str = str(ts_val).strip() if isinstance(ts_val, str) and ts_val.strip() else file_mtime_ts
+                    uid = str(obj.get("uuid") or f"{stem}:L{line_no}").strip()
+
+                    records.append(
+                        ParsedRecord(
+                            source=self.name,
+                            event_id=uid,
+                            text=text,
+                            source_file=abs_path,
+                            byte_start=byte_start,
+                            byte_end=byte_end,
+                            raw_sha256=compute_sha256(raw_line),
+                            line_start=line_no,
+                            line_end=line_no,
+                            project=project,
+                            timestamp=ts_str,
+                            session_id=session_id,
+                            role=role,
+                            plugin=self.name,
+                            cwd=cwd,
+                            title=None,
+                        )
+                    )
+        except OSError as exc:
+            return ParseResult(records=[], offset=start_offset, line_number=start_line, error_code="read_error", error_message=str(exc))
+
+        return ParseResult(
+            records=records,
+            offset=offset,
+            line_number=line_no,
+            partial_line=partial_line,
+            invalid_lines=invalid_lines,
+        )
+
+
+def _parse_generic_ai_export_bytes(
+    *,
+    file_path: Path,
+    raw_bytes: bytes,
+    source_name: str,
+    file_mtime_ts: str,
+) -> ParseResult:
+    """通用只读 AI 对话导出解析器（兼容 ChatGPT conversations.json / Kimi / 千问 / DeepSeek / 豆包 / Cursor / Markdown）。"""
+    abs_path = os.path.abspath(str(file_path))
+    file_sha = compute_sha256(raw_bytes)
+    file_size = len(raw_bytes)
+    stem = file_path.stem
+    suffix = file_path.suffix.lower()
+    records: list[ParsedRecord] = []
+
+    def _epoch_to_iso(val: Any) -> str:
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        if isinstance(val, (int, float)) and val > 0:
+            sec = float(val) / 1000.0 if val > 1e11 else float(val)
+            try:
+                return datetime.fromtimestamp(sec, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                pass
+        return file_mtime_ts
+
+    if suffix == ".jsonl":
+        offset = 0
+        for idx, raw_line in enumerate(raw_bytes.splitlines(keepends=True), start=1):
+            b_start = offset
+            offset += len(raw_line)
+            s = raw_line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s.decode("utf-8"))
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            text = _extract_content_text(obj.get("content") or obj.get("text") or obj.get("message") or obj.get("parts"))
+            if not text:
+                continue
+            role = str(obj.get("role") or obj.get("sender") or "message").strip().lower()
+            ts = _epoch_to_iso(obj.get("timestamp") or obj.get("create_time") or obj.get("created_at"))
+            ev_id = str(obj.get("id") or f"{stem}:L{idx}")
+            records.append(
+                ParsedRecord(
+                    source=source_name,
+                    event_id=ev_id,
+                    text=text,
+                    source_file=abs_path,
+                    byte_start=b_start,
+                    byte_end=offset,
+                    raw_sha256=compute_sha256(raw_line),
+                    line_start=idx,
+                    line_end=idx,
+                    project=None,
+                    timestamp=ts,
+                    session_id=str(obj.get("session_id") or obj.get("conversation_id") or stem),
+                    role=role,
+                    plugin=source_name,
+                    title=str(obj.get("title") or "").strip() or None,
+                )
+            )
+        return ParseResult(records=records, offset=file_size, line_number=len(records))
+
+    if suffix == ".json":
+        try:
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+        except Exception as exc:
+            return ParseResult(records=[], offset=0, line_number=0, error_code="json_error", error_message=str(exc))
+
+        conv_list: list[dict[str, Any]] = []
+        if isinstance(parsed, list):
+            conv_list = [x for x in parsed if isinstance(x, dict)]
+        elif isinstance(parsed, dict):
+            for list_key in ("conversations", "chats", "sessions", "messages", "data", "items", "records"):
+                val = parsed.get(list_key)
+                if isinstance(val, list) and val:
+                    if list_key == "messages":
+                        conv_list = [parsed]
+                    else:
+                        conv_list = [x for x in val if isinstance(x, dict)]
+                    break
+            if not conv_list:
+                conv_list = [parsed]
+
+        msg_idx = 0
+        for c_idx, conv in enumerate(conv_list, start=1):
+            conv_title = str(conv.get("title") or conv.get("name") or stem).strip()
+            conv_id = str(conv.get("id") or conv.get("conversation_id") or f"{stem}:C{c_idx}").strip()
+            conv_ts = _epoch_to_iso(conv.get("update_time") or conv.get("create_time") or conv.get("created_at"))
+
+            # 1) ChatGPT conversations.json mapping 树结构
+            mapping = conv.get("mapping")
+            if isinstance(mapping, dict):
+                for node_id, node in mapping.items():
+                    if not isinstance(node, dict):
+                        continue
+                    msg = node.get("message")
+                    if not isinstance(msg, dict):
+                        continue
+                    author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
+                    role = str(author.get("role") or "").strip().lower()
+                    if role in ("system", "tool"):
+                        continue
+                    content = msg.get("content")
+                    text = ""
+                    if isinstance(content, dict) and isinstance(content.get("parts"), list):
+                        text = _extract_content_text(content.get("parts"))
+                    else:
+                        text = _extract_content_text(content)
+                    if not text:
+                        continue
+                    msg_idx += 1
+                    ts = _epoch_to_iso(msg.get("create_time") or conv_ts)
+                    records.append(
+                        ParsedRecord(
+                            source=source_name,
+                            event_id=f"{conv_id[:18]}:{str(node_id)[:12]}:{msg_idx}",
+                            text=text,
+                            source_file=abs_path,
+                            byte_start=0,
+                            byte_end=file_size,
+                            raw_sha256=file_sha,
+                            line_start=msg_idx,
+                            line_end=msg_idx,
+                            project=None,
+                            timestamp=ts,
+                            session_id=conv_id,
+                            role=role or "message",
+                            plugin=source_name,
+                            title=conv_title,
+                        )
+                    )
+                continue
+
+            # 2) Kimi / 千问 / DeepSeek / 豆包 / 通用 messages 列表
+            msgs = conv.get("messages") or conv.get("chat_messages") or conv.get("turns") or conv.get("history")
+            if isinstance(msgs, list):
+                for m in msgs:
+                    if not isinstance(m, dict):
+                        continue
+                    role = str(m.get("role") or m.get("sender") or m.get("from") or "message").strip().lower()
+                    text = _extract_content_text(m.get("content") or m.get("text") or m.get("message") or m.get("fragments"))
+                    if not text:
+                        continue
+                    msg_idx += 1
+                    ts = _epoch_to_iso(m.get("timestamp") or m.get("created_at") or m.get("create_time") or conv_ts)
+                    records.append(
+                        ParsedRecord(
+                            source=source_name,
+                            event_id=f"{conv_id[:18]}:M{msg_idx}",
+                            text=text,
+                            source_file=abs_path,
+                            byte_start=0,
+                            byte_end=file_size,
+                            raw_sha256=file_sha,
+                            line_start=msg_idx,
+                            line_end=msg_idx,
+                            project=None,
+                            timestamp=ts,
+                            session_id=conv_id,
+                            role=role,
+                            plugin=source_name,
+                            title=conv_title,
+                        )
+                    )
+                continue
+
+            # 3) 扁平单条记录对象（如 [{"role":"user","content":"..."}]）
+            text = _extract_content_text(conv.get("content") or conv.get("text") or conv.get("prompt") or conv.get("response"))
+            if text:
+                msg_idx += 1
+                role = str(conv.get("role") or conv.get("sender") or "message").strip().lower()
+                records.append(
+                    ParsedRecord(
+                        source=source_name,
+                        event_id=f"{stem}:M{msg_idx}",
+                        text=text,
+                        source_file=abs_path,
+                        byte_start=0,
+                        byte_end=file_size,
+                        raw_sha256=file_sha,
+                        line_start=msg_idx,
+                        line_end=msg_idx,
+                        project=None,
+                        timestamp=conv_ts,
+                        session_id=conv_id,
+                        role=role,
+                        plugin=source_name,
+                        title=conv_title,
+                    )
+                )
+
+        return ParseResult(records=records, offset=file_size, line_number=msg_idx)
+
+    # .md / .markdown / .txt 按标题或角色段落分段
+    decoded = raw_bytes.decode("utf-8", errors="replace")
+    sections = re.split(r"(?m)(?=^#{1,3}\s+)", decoded)
+    sec_idx = 0
+    for sec in sections:
+        text = sec.strip()
+        if not text:
+            continue
+        sec_idx += 1
+        first_line = text.splitlines()[0].lstrip("#").strip() if text else stem
+        records.append(
+            ParsedRecord(
+                source=source_name,
+                event_id=f"{stem}:S{sec_idx}",
+                text=text,
+                source_file=abs_path,
+                byte_start=0,
+                byte_end=file_size,
+                raw_sha256=file_sha,
+                line_start=sec_idx,
+                line_end=sec_idx,
+                project=None,
+                timestamp=file_mtime_ts,
+                session_id=stem,
+                role="note",
+                plugin=source_name,
+                title=first_line[:80],
+            )
+        )
+    return ParseResult(records=records, offset=file_size, line_number=sec_idx)
+
+
+class OtherAISourcePlugin(ReadOnlySourcePlugin):
+    """M8.2 可扩展第三方 AI 对话导出适配器（Kimi / 通义千问 / ChatGPT / DeepSeek / 豆包 / Cursor / 通用）。"""
+
+    supported_extensions = (".json", ".jsonl", ".md", ".markdown", ".txt")
+    supports_byte_resume = False
+
+    def __init__(self, name: str, display_name: str, path_keywords: tuple[str, ...]) -> None:
+        self.name = name
+        self.display_name = display_name
+        self.path_keywords = tuple(k.lower() for k in path_keywords)
+
+    def can_handle(self, file_path: Path) -> bool:
+        suffix = file_path.suffix.lower()
+        if suffix not in self.supported_extensions:
+            return False
+        lower_name = file_path.name.lower()
+        if lower_name.startswith(".") or lower_name.endswith(".tmp"):
+            return False
+        if suffix == ".json" and lower_name in _PROJECT_CONFIG_JSON_NAMES:
+            return False
+        try:
+            if file_path.is_symlink():
+                return False
+        except OSError:
+            return False
+        lower_path = str(file_path).lower()
+        # 绝不误吞已由专用插件管理的目录
+        if any(seg in lower_path for seg in ("/.codex/", "/.gemini/antigravity/", "/.claude/", "/.dsh/")):
+            return False
+        if self.path_keywords:
+            return any(kw in lower_path for kw in self.path_keywords)
+        # other_ai 兜底：仅接收包含 ai/chat/export/conversation 等明显对话导出特征的文件
+        return any(kw in lower_path for kw in ("chat", "conversation", "ai_export", "ai导出", "对话导出", "export"))
+
+    def extract_records(
+        self,
+        file_path: Path,
+        start_offset: int = 0,
+        start_line: int = 0,
+    ) -> ParseResult:
+        try:
+            with _open_source(file_path) as f:
+                raw_bytes = f.read()
+        except OSError as exc:
+            return ParseResult(records=[], offset=start_offset, line_number=start_line, error_code="read_error", error_message=str(exc))
+        if not raw_bytes:
+            return ParseResult(records=[], offset=0, line_number=0)
+        return _parse_generic_ai_export_bytes(
+            file_path=file_path,
+            raw_bytes=raw_bytes,
+            source_name=self.name,
+            file_mtime_ts=_file_mtime_iso(file_path),
+        )
+
+
 # 注册内置插件
 register_plugin(CodexSourcePlugin())
 register_plugin(AntigravitySourcePlugin())
+register_plugin(DshSourcePlugin())
+register_plugin(ClaudeCodeSourcePlugin())
 register_plugin(WeChatSourcePlugin())
 register_plugin(DocumentsSourcePlugin())
+# 注册「更多 AI 适配」插件（默认关闭，用户在授权导入下拉框按需开启）
+register_plugin(OtherAISourcePlugin("kimi", "Kimi", ("kimi", "moonshot")))
+register_plugin(OtherAISourcePlugin("qwen", "通义千问 (Qwen)", ("qwen", "qianwen", "千问", "通义")))
+register_plugin(OtherAISourcePlugin("chatgpt", "ChatGPT 导出", ("chatgpt", "openai", "conversations.json")))
+register_plugin(OtherAISourcePlugin("deepseek_export", "DeepSeek 导出", ("deepseek",)))
+register_plugin(OtherAISourcePlugin("doubao", "豆包", ("doubao", "豆包")))
+register_plugin(OtherAISourcePlugin("cursor", "Cursor / Windsurf", ("cursor", "windsurf")))
+register_plugin(OtherAISourcePlugin("other_ai", "通用 AI 对话导出", ()))

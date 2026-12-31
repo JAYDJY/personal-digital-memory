@@ -80,6 +80,7 @@ KNOWN_SUBCOMMANDS: frozenset[str] = frozenset(
         "fetch_provider_models",
         "review_gather",
         "review_synthesize",
+        "summarize_quote",
         "test_ollama",
         "check_budget",
         "reset_usage",
@@ -150,14 +151,23 @@ def _configure_utf8_io() -> None:
 
 def _canonical_display_source(raw: str) -> str:
     key = normalize_source_key(raw)
-    if key == "codex":
-        return "Codex"
-    if key == "antigravity":
-        return "Antigravity"
-    if key == "dsh":
-        return "DSH"
-    if key == "claude_code":
-        return "Claude Code"
+    mapping = {
+        "codex": "Codex",
+        "antigravity": "Antigravity",
+        "dsh": "DSH",
+        "claude_code": "Claude Code",
+        "wechat": "微信导出",
+        "documents": "普通文档",
+        "kimi": "Kimi",
+        "qwen": "通义千问",
+        "chatgpt": "ChatGPT",
+        "deepseek_export": "DeepSeek",
+        "doubao": "豆包",
+        "cursor": "Cursor / Windsurf",
+        "other_ai": "其他 AI",
+    }
+    if key in mapping:
+        return mapping[key]
     return raw.strip() or "未知来源"
 
 
@@ -183,8 +193,43 @@ def _compute_record_counts(db_path: str | Path) -> dict[str, int]:
     return counts
 
 
+_AI_CHAT_SOURCE_KEYS: frozenset[str] = frozenset({
+    "codex", "antigravity", "dsh", "claude_code",
+    "kimi", "qwen", "chatgpt", "deepseek_export", "doubao", "cursor", "other_ai",
+})
+
+_HUMAN_DOC_EXTS: tuple[str, ...] = (".md", ".markdown", ".docx", ".doc", ".pdf", ".pptx", ".xlsx", ".rtf", ".txt")
+
+
+def _classify_candidate_meta(uid: str, src: str, tl: dict[str, Any]) -> tuple[str, bool, str | None]:
+    """仅基于来源/项目/标题/文件名等安全元数据分类（严禁泄露正文），返回 (category, recommended, title)。"""
+    norm_src = (normalize_source_key(src) or src.strip().lower())
+    raw_id = uid.split(":", 1)[1] if ":" in uid else uid
+    title = tl.get("title") if isinstance(tl.get("title"), str) and tl.get("title").strip() else None
+    source_file = str(tl.get("source_file") or tl.get("file_path") or "").strip()
+    fname = Path(source_file).name if source_file else ""
+    low_fname = fname.lower()
+    low_id = raw_id.lower()
+
+    if norm_src in _AI_CHAT_SOURCE_KEYS:
+        is_noise_skill = low_id.startswith("skill:") or low_fname == "skill.md"
+        is_md_or_dialog = (":s" in low_id or low_fname.endswith(".md") or norm_src in _AI_CHAT_SOURCE_KEYS)
+        recommended = (not is_noise_skill) and is_md_or_dialog
+        return "ai_chat", recommended, (title or (fname if fname else None))
+
+    if norm_src in ("documents", "wechat"):
+        return "document", True, (title or (fname if fname else None))
+
+    if norm_src == "fileversion" or uid.startswith("FileVersion:"):
+        if low_fname.endswith(_HUMAN_DOC_EXTS):
+            return "document", low_fname.endswith((".md", ".markdown", ".docx", ".pdf")), (title or (fname if fname else None))
+        return "code_version", False, (title or (fname if fname else None))
+
+    return "document", False, (title or (fname if fname else None))
+
+
 def _build_safe_candidates(ids: list[str], timeline: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """构造仅含来源、项目、时间与编号的候选元数据（严禁包含正文）。"""
+    """构造仅含来源、项目、时间与编号的候选元数据（严禁包含正文），附带推荐与分类标签。"""
     tl_by_id = {str(item.get("id")): item for item in timeline if isinstance(item, dict)}
     candidates: list[dict[str, Any]] = []
     for uid in ids:
@@ -194,7 +239,10 @@ def _build_safe_candidates(ids: list[str], timeline: list[dict[str, Any]]) -> li
         raw_id = parts[1] if len(parts) > 1 else uid
         proj = tl.get("project")
         ts = tl.get("timestamp")
+        category, recommended, title = _classify_candidate_meta(uid, src, tl)
         summary_parts: list[str] = []
+        if title:
+            summary_parts.append(title[:60])
         if proj:
             summary_parts.append(f"项目：{proj}")
         if ts:
@@ -207,6 +255,9 @@ def _build_safe_candidates(ids: list[str], timeline: list[dict[str, Any]]) -> li
                 "project": proj,
                 "timestamp": ts,
                 "summary": " · ".join(summary_parts),
+                "category": category,
+                "recommended": recommended,
+                "title": title,
             }
         )
     return candidates
@@ -1204,16 +1255,27 @@ def run_action(
         return {"command": "fetch_provider_models", "action": "fetch_provider_models", **res}
 
     if act == "review_gather":
+        cfg = model_budget.load_model_budget_config(db_path)
         q_text = str(body.get("query") or query or "").strip()
         days_val = int(body.get("days", 30) if body.get("days") is not None else 30)
         proj_val = body.get("project") if body.get("project") is not None else project
         lim_val = int(body.get("limit", 40) or 40)
+        target_engine = str(body.get("target_engine") or "").strip().lower() or None
+        prov = str(body.get("provider") or cfg["cloud"]["provider"]).strip().lower()
+        mdl = str(body.get("model") or "").strip() or None
+        b_url = str(body.get("base_url") or "").strip() or None
+        api_key = os.environ.get(f"PDM_CLOUD_API_KEY_{prov.upper()}", "").strip() or None
         res = smart_review.gather_review_evidence(
             db_path,
             q_text,
             days=days_val,
             project=str(proj_val) if proj_val else None,
             limit=lim_val,
+            target_engine=target_engine,
+            provider=prov,
+            model=mdl,
+            base_url=b_url,
+            api_key=api_key,
         )
         return {"command": "review_gather", "action": "review_gather", **res}
 
@@ -1244,6 +1306,67 @@ def run_action(
             stream_progress=bool(body.get("stream_progress", False)),
         )
         return {"command": "review_synthesize", "action": "review_synthesize", **res}
+
+    if act == "summarize_quote":
+        cfg = model_budget.load_model_budget_config(db_path)
+        quote_text = str(body.get("quote") or "").strip()
+        if not quote_text:
+            return {"ok": False, "command": "summarize_quote", "action": "summarize_quote", "error": "当前没有可总结的原文内容。"}
+        prov = str(body.get("provider") or cfg["cloud"].get("provider") or "deepseek").strip().lower()
+        mdl = str(body.get("model") or cfg["cloud"].get("model") or "deepseek-chat").strip()
+        b_url = str(body.get("base_url") or cfg["cloud"].get("base_url") or "").strip() or None
+        src_name = str(body.get("source") or "未知来源").strip()
+        proj_name = str(body.get("project") or "未分类").strip()
+        ts_val = str(body.get("timestamp") or "未知时间").strip()
+        src_file = str(body.get("source_file") or "").strip()
+        api_key = os.environ.get(f"PDM_CLOUD_API_KEY_{prov.upper()}", "").strip()
+
+        sys_prompt = (
+            "你是个人数字记忆系统的中文速览助手。请严格只根据下面这段已核验的本地原文与元信息，"
+            "用通俗易懂的简体中文大白话做精炼总结（绝不编造原文里没出现的信息）。请按以下 4 点输出 Markdown：\n"
+            "- **📌 这是什么**：一句话说明这份文件/记录是干嘛的（如果是代码、系统提示词或对话，直接直白告诉用户）\n"
+            "- **🕒 时间与项目**：说明记录时间、来源与所属项目\n"
+            "- **📝 核心内容**：2～4 条大白话要点，帮用户快速看懂重点\n"
+            "- **🚀 进度与结论**：总结当前做到了哪一步、有什么结论或待办（若原文没提进度，就诚实写“原文未明确提及进度”）"
+        )
+        user_prompt = (
+            f"来源：{src_name}\n项目：{proj_name}\n时间：{ts_val}\n"
+            + (f"文件路径：{src_file}\n" if src_file else "")
+            + f"\n【已核验原文片段】\n{quote_text[:6000]}"
+        )
+        target_eng = "cloud" if api_key else ("ollama" if cfg.get("ollama", {}).get("enabled") else "auto")
+        res_llm = model_budget.call_llm_chat(
+            db_path,
+            sys_prompt,
+            user_prompt,
+            target_engine=target_eng,
+            provider=prov,
+            model=mdl if target_eng == "cloud" else str(cfg.get("ollama", {}).get("model") or ""),
+            base_url=b_url if target_eng == "cloud" else str(cfg.get("ollama", {}).get("base_url") or "") or None,
+            api_key=api_key,
+            max_output_tokens=700,
+            timeout_sec=35.0,
+        )
+        if res_llm.get("ok"):
+            usage_after = model_budget.load_usage_stats(db_path)
+            eng_used = str(res_llm.get("engine_used") or target_eng)
+            mdl_used = str(res_llm.get("model_used") or mdl)
+            lbl = f"{prov.upper()} · {mdl_used}" if eng_used == "cloud" else f"本机 Ollama · {mdl_used}"
+            return {
+                "ok": True,
+                "command": "summarize_quote",
+                "action": "summarize_quote",
+                "summary": str(res_llm.get("content") or "").strip(),
+                "model_label": lbl,
+                "cost_cny": float(res_llm.get("cost_cny") or 0.0),
+                "monthly_spend_cny": float(usage_after.get("monthly_cost_cny", 0.0)),
+            }
+        return {
+            "ok": False,
+            "command": "summarize_quote",
+            "action": "summarize_quote",
+            "error": str(res_llm.get("message") or res_llm.get("error") or "调用 AI 总结失败，请检查模型与密钥配置。"),
+        }
 
     if act == "check_budget":
         est_tokens = int(body.get("estimated_tokens", 800) or 800)
@@ -1846,6 +1969,7 @@ def _build_legacy_and_action_parser() -> argparse.ArgumentParser:
             "fetch_provider_models",
             "review_gather",
             "review_synthesize",
+            "summarize_quote",
             "test_ollama",
             "check_budget",
             "reset_usage",
@@ -1977,6 +2101,7 @@ def _build_subcommand_parser() -> argparse.ArgumentParser:
         ("fetch_provider_models", "实时拉取指定云端供应商 /v1/models 或本地 Ollama /api/tags 模型列表。"),
         ("review_gather", "M7-1 智能复盘第一段：本地检索并核验一手证据。"),
         ("review_synthesize", "M7-1 智能复盘第二段：基于已选证据生成结构化复盘。"),
+        ("summarize_quote", "M8.2 单条已核验原文大白话 AI 总结。"),
         ("test_ollama", "测试本地 Ollama 连通性。"),
         ("check_budget", "评估预算守卫（超预算拦截并降级本地离线检索）。"),
         ("preview_file_version", "预览指定文件或历史版本的可读内容（带超长截断保护）。"),
@@ -2174,6 +2299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "fetch_provider_models",
                 "review_gather",
                 "review_synthesize",
+                "summarize_quote",
                 "test_ollama",
                 "check_budget",
                 "reset_usage",

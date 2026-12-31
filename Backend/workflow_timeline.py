@@ -1242,23 +1242,49 @@ def search_activity_events(
     return [{k: v for k, v in c.items() if not k.startswith("_")} for c in candidates[:safe_limit]]
 
 
+_REVIEW_FILLER_RE = re.compile(
+    r"(?:我这两天|这两天|这几天|前两天|最近两天|近两天|这两周|这周|本周|本月|过去一个月|过去|最近|近期|今天|昨天|帮我|给我|请问|查一下|找一下|看一下|整理|复盘|总结|汇总|回顾|梳理|盘点|一下|做关于|关于|做的|的项目|项目|用的|使用|不同|工具|文档|重点|变化|进展|关键|决策|工作|记录|所有|全部|以及|相关|内容|什么|哪些|怎么|如何|里面|其中|之间|的|了|在|和|与|用|做|我|你|他|它)"
+)
+_ACT_WEAK_TERMS: frozenset[str] = frozenset({
+    "ai", "llm", "app", "doc", "docs", "code", "file", "files", "test", "demo", "chat", "note", "notes",
+    "代码", "文件", "对话", "聊天", "笔记", "资料",
+})
+
+
 def _extract_review_terms(query: str) -> tuple[list[str], bool]:
     q = (query or "").strip()
     if not q:
         return [], True
-    raw_tokens = re.findall(r"[A-Za-z0-9_.\-]{2,}|[\u4e00-\u9fff]{2,}", q)
     terms: list[str] = []
     seen_low: set[str] = set()
-    for tok in raw_tokens:
+
+    def _add(tok: str) -> None:
         t = tok.strip()
-        if not t or t in _STOP_TERMS:
-            continue
+        if len(t) < 2 or t in _STOP_TERMS:
+            return
         tl = t.lower()
         if tl not in seen_low:
             seen_low.add(tl)
             terms.append(t)
-    is_broad = (not terms) or (any(h in q for h in _BROAD_REVIEW_HINTS) and len(terms) <= 2)
-    return terms[:12], is_broad
+
+    try:
+        import smart_search as _ss
+        q_low = q.lower()
+        for group in _ss.SYNONYM_GROUPS:
+            if any(g.lower() in q_low for g in group):
+                for alias in group:
+                    _add(alias)
+    except Exception:
+        pass
+
+    cleaned = _REVIEW_FILLER_RE.sub(" ", q)
+    raw_tokens = re.findall(r"[A-Za-z0-9_.\-]{2,}|[\u4e00-\u9fff]{2,}", cleaned)
+    for tok in raw_tokens:
+        _add(tok)
+
+    core = [t for t in terms if t.lower() not in _ACT_WEAK_TERMS]
+    is_broad = (not terms) or ((not core) and any(h in q for h in _BROAD_REVIEW_HINTS))
+    return terms[:16], is_broad
 
 
 def _format_activity_source_label(kind: str, source_app: str) -> str:
@@ -1360,16 +1386,26 @@ def gather_activity_review_evidence(
         haystack = f"{ev_project} {title} {source_app} {domain} {url or ''} {content}".lower()
         match_score = 0.0
         if terms:
+            core_terms = [t for t in terms if t.lower() not in _ACT_WEAK_TERMS]
+            core_hits = 0
             for t in terms:
                 tl = t.lower()
-                if tl in haystack:
-                    match_score += 2.0
-                elif len(t) >= 3 and _CJK_RUN_RE.fullmatch(t):
-                    fz = _cjk_fuzzy_hit(t, haystack)
-                    if fz > 0.0:
-                        match_score += fz * 1.2
-            if not is_broad and match_score <= 0.0:
-                continue
+                hit = (
+                    re.search(rf"(?<![a-z0-9]){re.escape(tl)}(?![a-z0-9])", haystack) is not None
+                    if (tl.isascii() and len(tl) <= 3)
+                    else (tl in haystack)
+                )
+                if hit:
+                    if t in core_terms:
+                        match_score += 3.0
+                        core_hits += 1
+                    else:
+                        match_score += 0.6
+            if not is_broad:
+                if core_terms and core_hits == 0:
+                    continue
+                if match_score <= 0.0:
+                    continue
         else:
             match_score = 1.0
 

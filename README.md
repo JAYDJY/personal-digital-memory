@@ -4,7 +4,7 @@
 > 跨 AI 对话记忆 · 全自动文档版本监听与原版预览 · 浏览器/剪贴板/窗口行为过程记忆 · 证据优先智能复盘 · MCP 只读共享 · 多云加密归档
 
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-000000?logo=apple)
-![Version](https://img.shields.io/badge/Release-v0.8.1%20(M8.1)-2563EB)
+![Version](https://img.shields.io/badge/Release-v0.8.2%20(M8.2)-2563EB)
 ![Stack](https://img.shields.io/badge/Stack-Swift%20AppKit%20%2B%20Python%203.12-0EA5E9)
 ![License](https://img.shields.io/badge/License-MIT-10B981)
 
@@ -20,17 +20,17 @@
 
 ---
 
-## ✨ 核心功能一览（v0.8.1）
+## ✨ 核心功能一览（v0.8.2）
 
 应用采用 **macOS 原生 AppKit（Swift）+ 自包含 Python 3.12 引擎**，内置 Restic `0.20.0` 与 Rclone `1.76.1`，**无需安装 Python、Homebrew 或 Xcode，下载 DMG 拖进「应用程序」即可运行**。
 
 | 模块标签页 | 核心能力 |
 |---|---|
-| **1. 检索时间线** | 毫秒级本地混合检索（词法 + 拼音 + 模糊匹配），按时间线回溯项目演变；平时纯本地秒搜、零云端费用，未命中时可选本地 Ollama 或云端兜底。 |
-| **2. 智能复盘** | **证据先行 → AI 复盘**。支持自定义时间范围与项目，内置多供应商现代模型选择器（DeepSeek / Gemini / OpenAI / Anthropic / 本地 Ollama，支持二级推理档位侧拉选择）、SSE 实时思考流式进度、GitHub 风格渲染预览与 Markdown 源码切换。 |
+| **1. 检索时间线** | 毫秒级本地混合检索（词法 + 拼音 + 模糊匹配），实时转圈计时与「⭐ 推荐 AI 对话 → 文档 → 折叠代码快照」智能分层；原文预览内置 **「✨ AI 总结」+「查看原文」秒切**，支持大白话速览与原文无损核对。 |
+| **2. 智能复盘** | **证据先行 → AI 复盘**。支持全库索引 + 中英同义词 + 可选 DeepSeek 语义提词精准召回一手核验证据，内置多供应商现代模型选择器（支持二级推理档位侧拉选择）、SSE 实时思考流式进度、防抖防反弹分栏与 GitHub 风格渲染预览。 |
 | **3. 文件历史** | 一键勾选监听桌面 / 文稿等目录（macOS 原生 `FSEvents` 递归监听），默认聚焦 13 种常用文档（含 Word/Excel/PPT/WPS/PDF/MD/TXT/CSV）；后台能效核批量快照压缩，零打扰前台；内置 macOS 原生 **QuickLook 原版排版预览**、纯文本对比与一键安全恢复。 |
 | **4. 过程记忆** | 全行为过程串联：只读增量同步 Chrome/Safari/Edge 浏览历史 + 自研 **Chrome Manifest V3 正文剪藏扩展**（自动 5 秒倒计时剪藏 + 知乎/信息流展开与评论精准聚焦）+ 原生剪贴板智能记忆（自动拦截敏感密钥）+ **白名单/黑名单双模式** App 窗口停留记录 + `⌘N` 一键快速手记，按 30 分钟窗口自动聚合成「做事过程工作流」。 |
-| **5. 授权导入** | 显式授权导入跨 AI 对话记录（Codex / Antigravity / 本地 Markdown）及 **微信导出与办公资料只读脱敏导入**（零第三方依赖支持 `pdf/docx/doc/xlsx/pptx/rtf/md/txt/json/csv/html`，自动脱敏手机号/银行卡/API Key），严格遵守“不越权、不静默扫盘”。 |
+| **5. 授权导入** | 显式授权导入跨 AI 对话记录（**Codex / Antigravity / DSH（官方/社区/旧版 CLI，内置 zstd 只读解压）/ Claude Code** + 下拉扩展 **Kimi / 通义千问 / ChatGPT / DeepSeek / 豆包 / Cursor**）及 **微信导出与办公资料只读脱敏导入**，严格遵守“不越权、不静默扫盘”。 |
 | **6. 模型预算** | 统一管理本地 Ollama 与主流云端大模型配置、API Key、月度预算上限与实时消耗统计（云端默认关闭，绝不偷偷联网扣费）。 |
 | **7. MCP 共享** | 内置标准 `stdio` 只读 MCP Server，按逻辑项目白名单细粒度授权给 Claude Desktop / Cursor / Antigravity / Claude Code 等外部 AI 工具，撤权秒级生效。 |
 | **8. 云归档** | 可选三云冷热分层加密归档（原生支持 **夸克网盘国内直连** + **百度网盘开放平台** + **Google Drive**，支持任意勾选三云冗余 3-2-1 异地多活、SVIP 智能择优与跨云容灾取回），严格实行「先云端 SHA-256 校验，再安全释放本地热副本」，支持逐项流式上传进度、电量/断网续传队列与冷数据离线检索。 |
@@ -41,7 +41,7 @@
 
 ### 第一步：下载并安装
 1. **系统要求**：Apple Silicon（M1 / M2 / M3 / M4 / M5，arm64）Mac，macOS 15 / 26 及以上。
-2. 前往本仓库右侧 **[Releases 页面](https://github.com/JAYDJY/personal-digital-memory/releases/latest)**，下载 **`PersonalDigitalMemory-M8.1-arm64.dmg`** 和 `SHA256SUMS.txt`。在下载目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认结果为 `OK`。
+2. 前往本仓库右侧 **[Releases 页面](https://github.com/JAYDJY/personal-digital-memory/releases/latest)**，下载 **`PersonalDigitalMemory-M8.2-arm64.dmg`** 和 `SHA256SUMS.txt`。在下载目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认结果为 `OK`。
 3. 双击打开 DMG，把 **`个人数字记忆.app`** 拖入右侧的 **`Applications`（应用程序）** 文件夹。
 4. 推出磁盘镜像。
 

@@ -956,7 +956,16 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
     }
 
-    public func reviewGather(query: String, days: Int = 30, project: String? = nil, limit: Int = 40) -> ReviewGatherResponse {
+    public func reviewGather(
+        query: String,
+        days: Int = 30,
+        project: String? = nil,
+        limit: Int = 40,
+        targetEngine: String? = nil,
+        provider: String? = nil,
+        model: String? = nil,
+        baseUrl: String? = nil
+    ) -> ReviewGatherResponse {
         var payloadObj: [String: Any] = [
             "query": query,
             "days": days,
@@ -965,6 +974,18 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         if let project, !project.isEmpty, project != "全部项目" {
             payloadObj["project"] = project
         }
+        if let targetEngine, !targetEngine.isEmpty {
+            payloadObj["target_engine"] = targetEngine
+        }
+        if let provider, !provider.isEmpty {
+            payloadObj["provider"] = provider
+        }
+        if let model, !model.isEmpty {
+            payloadObj["model"] = model
+        }
+        if let baseUrl, !baseUrl.isEmpty {
+            payloadObj["base_url"] = baseUrl
+        }
         let payloadString: String
         if let data = try? JSONSerialization.data(withJSONObject: payloadObj),
            let str = String(data: data, encoding: .utf8) {
@@ -972,7 +993,7 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         } else {
             payloadString = "{}"
         }
-        switch runBridgeProcess(extraArgs: ["--action", "review_gather", "--payload", payloadString], timeoutOverride: 25.0) {
+        switch runBridgeProcess(extraArgs: ["--action", "review_gather", "--payload", payloadString], timeoutOverride: 25.0, keyProvider: provider) {
         case .success(let stdout, _):
             do {
                 return try decodeJSON(ReviewGatherResponse.self, from: stdout)
@@ -981,6 +1002,61 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
             }
         case .failure(let message):
             return ReviewGatherResponse(ok: false, query: query, message: message, error: message)
+        }
+    }
+
+    public struct SummarizeQuoteResponse: Decodable {
+        public let ok: Bool
+        public let summary: String?
+        public let modelLabel: String?
+        public let costCny: Double?
+        public let monthlySpendCny: Double?
+        public let error: String?
+
+        enum CodingKeys: String, CodingKey {
+            case ok, summary, error
+            case modelLabel = "model_label"
+            case costCny = "cost_cny"
+            case monthlySpendCny = "monthly_spend_cny"
+        }
+    }
+
+    public func summarizeQuote(
+        quote: String,
+        source: String?,
+        project: String?,
+        timestamp: String?,
+        sourceFile: String?,
+        provider: String,
+        model: String?,
+        baseUrl: String?
+    ) -> SummarizeQuoteResponse {
+        var payloadObj: [String: Any] = [
+            "quote": quote,
+            "provider": provider
+        ]
+        if let source, !source.isEmpty { payloadObj["source"] = source }
+        if let project, !project.isEmpty { payloadObj["project"] = project }
+        if let timestamp, !timestamp.isEmpty { payloadObj["timestamp"] = timestamp }
+        if let sourceFile, !sourceFile.isEmpty { payloadObj["source_file"] = sourceFile }
+        if let model, !model.isEmpty { payloadObj["model"] = model }
+        if let baseUrl, !baseUrl.isEmpty { payloadObj["base_url"] = baseUrl }
+        let payloadString: String
+        if let data = try? JSONSerialization.data(withJSONObject: payloadObj),
+           let str = String(data: data, encoding: .utf8) {
+            payloadString = str
+        } else {
+            payloadString = "{}"
+        }
+        switch runBridgeProcess(extraArgs: ["--action", "summarize_quote", "--payload", payloadString], timeoutOverride: 40.0, keyProvider: provider) {
+        case .success(let stdout, _):
+            do {
+                return try decodeJSON(SummarizeQuoteResponse.self, from: stdout)
+            } catch {
+                return SummarizeQuoteResponse(ok: false, summary: nil, modelLabel: nil, costCny: nil, monthlySpendCny: nil, error: "解析 AI 总结结果失败：\(error.localizedDescription)")
+            }
+        case .failure(let message):
+            return SummarizeQuoteResponse(ok: false, summary: nil, modelLabel: nil, costCny: nil, monthlySpendCny: nil, error: message)
         }
     }
 
@@ -1136,9 +1212,19 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         // 清理通用 PDM_CLOUD_API_KEY，彻底杜绝把 DeepSeek 的 Key 发给其他/自定义服务地址
         env.removeValue(forKey: "PDM_CLOUD_API_KEY")
         if extraArgs.contains("search") {
+            // 普通本地秒搜绝不主动触碰钥匙串防弹窗；仅透传已在内存缓存的密钥，或在显式 AI 深搜（--vector / forceAI）时按需读取已存供应商密钥
             for (prov, key) in KeychainKeyStore.allCachedSessionKeys() where !key.isEmpty {
-                let envKey = "PDM_CLOUD_API_KEY_\(prov.uppercased())"
-                env[envKey] = key
+                env["PDM_CLOUD_API_KEY_\(prov.uppercased())"] = key
+            }
+            if extraArgs.contains("--vector") {
+                for prov in ["deepseek", "openai", "anthropic", "gemini", "openrouter", "custom"] {
+                    if env["PDM_CLOUD_API_KEY_\(prov.uppercased())"] == nil,
+                       KeychainKeyStore.hasKey(forProvider: prov),
+                       let key = KeychainKeyStore.loadKey(forProvider: prov),
+                       !key.isEmpty {
+                        env["PDM_CLOUD_API_KEY_\(prov.uppercased())"] = key
+                    }
+                }
             }
         } else if let kp = keyProvider, !kp.isEmpty {
             if let key = KeychainKeyStore.loadKey(forProvider: kp), !key.isEmpty {

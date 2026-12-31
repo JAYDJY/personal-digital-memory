@@ -61,8 +61,10 @@ class TestM2BridgeProtocol(unittest.TestCase):
             self.assertEqual(cfg["excluded_dirs"], [])
             self.assertFalse(cfg["sources"]["codex"]["enabled"])
             self.assertFalse(cfg["sources"]["antigravity"]["enabled"])
-            self.assertFalse(cfg["sources"]["dsh"]["supported"])
-            self.assertFalse(cfg["sources"]["claude_code"]["supported"])
+            self.assertTrue(cfg["sources"]["dsh"]["supported"])
+            self.assertFalse(cfg["sources"]["dsh"]["enabled"])
+            self.assertTrue(cfg["sources"]["claude_code"]["supported"])
+            self.assertFalse(cfg["sources"]["claude_code"]["enabled"])
 
             # 未授权任何目录时调用 import_sources，绝不扫描
             imp = run_action_cli(db_path, "import_sources")
@@ -127,7 +129,7 @@ class TestM2BridgeProtocol(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 1. 保存配置：仅开启 Codex，授权 auth_dir，排除 excluded_dir（同时尝试开启不支持的 dsh 应被忽略）
+            # 1. 保存配置：开启 Codex 与已支持的 DSH，关闭 Antigravity，授权 auth_dir，排除 excluded_dir
             saved = run_action_cli(
                 db_path,
                 "save_config",
@@ -143,7 +145,7 @@ class TestM2BridgeProtocol(unittest.TestCase):
             )
             self.assertTrue(saved["config"]["sources"]["codex"]["enabled"])
             self.assertFalse(saved["config"]["sources"]["antigravity"]["enabled"])
-            self.assertFalse(saved["config"]["sources"]["dsh"]["enabled"])
+            self.assertTrue(saved["config"]["sources"]["dsh"]["enabled"])
 
             # 2. 首次增量导入：仅入库 Codex 1 条，Antigravity 被跳过，排除目录被排除
             imp1 = run_action_cli(db_path, "import_sources")
