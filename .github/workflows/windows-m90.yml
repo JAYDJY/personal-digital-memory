@@ -2,7 +2,7 @@ name: Windows M9.0
 on:
   push:
     branches: [feature/windows-m9]
-    paths: ['Backend/**', 'Windows/**', 'Scripts/build.sh', '.github/workflows/windows-m90.yml']
+    paths: ['Backend/**', 'Windows/selfcheck.py', 'Windows/build.ps1', 'Scripts/build.sh', '.github/workflows/windows-m90.yml']
 permissions:
   contents: read
 jobs:

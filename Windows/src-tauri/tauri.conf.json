@@ -1,0 +1,9 @@
+{
+  "productName":"个人数字记忆",
+  "version":"2.3.1",
+  "identifier":"io.github.jaydjy.pdm",
+  "build":{"frontendDist":"../dist","beforeBuildCommand":"npm run build","devUrl":"http://localhost:5173"},
+  "app":{"windows":[{"title":"个人数字记忆 · v2.3.1 · M9.1","width":1200,"height":790,"minWidth":860,"minHeight":600}],
+    "security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"}},
+  "bundle":{"active":true,"targets":["nsis"],"icon":["icons/icon.png","icons/icon.ico"],"resources":["engine/"],"windows":{"nsis":{"installMode":"currentUser","languages":["SimpChinese","English"]}}}
+}

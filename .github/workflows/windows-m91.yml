@@ -1,0 +1,34 @@
+name: Windows M9.1
+on:
+  push:
+    branches: [feature/windows-m9]
+    paths: ['Backend/**', 'Windows/**', 'Scripts/build.sh', '.github/workflows/windows-m91.yml']
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: python -m pip install pyinstaller==6.22.3 tzdata==2026.6 pywin32==312
+      - run: python Windows/test_engine.py
+      - run: ./Windows/desktop.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-m91-x64
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            Windows/dist/PDM-M9.1-*.zip
+            Windows/dist/PDM-M9.1-*.exe
+            Windows/dist/SHA256SUMS.txt

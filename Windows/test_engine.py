@@ -1,0 +1,50 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def verify(cmd):
+    with tempfile.TemporaryDirectory(prefix="M91 中文 ") as t:
+        root = Path(t).resolve()
+        docs = root / "示例 文稿"
+        docs.mkdir()
+        (docs / "研究.md").write_text("本周已完成记忆检索优化。", encoding="utf-8")
+        env = dict(os.environ, LOCALAPPDATA=str(root), HOME=str(root))
+        def call(action, **body):
+            data = json.dumps(dict(action=action, **body)).encode()
+            output = subprocess.check_output(cmd, input=data, env=env, timeout=30)
+            obj = json.loads(output)
+            assert "error" not in obj, obj
+            return obj
+        assert call("timeline")["total"] == 0
+        assert "documents" in call("state")["sources"]
+        args = dict(source="documents", path=str(docs))
+        assert call("add", **args)["inserted"] == 1
+        assert call("sync")["inserted"] == 0
+        assert call("timeline")["items"][0]["evidence_valid"]
+        query = dict(query="记忆检索", days=0)
+        items = call("search", **query)["items"]
+        assert items and items[0]["verified"]
+        assert call("review", items=items, mode="offline", **query)["evidence_count"] == 1
+        project = call("state")["projects"][0]
+        assert call("mcp", projects=[project])["enabled"]
+        msg = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}\n'
+        assert "result" in json.loads(subprocess.check_output(cmd+["--mcp"], input=msg, env=env, timeout=15))
+        if os.name == "nt":
+            cfg = dict(mode="offline", provider="deepseek", model="test", localModel="test")
+            call("settings", key="test-only-fictitious", **cfg)
+            assert "deepseek" in call("state")["keys"]
+            assert b"test-only-fictitious" not in next(root.rglob("deepseek.dpapi")).read_bytes()
+            call("settings", forget=True, **cfg)
+            assert not call("state")["keys"]
+        call("remove", **args)
+        assert not call("state")["mcp"]["enabled"]
+        assert not call("search", **query)["items"]
+        print("PASS desktop protocol")
+
+
+if __name__ == "__main__":
+    verify(sys.argv[1:] or [sys.executable, str(Path(__file__).with_name("engine.py"))])

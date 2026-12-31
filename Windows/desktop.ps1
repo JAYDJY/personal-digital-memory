@@ -1,0 +1,41 @@
+$ErrorActionPreference = 'Stop'
+Set-Location (Join-Path $PSScriptRoot '..')
+function Confirm-Step { if ($LASTEXITCODE -ne 0) { throw "Command failed: $LASTEXITCODE" } }
+$modules = (Select-String -Path Scripts/build.sh -Pattern '^for pyfile in (.+); do').Matches.Groups[1].Value.Split(' ')
+$imports = $modules | ForEach-Object { '--hidden-import=' + [IO.Path]::GetFileNameWithoutExtension($_) }
+python -m PyInstaller --clean --noconfirm --onedir --noupx --copy-metadata tzdata --name pdm-engine --paths Backend @imports Windows/engine.py
+Confirm-Step
+Copy-Item dist/pdm-engine Windows/src-tauri/engine -Recurse
+Set-Location Windows
+python test_engine.py src-tauri/engine/pdm-engine.exe
+Confirm-Step
+npm ci --no-audit --no-fund
+Confirm-Step
+npm run tauri -- build --bundles nsis -- --locked
+Confirm-Step
+$release = 'src-tauri/target/release'
+$name = 'PDM-M9.1-Portable-x64'
+New-Item -ItemType Directory -Path "dist/$name" | Out-Null
+Copy-Item "$release/pdm-desktop.exe",../LICENSE,Desktop.txt "dist/$name/"
+Copy-Item src-tauri/engine "dist/$name/" -Recurse
+Copy-Item "$release/bundle/nsis/*setup.exe" dist/PDM-M9.1-Setup-x64.exe
+Compress-Archive "dist/$name" "dist/$name.zip"
+$test = Join-Path ([IO.Path]::GetTempPath()) ("PDM 桌面 " + [guid]::NewGuid())
+Expand-Archive "dist/$name.zip" -DestinationPath $test
+python test_engine.py "$test/$name/engine/pdm-engine.exe"
+Confirm-Step
+$proc = Start-Process "$test/$name/pdm-desktop.exe" -PassThru
+try {
+    for ($i=0; $i -lt 30; $i++) {
+        Start-Sleep 1
+        $proc.Refresh()
+        if ($proc.HasExited) { throw 'App stopped before GUI launched' }
+        if ($proc.MainWindowTitle -like '*M9.1*') { break }
+    }
+    if ($proc.MainWindowTitle -notlike '*M9.1*') { throw 'Window not found' }
+    Write-Output $proc.MainWindowTitle
+} finally {
+    if (!$proc.HasExited) { Stop-Process -Id $proc.Id }
+}
+$lines = Get-FileHash "dist/$name.zip",dist/PDM-M9.1-Setup-x64.exe | ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + (Split-Path $_.Path -Leaf) }
+($lines -join "`n") + "`n" | Set-Content dist/SHA256SUMS.txt -Encoding ascii -NoNewline

@@ -1,0 +1,9 @@
+{
+  "name":"pdm-windows",
+  "private":true,
+  "version":"2.3.1",
+  "type":"module",
+  "scripts":{"dev":"vite","build":"tsc --noEmit && vite build","tauri":"tauri"},
+  "dependencies":{"@tauri-apps/api":"^2","react":"^19","react-dom":"^19","lucide-react":"^0.577.0","react-markdown":"^10"},
+  "devDependencies":{"@tauri-apps/cli":"^2","vite":"^7","typescript":"^5","@types/react":"^19","@types/react-dom":"^19"}
+}
