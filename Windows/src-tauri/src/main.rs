@@ -66,10 +66,17 @@ fn show(app: &tauri::AppHandle) {
     }
 }
 
+#[tauri::command]
+fn ready(window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .set_title("个人数字记忆 · v2.3.1 · M9.1")
+        .map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .invoke_handler(tauri::generate_handler![request, choose])
+        .invoke_handler(tauri::generate_handler![request, choose, ready])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "打开个人数字记忆", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;

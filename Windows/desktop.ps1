@@ -5,7 +5,8 @@ $modules = (Select-String -Path Scripts/build.sh -Pattern '^for pyfile in (.+); 
 $imports = $modules | ForEach-Object { '--hidden-import=' + [IO.Path]::GetFileNameWithoutExtension($_) }
 python -m PyInstaller --clean --noconfirm --onedir --noupx --copy-metadata tzdata --name pdm-engine --paths Backend @imports Windows/engine.py
 Confirm-Step
-Copy-Item dist/pdm-engine Windows/src-tauri/engine -Recurse
+New-Item -ItemType Directory -Force Windows/src-tauri/engine | Out-Null
+Copy-Item dist/pdm-engine/* Windows/src-tauri/engine -Recurse -Force
 Set-Location Windows
 python test_engine.py src-tauri/engine/pdm-engine.exe
 Confirm-Step
@@ -24,7 +25,8 @@ $test = Join-Path ([IO.Path]::GetTempPath()) ("PDM 桌面 " + [guid]::NewGuid())
 Expand-Archive "dist/$name.zip" -DestinationPath $test
 python test_engine.py "$test/$name/engine/pdm-engine.exe"
 Confirm-Step
-$proc = Start-Process "$test/$name/pdm-desktop.exe" -PassThru
+function Test-Desktop([string]$Folder) {
+$proc = Start-Process "$Folder/pdm-desktop.exe" -PassThru
 try {
     for ($i=0; $i -lt 30; $i++) {
         Start-Sleep 1
@@ -35,7 +37,16 @@ try {
     if ($proc.MainWindowTitle -notlike '*M9.1*') { throw 'Window not found' }
     Write-Output $proc.MainWindowTitle
 } finally {
-    if (!$proc.HasExited) { Stop-Process -Id $proc.Id }
+    if (!$proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit() }
+}
+}
+# Install only on the disposable Actions runner.
+if ($env:GITHUB_ACTIONS -eq "true") {
+    Test-Desktop "$test/$name"
+    $installed = Join-Path $env:RUNNER_TEMP ("Installed-" + [guid]::NewGuid())
+    $setup = Start-Process "dist/PDM-M9.1-Setup-x64.exe" -ArgumentList "/S /D=$installed" -PassThru -Wait
+    if ($setup.ExitCode -ne 0) { throw "Setup failed" }
+    Test-Desktop $installed
 }
 $lines = Get-FileHash "dist/$name.zip",dist/PDM-M9.1-Setup-x64.exe | ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + (Split-Path $_.Path -Leaf) }
 ($lines -join "`n") + "`n" | Set-Content dist/SHA256SUMS.txt -Encoding ascii -NoNewline

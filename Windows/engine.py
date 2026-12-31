@@ -50,7 +50,7 @@ def dispatch(db, req):
     if action == "state":
         return dict(sources={k: v["directories"] for k, v in sources["sources"].items()
                              if k in SOURCES and v.get("supported")},
-                    model=config, providers=model_budget.list_provider_presets()["providers"],
+                    model=config, providers=[p for p in model_budget.list_provider_presets()["providers"] if p["id"] != "custom"],
                     mcp=collector.load_mcp_config(db), projects=bridge._collect_available_projects(db),
                     command=sys.executable, root=str(db.parent),
                     keys=[p for p in model_budget.CLOUD_PROVIDER_PRESETS if (db.parent / (p+".dpapi")).exists()])
@@ -111,7 +111,7 @@ def dispatch(db, req):
         if mode != req["mode"]:
             raise ValueError("模型设置已变化，请刷新")
         cloud = config["cloud"]
-        if mode == "cloud" and not req.get("confirmed"):
+        if mode == "cloud" and (not req.get("confirmed") or req.get("provider") != cloud["provider"]):
             raise ValueError("需要确认发送到云端")
         return smart_review.synthesize_review(
             db, req["query"], req["items"], days=req["days"],

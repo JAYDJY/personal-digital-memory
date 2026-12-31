@@ -28,7 +28,8 @@ def verify(cmd):
         query = dict(query="记忆检索", days=0)
         items = call("search", **query)["items"]
         assert items and items[0]["verified"]
-        assert call("review", items=items, mode="offline", **query)["evidence_count"] == 1
+        assert call("review", items=[{"evidence_id": items[0]["evidence_id"]}], mode="offline", **query)["evidence_count"] == 1
+        assert "test-only-fictitious" not in json.dumps(call("state"))
         project = call("state")["projects"][0]
         assert call("mcp", projects=[project])["enabled"]
         msg = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}\n'
