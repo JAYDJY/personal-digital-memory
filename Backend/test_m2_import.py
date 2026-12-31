@@ -460,10 +460,9 @@ class TestM2MultiSourceImport(unittest.TestCase):
             )
 
             # 1. 篡改 Codex rollout 中某条消息 1 个字
-            orig_rollout = rollout_file.read_text(encoding="utf-8")
-            rollout_file.write_text(
-                orig_rollout.replace("星露谷物语春季种植计划虚构记录", "星露谷物语冬季种植计划虚构记录"),
-                encoding="utf-8",
+            orig_rollout = rollout_file.read_bytes().decode("utf-8")
+            rollout_file.write_bytes(
+                orig_rollout.replace("星露谷物语春季种植计划虚构记录", "星露谷物语冬季种植计划虚构记录").encode("utf-8"),
             )
             res_tampered_codex = run_bridge_cli(["search", "--db", str(db_path), "--query", "星露谷物语"])
             self.assertEqual(res_tampered_codex["status"], "UNKNOWN")
@@ -476,10 +475,9 @@ class TestM2MultiSourceImport(unittest.TestCase):
             self.assertTrue(res_valid_codex["evidence_valid"])
 
             # 2. 篡改 Antigravity Markdown 第一节（UTF-8 等字节替换：一 -> 九，保证第二节字节偏移不变）
-            orig_md = ag_md.read_text(encoding="utf-8")
-            ag_md.write_text(
-                orig_md.replace("土卫六毕设架构草案虚构笔记第一段", "土卫六毕设架构草案虚构笔记第九段"),
-                encoding="utf-8",
+            orig_md = ag_md.read_bytes().decode("utf-8")
+            ag_md.write_bytes(
+                orig_md.replace("土卫六毕设架构草案虚构笔记第一段", "土卫六毕设架构草案虚构笔记第九段").encode("utf-8"),
             )
             res_tampered_md = run_bridge_cli(["search", "--db", str(db_path), "--query", "土卫六毕设架构草案"])
             self.assertEqual(res_tampered_md["status"], "UNKNOWN")

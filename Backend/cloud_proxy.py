@@ -294,6 +294,9 @@ def ensure_proxy(
     确保指向 remote_spec 的本地元数据缓存代理正在运行。
     成功返回 `rest:http://127.0.0.1:<port>/`，失败返回 None（调用方可回退 rclone:stdio）。
     """
+    # Unix PID probes and termination are unsafe on Windows.
+    if os.name == "nt":
+        return None
     sp = _state_file(repo_root)
     if sp.is_file():
         try:

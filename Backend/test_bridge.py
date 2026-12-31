@@ -131,7 +131,7 @@ class TestBridgeEndToEnd(unittest.TestCase):
             self.assertEqual(init_res["status"], "FOUND")
 
             # 等长篡改 Codex:1 ("Brotato" -> "BrotatX") 和 Codex:2 ("Slay the Spire" -> "Slay the SpirX")
-            original = jsonl_path.read_text(encoding="utf-8")
+            original = jsonl_path.read_bytes().decode("utf-8")
             tampered = original.replace(
                 '{"source": "Codex", "id": "1", "text": "Brotato"}',
                 '{"source": "Codex", "id": "1", "text": "BrotatX"}',
@@ -140,7 +140,7 @@ class TestBridgeEndToEnd(unittest.TestCase):
                 '{"source": "Codex", "id": "2", "text": "Slay the SpirX"}',
             )
             self.assertNotEqual(original, tampered)
-            jsonl_path.write_text(tampered, encoding="utf-8")
+            jsonl_path.write_bytes(tampered.encode("utf-8"))
 
             # 1. 查询 Codex:2 -> 证据失效，拒绝引用
             res_sts = run_cli(db_path, "杀戮尖塔")

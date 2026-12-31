@@ -54,3 +54,19 @@ class PlatformTest(unittest.TestCase):
     def test_no_alternate_streams(self):
         with self.assertRaises(PermissionError):
             ps.windows_source_fd(Path.cwd() / "file:stream")
+
+    @unittest.skipUnless(os.name == "nt", "Windows cloud safety")
+    def test_cloud_guards(self):
+        import baidu_netdisk
+        import cloud_proxy
+        import quark_netdisk
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            auth = root / "auth.json"
+            for save in (baidu_netdisk.save_oauth_credentials, quark_netdisk.save_auth_credentials):
+                with self.assertRaises(NotImplementedError):
+                    save(auth, {})
+            self.assertIsNone(cloud_proxy.ensure_proxy("rclone", "remote", root))
+            self.assertIsNone(baidu_netdisk.ensure_baidu_proxy(auth, "remote", root))
+            self.assertIsNone(quark_netdisk.ensure_quark_proxy(auth, "remote", root))
+            self.assertEqual(list(root.iterdir()), [])

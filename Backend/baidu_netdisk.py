@@ -112,6 +112,8 @@ def load_oauth_credentials(oauth_path: Path) -> dict[str, Any]:
 
 def save_oauth_credentials(oauth_path: Path, data: dict[str, Any]) -> dict[str, Any]:
     """原子保存百度网盘 OAuth 凭据文件并强制设置 0600 权限。"""
+    if os.name == "nt":
+        raise NotImplementedError("Windows 凭据保护尚未启用，拒绝明文保存")
     current = load_oauth_credentials(oauth_path)
     for k in (
         "app_id",
@@ -1172,6 +1174,9 @@ def ensure_baidu_proxy(
     wait_seconds: float = 8.0,
 ) -> str | None:
     """确保指向百度网盘远端目录的本机 Restic REST 适配代理正在运行，返回 `rest:http://127.0.0.1:<port>/`。"""
+    # Unix PID probes and termination are unsafe on Windows.
+    if os.name == "nt":
+        return None
     sp = _baidu_state_file(repo_root)
     norm_root = "/" + remote_root.strip("/")
     repo_root.mkdir(parents=True, exist_ok=True)

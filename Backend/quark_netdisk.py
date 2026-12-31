@@ -185,6 +185,8 @@ def load_auth_credentials(auth_path: Path) -> dict[str, Any]:
 
 def save_auth_credentials(auth_path: Path, updates: dict[str, Any]) -> dict[str, Any]:
     """原子写入夸克网盘凭据文件并强制 0600 权限（仅当前用户可读）。"""
+    if os.name == "nt":
+        raise NotImplementedError("Windows 凭据保护尚未启用，拒绝明文保存")
     current = load_auth_credentials(auth_path)
     for k, v in updates.items():
         if v is not None:
@@ -1339,6 +1341,9 @@ def ensure_quark_proxy(
     wait_seconds: float = 8.0,
 ) -> str | None:
     """确保指向夸克网盘远端目录的本机 Restic REST 适配代理正在运行，返回 `rest:http://127.0.0.1:<port>/`。"""
+    # Unix PID probes and termination are unsafe on Windows.
+    if os.name == "nt":
+        return None
     sp = _quark_state_file(repo_root)
     norm_root = normalize_quark_remote_path(remote_root)
     repo_root.mkdir(parents=True, exist_ok=True)
