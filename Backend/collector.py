@@ -862,7 +862,10 @@ EXPORTS = {"wechat", "documents"}
 def _lexical_path(path):
     # macOS 系统提供的 /tmp、/var 映射允许使用，用户路径中的链接不跟随。
     path = Path(os.path.abspath(os.path.expanduser(path)))
-    if os.name != "nt" and len(path.parts) > 1 and path.parts[1] in ("var", "tmp"):
+    if os.name == "nt":
+        from platform_support import expand_windows_alias
+        return expand_windows_alias(path)
+    if len(path.parts) > 1 and path.parts[1] in ("var", "tmp"):
         path = Path("/", path.parts[1]).resolve().joinpath(*path.parts[2:])
     return path
 

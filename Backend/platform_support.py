@@ -75,3 +75,20 @@ def windows_source_fd(path):
     except BaseException:
         os.close(fd)
         raise
+
+
+def expand_windows_alias(path):
+    """Expand 8.3 spellings without resolving symlinks or junctions."""
+    if "~" not in str(path):
+        return path
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    get_long = ct.windll.kernel32.GetLongPathNameW
+    get_long.argtypes = (wt.LPCWSTR, wt.LPWSTR, wt.DWORD)
+    get_long.restype = wt.DWORD
+    buf = ct.create_unicode_buffer(32768)
+    length = get_long(str(path), buf, len(buf))
+    if not 0 < length < len(buf):
+        raise PermissionError("无法核对来源长路径")
+    return Path(buf.value)

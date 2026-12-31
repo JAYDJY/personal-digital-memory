@@ -29,6 +29,13 @@ class PlatformTest(unittest.TestCase):
             with ps.exclusive_lock(path):
                 self.assertTrue(path.exists())
 
+    def test_regular_source_in_system_temp(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "原文.txt"
+            path.write_bytes(b"test")
+            with collector._open_checked(path) as source:
+                self.assertEqual(source.read(), b"test")
+
     def test_links_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

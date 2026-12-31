@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -59,7 +60,7 @@ def run_bridge_cli(args: list[str], stdin_text: str | None = None) -> dict[str, 
 
 
 def _count_db_rows(db_path: Path) -> tuple[int, int]:
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn:
         ev_cnt = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         cur_cnt = conn.execute("SELECT COUNT(*) FROM file_cursors").fetchone()[0]
     return int(ev_cnt), int(cur_cnt)
