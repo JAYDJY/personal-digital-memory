@@ -35,10 +35,12 @@ def verify(cmd):
         msg = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}\n'
         assert "result" in json.loads(subprocess.check_output(cmd+["--mcp"], input=msg, env=env, timeout=15))
         if os.name == "nt":
-            cfg = dict(mode="offline", provider="deepseek", model="test", localModel="test")
+            cfg = dict(mode="cloud", provider="deepseek", model="test", localModel="test")
             call("settings", key="test-only-fictitious", **cfg)
             assert "deepseek" in call("state")["keys"]
             assert b"test-only-fictitious" not in next(root.rglob("deepseek.dpapi")).read_bytes()
+            assert "test-only-fictitious" not in json.dumps(call("state"))
+            cfg["mode"] = "offline"
             call("settings", forget=True, **cfg)
             assert not call("state")["keys"]
         call("remove", **args)
@@ -54,6 +56,10 @@ def verify(cmd):
         assert call("review", mode="offline", items=evidence, **query)["evidence_count"] == 1
         call("activity", op="delete", id=note["event_id"])
         assert call("review", mode="offline", items=evidence, **query)["evidence_count"] == 0
+        assert call("autoSync",enabled=True)["enabled"]
+        assert call("clearIndex", source="all",confirm=True)["deleted_count"] == 1
+        assert not call("state")["autoSync"]
+        assert (docs / "研究.md").read_text(encoding="utf-8") == "本周已完成记忆检索优化。"
         print("PASS desktop protocol, activity and evidence revocation")
 
 

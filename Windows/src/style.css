@@ -473,6 +473,7 @@ aside {
   scrollbar-width: thin;
 }
 aside button {
+  color: var(--muted);
   background: transparent;
   border-color: transparent;
   flex-shrink: 0;

@@ -37,6 +37,30 @@ def test_local():
         assert Path(output["restored_path"]).read_text()=="first"
         assert file.read_text()=="second revision"
         assert call("list_cloud_archives")["queued_count"]==0
+        if os.name == "nt":
+            import threading
+            import time
+            stop = threading.Event()
+            thread = threading.Thread(target=storage_win.run, args=(db, stop), daemon=True)
+            thread.start()
+            try:
+                time.sleep(7)
+                file.write_text("background notify test", encoding="utf-8")
+                for attempt in range(25):
+                    time.sleep(1)
+                    if len(call("list_file_versions",file_path=str(file))["versions"]) == 3:
+                        break
+                else:
+                    raise AssertionError("No automatic snapshot within 25 seconds")
+                call("watch",enabled=False)
+                file.write_text("disabled", encoding="utf-8")
+                time.sleep(5)
+                assert len(call("list_file_versions",file_path=str(file))["versions"]) == 3
+                print("PASS Windows notification, subsequent write and disable")
+            finally:
+                stop.set()
+                thread.join(timeout=10)
+                assert not thread.is_alive()
         print("PASS desktop local versioning")
 
 if __name__ == "__main__":

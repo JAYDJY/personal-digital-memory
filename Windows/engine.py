@@ -44,7 +44,7 @@ def settings(db):
 
 def dispatch(db, req):
     db = Path(db)
-    if req.get("action") in ("autoSync","add","remove","sync"):
+    if req.get("action") in ("autoSync","add","remove","sync","clearIndex"):
         db.parent.mkdir(exist_ok=True, parents=True)
         with platform_support.exclusive_lock(db.parent / "sources.lock"):
             return _dispatch(db, req)
@@ -56,6 +56,12 @@ def _dispatch(db, req):
         collector.save_sources_config(db, collector.default_sources_config())
     action = req["action"]
     marker = db.parent / "sync.enabled"
+    if action == "clearIndex":
+        if req.get("confirm") is not True or req.get("source") not in (*SOURCES, "all"):
+            raise ValueError("请确认清理范围")
+        marker.unlink(missing_ok=True)
+        collector.save_mcp_config(db, collector.default_mcp_config())
+        return collector.clear_records(db, req["source"])
     if action == "autoSync":
         if req["enabled"] is True:
             marker.touch()
@@ -128,7 +134,7 @@ def _dispatch(db, req):
             raise ValueError("未知模式")
         provider = req["provider"]
         preset = model_budget.CLOUD_PROVIDER_PRESETS[provider]
-        if req.get("forget") or req.get("key"):
+        if req.get("forget") or (mode == "cloud" and req.get("key")):
             credential(db, provider, "" if req.get("forget") else req["key"].strip())
         saved = (db.parent / (provider + ".dpapi")).exists()
         if mode == "cloud" and not saved:

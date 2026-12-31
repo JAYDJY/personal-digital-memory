@@ -406,6 +406,15 @@ function App() {
       H(false);
     });
   }
+  function clearIndex(scope:string){
+    const name=scope==="all"?"全部来源":labels[scope];
+    if(!window.confirm("确认清理「"+name+"」的导入索引？自动同步和 MCP 共享将关闭，原文件、目录授权、文件快照和过程记忆保留。"))return;
+    run("清理索引",async()=>{
+      const result=await api("clearIndex",{source:scope,confirm:true});
+      await refresh();
+      N(result.message);
+    });
+  }
   function sync(action: string, fields = {}) {
     run("同步授权目录", async () => {
       const result = await api(action, fields);
@@ -1061,6 +1070,14 @@ function App() {
                 撤销授权会隐藏相应记录，并关闭 MCP
                 共享。原件和已有索引不会删除。
               </p>
+              <details className="box">
+                <summary>清理导入索引</summary>
+                <p>清理会关闭自动同步和 MCP 共享。之后手动同步可重新导入已授权目录。</p>
+                <div className="row wrap">
+                  <button onClick={()=>clearIndex(source)}>清理 {labels[source]} 索引</button>
+                  <button onClick={()=>clearIndex("all")}>清理全部导入索引</button>
+                </div>
+              </details>
               <p>数据库位置　{s.root}</p>
             </>
           )}
