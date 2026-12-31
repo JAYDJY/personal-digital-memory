@@ -33,7 +33,7 @@ import json
 from bundled_tools import tool_candidates
 import os
 from pathlib import Path
-import pwd
+from platform_support import windows_power_status
 import re
 import secrets
 import shutil
@@ -453,8 +453,9 @@ class GDriveRcloneAdapter(CloudStorageAdapter):
         env = dict(base_env)
         if not env.get("RCLONE_CONFIG"):
             home_cfg = Path.home() / ".config" / "rclone" / "rclone.conf"
-            if not home_cfg.is_file():
+            if os.name != "nt" and not home_cfg.is_file():
                 try:
+                    import pwd
                     real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
                     real_cfg = real_home / ".config" / "rclone" / "rclone.conf"
                     if real_cfg.is_file():
@@ -1214,6 +1215,9 @@ def get_power_status(
 
     if pmset_output is not None:
         return parse_pmset_batt_output(pmset_output, source="mock")
+
+    if os.name == "nt":
+        return windows_power_status()
 
     try:
         proc = subprocess.run(

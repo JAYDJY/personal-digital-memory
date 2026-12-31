@@ -22,7 +22,7 @@ import atexit
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.utils import formatdate
-import fcntl
+from platform_support import data_directory, exclusive_lock
 import tempfile
 from contextlib import contextmanager
 import hashlib
@@ -94,7 +94,7 @@ def resolve_auth_file(repo_root: Path | None = None, db_path: Path | None = None
         if cand.is_file() or rr.name == "version_repo":
             return cand
         return rr / "quark_auth.json"
-    return Path.home() / "Library" / "Application Support" / "个人数字记忆" / "quark_auth.json"
+    return data_directory() / "quark_auth.json"
 
 
 def _normalize_cookie_string(raw_cookie: str) -> str:
@@ -214,8 +214,7 @@ def save_auth_credentials(auth_path: Path, updates: dict[str, Any]) -> dict[str,
 @contextmanager
 def _auth_lock(path):
     path.parent.mkdir(parents=True,exist_ok=True)
-    with open(path.with_suffix(".lock"),"a+") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+    with exclusive_lock(path.with_suffix(".lock")):
         yield
 
 
@@ -1344,8 +1343,7 @@ def ensure_quark_proxy(
     norm_root = normalize_quark_remote_path(remote_root)
     repo_root.mkdir(parents=True, exist_ok=True)
     lock_path = repo_root / ".quark_proxy.lock"
-    with open(lock_path, "a+") as lock_f:
-        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    with exclusive_lock(lock_path):
         if sp.is_file():
             try:
                 data = json.loads(sp.read_text(encoding="utf-8"))

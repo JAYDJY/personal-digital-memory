@@ -9,7 +9,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
            !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return v.trimmingCharacters(in: .whitespacesAndNewlines) + " · " + (Bundle.main.infoDictionary?["PDMMilestone"] as? String ?? "")
         }
-        return "2.2.0 · M8.4"
+        return "2.3.0 · M9.0"
     }
 
     private var config: BridgeConfig

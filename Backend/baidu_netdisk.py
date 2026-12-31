@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import atexit
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import fcntl
+from platform_support import data_directory, exclusive_lock
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -82,7 +82,7 @@ def resolve_oauth_file(repo_root: Path | None = None, db_path: Path | None = Non
         if cand.is_file() or rr.name == "version_repo":
             return cand
         return rr / "baidu_oauth.json"
-    return Path.home() / "Library" / "Application Support" / "个人数字记忆" / "baidu_oauth.json"
+    return data_directory() / "baidu_oauth.json"
 
 
 def load_oauth_credentials(oauth_path: Path) -> dict[str, Any]:
@@ -1176,8 +1176,7 @@ def ensure_baidu_proxy(
     norm_root = "/" + remote_root.strip("/")
     repo_root.mkdir(parents=True, exist_ok=True)
     lock_path = repo_root / ".baidu_proxy.lock"
-    with open(lock_path, "a+") as lock_f:
-        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    with exclusive_lock(lock_path):
         if sp.is_file():
             try:
                 data = json.loads(sp.read_text(encoding="utf-8"))

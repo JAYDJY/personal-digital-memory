@@ -862,7 +862,7 @@ EXPORTS = {"wechat", "documents"}
 def _lexical_path(path):
     # macOS 系统提供的 /tmp、/var 映射允许使用，用户路径中的链接不跟随。
     path = Path(os.path.abspath(os.path.expanduser(path)))
-    if len(path.parts) > 1 and path.parts[1] in ("var", "tmp"):
+    if os.name != "nt" and len(path.parts) > 1 and path.parts[1] in ("var", "tmp"):
         path = Path("/", path.parts[1]).resolve().joinpath(*path.parts[2:])
     return path
 
@@ -887,15 +887,19 @@ def _allowed(config, source, path):
 @contextmanager
 def _open_checked(path):
     path = _lexical_path(path)
-    base = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        for part in path.parts[1:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+    if os.name == "nt":
+        from platform_support import windows_source_fd
+        fd = windows_source_fd(path)
+    else:
+        base = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in path.parts[1:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+                os.close(base)
+                base = child
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=base)
+        finally:
             os.close(base)
-            base = child
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=base)
-    finally:
-        os.close(base)
     with os.fdopen(fd, "rb") as f:
         before = os.fstat(fd)
         if not statmod.S_ISREG(before.st_mode) or path.resolve() != path or not os.path.samestat(before,path.stat()):
