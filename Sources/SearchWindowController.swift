@@ -25,16 +25,17 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private var timelineRequestSeq: Int = 0
     private var activityRequestSeq: Int = 0
 
-    // Top Navigation
+    // Top Navigation（M8.3 精简为 5 个高频核心工作台 + 右上角独立设置中心入口）
     private let modeSegmented = NSSegmentedControl(
-        labels: ["检索时间线", "智能复盘", "文件历史", "过程记忆", "授权导入", "模型预算", "MCP 共享", "云归档"],
+        labels: ["检索时间线", "智能复盘", "文件历史", "过程记忆", "云归档"],
         trackingMode: .selectOne,
         target: nil,
         action: nil
     )
     private let modeBadge = NSTextField(labelWithString: "")
+    private let settingsButton = NSButton(title: "⚙️ 设置", target: nil, action: nil)
 
-    // Eight Main Tabs
+    // Five Main Tabs + Standalone Settings Window
     private let searchTabContainer = NSView()
     public let smartReviewView: SmartReviewView
     public let fileHistoryView: FileHistoryView
@@ -43,6 +44,34 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private let modelBudgetSettingsView: ModelBudgetSettingsView
     private let mcpSettingsView: MCPSettingsView
     public let cloudArchiveView: CloudArchiveView
+    private lazy var settingsWindowController: SettingsWindowController = {
+        let ctrl = SettingsWindowController(
+            bridgeConfig: config,
+            importSettingsView: importSettingsView,
+            modelBudgetSettingsView: modelBudgetSettingsView,
+            mcpSettingsView: mcpSettingsView
+        )
+        ctrl.onShowResourcePillChanged = { [weak self] visible in
+            self?.resourceMonitorPill?.isHidden = !visible
+        }
+        ctrl.onShowBottomTimelineChanged = { [weak self] visible in
+            self?.timelineBox.isHidden = !visible
+            self?.window?.contentView?.layoutSubtreeIfNeeded()
+        }
+        ctrl.onOpenEvidenceDir = { [weak self] in
+            self?.revealEvidenceDirectory()
+        }
+        ctrl.onOpenPathConfig = { [weak self] in
+            self?.openBridgeSettings()
+        }
+        ctrl.onCloudPolicyChanged = { [weak self] autoVerify, allowSkip in
+            self?.cloudArchiveView.applyPolicyFromSettings(
+                autoVerify: autoVerify,
+                allowUnverifiedRelease: allowSkip
+            )
+        }
+        return ctrl
+    }()
     private var tabHostConstraints: [Int: [NSLayoutConstraint]] = [:]
 
     // M7-3 原生行为监听、快速手记弹窗与 Chrome 扩展本机接收端
@@ -314,24 +343,25 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         quickNotePanel.showPanel(defaultProject: proj)
     }
 
+    public func openSettings(section: SettingsWindowController.Section = .general) {
+        settingsWindowController.showSection(section)
+    }
+
     public func openImportSettings() {
-        showAndFocus()
-        switchTab(index: 4)
+        openSettings(section: .sources)
     }
 
     public func openModelBudgetSettings() {
-        showAndFocus()
-        switchTab(index: 5)
+        openSettings(section: .models)
     }
 
     public func openMCPSettings() {
-        showAndFocus()
-        switchTab(index: 6)
+        openSettings(section: .mcp)
     }
 
     public func openCloudArchive() {
         showAndFocus()
-        switchTab(index: 7)
+        switchTab(index: 4)
     }
 
     /// 供自动化 UI 回归自测切换标签页
@@ -477,6 +507,17 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         modeBadge.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.14)
         modeBadge.textColor = .systemGreen
 
+        settingsButton.bezelStyle = .rounded
+        settingsButton.controlSize = .small
+        settingsButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        settingsButton.keyEquivalent = ","
+        settingsButton.keyEquivalentModifierMask = [.command]
+        settingsButton.toolTip = "打开独立设置中心（⌘,）：来源授权、模型预算、云归档策略、MCP 共享与系统权限"
+        settingsButton.target = self
+        settingsButton.action = #selector(handleOpenSettingsClicked)
+        settingsButton.setContentHuggingPriority(.required, for: .horizontal)
+        settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
@@ -484,19 +525,25 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         headerRow.addArrangedSubview(modeSegmented)
         headerRow.addArrangedSubview(headerSpacer)
         headerRow.addArrangedSubview(modeBadge)
+        headerRow.addArrangedSubview(settingsButton)
         rootStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        // 2. Main content host (8 Tabs)
+        // 应用已保存的通用显示偏好
+        if let showPill = UserDefaults.standard.object(forKey: "PDMShowResourcePill") as? Bool {
+            resourceMonitorPill?.isHidden = !showPill
+        }
+
+        // 2. Main content host (5 Core Workspace Tabs; 设置类视图已统一收拢至独立设置窗口)
         setupSearchTab()
+        if let showTimeline = UserDefaults.standard.object(forKey: "PDMShowBottomTimeline") as? Bool {
+            timelineBox.isHidden = !showTimeline
+        }
         let allTabs: [NSView] = [
             searchTabContainer,
             smartReviewView,
             fileHistoryView,
             activityTimelineView,
-            importSettingsView,
-            modelBudgetSettingsView,
-            mcpSettingsView,
             cloudArchiveView
         ]
         rootStack.detachesHiddenViews = true
@@ -1081,30 +1128,33 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         }
     }
 
+    @objc private func handleOpenSettingsClicked() {
+        openSettings(section: .general)
+    }
+
     private func switchTab(index: Int) {
-        modeSegmented.selectedSegment = index
+        // 兼容旧版 8 标签索引（5/6/7）
+        let mappedIndex = (index == 7) ? 4 : min(max(0, index), 4)
+        modeSegmented.selectedSegment = mappedIndex
         let allTabs: [NSView] = [
             searchTabContainer,
             smartReviewView,
             fileHistoryView,
             activityTimelineView,
-            importSettingsView,
-            modelBudgetSettingsView,
-            mcpSettingsView,
             cloudArchiveView
         ]
         for (i, tabView) in allTabs.enumerated() {
-            let active = (i == index)
+            let active = (i == mappedIndex)
             if !active, let cs = tabHostConstraints[i] {
                 NSLayoutConstraint.deactivate(cs)
             }
             tabView.isHidden = !active
         }
-        if let cs = tabHostConstraints[index] {
+        if let cs = tabHostConstraints[mappedIndex] {
             NSLayoutConstraint.activate(cs)
         }
 
-        switch index {
+        switch mappedIndex {
         case 0:
             refreshTimelineAndProjects()
             window?.makeFirstResponder(searchField)
@@ -1115,12 +1165,6 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         case 3:
             reloadActivityTimeline()
         case 4:
-            importSettingsView.reloadFromBackend()
-        case 5:
-            modelBudgetSettingsView.reloadFromBackend()
-        case 6:
-            mcpSettingsView.reloadFromBackend()
-        case 7:
             cloudArchiveView.reloadFromBackend()
         default:
             break

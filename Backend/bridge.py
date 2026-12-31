@@ -1753,6 +1753,7 @@ def run_action(
         res = cloud_archive.release_local_hot_copy(
             db_path,
             vid,
+            skip_verify=bool(body.get("skip_verify", False)),
             restic_bin=body.get("restic_bin") if isinstance(body.get("restic_bin"), str) else None,
             rclone_bin=body.get("rclone_bin") if isinstance(body.get("rclone_bin"), str) else None,
         )

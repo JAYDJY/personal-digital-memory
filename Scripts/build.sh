@@ -95,13 +95,13 @@ mkdir -p "$STAGE"
 mv "$APP_BUNDLE" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp "$ROOT_DIR/Docs/INSTALL.md" "$STAGE/安装说明.txt"
-hdiutil create -volname "个人数字记忆" -srcfolder "$STAGE" -format UDZO -ov "$DIST_DIR/个人数字记忆-M8.2-arm64.dmg"
+hdiutil create -volname "个人数字记忆" -srcfolder "$STAGE" -format UDZO -ov "$DIST_DIR/个人数字记忆-M8.3-arm64.dmg"
 rm -rf "$STAGE"
 
-echo "==> 打包完整 M8.2 源码压缩包（Swift 原生前端 + 20 个完整真实后端模块 + Chrome 扩展 + 全量测试 + 构建脚本）..."
+echo "==> 打包完整 M8.3 源码压缩包（Swift 原生前端 + 20 个完整真实后端模块 + Chrome 扩展 + 全量测试 + 构建脚本）..."
 (
   cd "$ROOT_DIR/.."
-  zip -r -q "$DIST_DIR/PersonalDigitalMemory-M8.2-src.zip" \
+  zip -r -q "$DIST_DIR/PersonalDigitalMemory-M8.3-src.zip" \
     PersonalDigitalMemory/Sources \
     PersonalDigitalMemory/Backend \
     PersonalDigitalMemory/ChromeExtension \

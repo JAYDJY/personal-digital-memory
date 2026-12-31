@@ -877,6 +877,8 @@ def default_cloud_archive_config() -> dict[str, Any]:
         "only_on_ac_power": True,
         "pause_on_low_battery": True,
         "low_battery_threshold": DEFAULT_LOW_BATTERY_THRESHOLD,
+        "auto_verify_after_upload": True,
+        "allow_unverified_release": False,
         "sync_targets": [],
         "updated_at": None,
     }
@@ -965,6 +967,8 @@ def normalize_cloud_archive_config(raw: dict[str, Any] | None) -> dict[str, Any]
         "only_on_ac_power": bool(payload.get("only_on_ac_power", True)),
         "pause_on_low_battery": bool(payload.get("pause_on_low_battery", True)),
         "low_battery_threshold": threshold,
+        "auto_verify_after_upload": bool(payload.get("auto_verify_after_upload", True)),
+        "allow_unverified_release": bool(payload.get("allow_unverified_release", False)),
         "sync_targets": _clean_sync_targets(payload.get("sync_targets")),
         "updated_at": payload.get("updated_at"),
     }
@@ -2601,6 +2605,7 @@ def release_local_hot_copy(
     db_path: str | os.PathLike[str],
     version_id: str,
     *,
+    skip_verify: bool = False,
     restic_bin: str | None = None,
     rclone_bin: str | None = None,
 ) -> dict[str, Any]:
@@ -2644,7 +2649,8 @@ def release_local_hot_copy(
                 "message": "该版本尚未归档至云端，坚决拒绝释放本地热副本。",
             }
 
-        if not bool(arch["verified"]) or not arch["verified_at"]:
+        allow_fast_skip = bool(skip_verify) and bool(cfg.get("allow_unverified_release", False))
+        if not allow_fast_skip and (not bool(arch["verified"]) or not arch["verified_at"]):
             return {
                 "ok": False,
                 "released": False,
@@ -2652,7 +2658,7 @@ def release_local_hot_copy(
                 "storage_tier": str(arch["storage_tier"]),
                 "verified": False,
                 "reason": "cloud_archive_not_verified",
-                "message": "云端快照尚未通过完整性与回读校验（verified=False），坚决拒绝释放本地热副本！请先执行 verify_cloud_archive。",
+                "message": "云端快照尚未通过完整性与回读校验（verified=False），坚决拒绝释放本地热副本！请先执行校验，或在「设置 → 云归档策略」开启极速跳过校验模式。",
             }
 
         if bool(arch["local_released"]) and str(arch["storage_tier"]) == "cold_cloud":
@@ -2666,28 +2672,40 @@ def release_local_hot_copy(
                 "released_at": arch["released_at"],
             }
 
-        # 只信本次实际还原的副本。持有写锁之前完成所有网络操作。
         current = conn.execute("SELECT * FROM file_versions WHERE version_id=?", (vid,)).fetchone()
         if not current:
             return dict(ok=False, released=False, reason="missing_version", message="本地索引缺失")
-        providers = conn.execute("SELECT remote_provider FROM cloud_archives WHERE version_id=? ORDER BY verified DESC,remote_provider", (vid,)).fetchall()
-        receipt = None
-        for candidate in providers:
-            try:
-                receipt = verify_cloud_archive(db_file, vid, provider=candidate[0], restic_bin=restic_bin, rclone_bin=rclone_bin)
-            except (ValueError, OSError, sqlite3.Error):
-                continue
-            if receipt["ok"]:
-                break
-        if not receipt or not receipt["ok"]:
-            return dict(ok=False, released=False, reason="fresh_verify_failed", message="没有副本通过本次回读，已保留本地版本")
-        conn.execute("BEGIN IMMEDIATE")
-        arch = conn.execute("""SELECT * FROM cloud_archives WHERE version_id=? AND remote_provider=?
-            AND cloud_snapshot_id=? AND verified=1 AND verified_at=? AND local_released=0""",
-            (vid,receipt["remote_provider"],receipt["cloud_snapshot_id"],receipt["verified_at"])).fetchone()
-        if not arch or current != conn.execute("SELECT * FROM file_versions WHERE version_id=?", (vid,)).fetchone() or cfg != load_cloud_archive_config(db_file) or watch_cfg != version_store.load_watch_config(db_file):
-            return dict(ok=False, released=False, reason="state_changed", message="配置或副本已变化，请重新确认")
-        cloud_snapshot_id = arch["cloud_snapshot_id"]
+
+        if allow_fast_skip:
+            # 极速模式（用户已在设置中显式开启）：跳过耗时回读，直接以已有云端快照记录逻辑转冷
+            conn.execute("BEGIN IMMEDIATE")
+            arch = conn.execute(
+                "SELECT * FROM cloud_archives WHERE version_id=? AND local_released=0 ORDER BY verified DESC, uploaded_at DESC LIMIT 1",
+                (vid,),
+            ).fetchone()
+            if not arch:
+                return dict(ok=False, released=False, reason="state_changed", message="配置或副本已变化，请重新确认")
+            cloud_snapshot_id = arch["cloud_snapshot_id"]
+        else:
+            # 安全模式（默认）：只信本次实际还原的副本，持有写锁之前完成所有网络操作
+            providers = conn.execute("SELECT remote_provider FROM cloud_archives WHERE version_id=? ORDER BY verified DESC,remote_provider", (vid,)).fetchall()
+            receipt = None
+            for candidate in providers:
+                try:
+                    receipt = verify_cloud_archive(db_file, vid, provider=candidate[0], restic_bin=restic_bin, rclone_bin=rclone_bin)
+                except (ValueError, OSError, sqlite3.Error):
+                    continue
+                if receipt["ok"]:
+                    break
+            if not receipt or not receipt["ok"]:
+                return dict(ok=False, released=False, reason="fresh_verify_failed", message="没有副本通过本次回读，已保留本地版本")
+            conn.execute("BEGIN IMMEDIATE")
+            arch = conn.execute("""SELECT * FROM cloud_archives WHERE version_id=? AND remote_provider=?
+                AND cloud_snapshot_id=? AND verified=1 AND verified_at=? AND local_released=0""",
+                (vid,receipt["remote_provider"],receipt["cloud_snapshot_id"],receipt["verified_at"])).fetchone()
+            if not arch or current != conn.execute("SELECT * FROM file_versions WHERE version_id=?", (vid,)).fetchone() or cfg != load_cloud_archive_config(db_file) or watch_cfg != version_store.load_watch_config(db_file):
+                return dict(ok=False, released=False, reason="state_changed", message="配置或副本已变化，请重新确认")
+            cloud_snapshot_id = arch["cloud_snapshot_id"]
 
         # 执行本地热副本释放（保留 SQLite file_versions 与 cloud_archives 索引）
         ver_row = conn.execute(

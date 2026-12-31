@@ -2657,6 +2657,8 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
     public var onlyOnACPower: Bool
     public var pauseOnLowBattery: Bool
     public var lowBatteryThreshold: Int
+    public var autoVerifyAfterUpload: Bool = true
+    public var allowUnverifiedRelease: Bool = false
     public var providerSettings: [String:[String:String]] = [:]
     public var syncTargets: [String]
 
@@ -2671,6 +2673,8 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         case onlyOnACPower = "only_on_ac_power"
         case pauseOnLowBattery = "pause_on_low_battery"
         case lowBatteryThreshold = "low_battery_threshold"
+        case autoVerifyAfterUpload = "auto_verify_after_upload"
+        case allowUnverifiedRelease = "allow_unverified_release"
         case providerSettings = "provider_settings"
         case syncTargets = "sync_targets"
     }
@@ -2685,6 +2689,8 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         onlyOnACPower: Bool = true,
         pauseOnLowBattery: Bool = true,
         lowBatteryThreshold: Int = 20,
+        autoVerifyAfterUpload: Bool = true,
+        allowUnverifiedRelease: Bool = false,
         syncTargets: [String] = []
     ) {
         self.enabled = enabled
@@ -2696,6 +2702,8 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         self.onlyOnACPower = onlyOnACPower
         self.pauseOnLowBattery = pauseOnLowBattery
         self.lowBatteryThreshold = lowBatteryThreshold
+        self.autoVerifyAfterUpload = autoVerifyAfterUpload
+        self.allowUnverifiedRelease = allowUnverifiedRelease
         self.syncTargets = syncTargets
     }
 
@@ -2712,6 +2720,8 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         self.onlyOnACPower = try c.decodeIfPresent(Bool.self, forKey: .onlyOnACPower) ?? true
         self.pauseOnLowBattery = try c.decodeIfPresent(Bool.self, forKey: .pauseOnLowBattery) ?? true
         self.lowBatteryThreshold = try c.decodeIfPresent(Int.self, forKey: .lowBatteryThreshold) ?? 20
+        self.autoVerifyAfterUpload = try c.decodeIfPresent(Bool.self, forKey: .autoVerifyAfterUpload) ?? true
+        self.allowUnverifiedRelease = try c.decodeIfPresent(Bool.self, forKey: .allowUnverifiedRelease) ?? false
         self.providerSettings = try c.decodeIfPresent([String:[String:String]].self, forKey: .providerSettings) ?? [:]
         self.syncTargets = try c.decodeIfPresent([String].self, forKey: .syncTargets) ?? []
     }
@@ -2727,6 +2737,8 @@ public struct CloudArchiveConfig: Codable, Sendable, Equatable {
         try c.encode(onlyOnACPower, forKey: .onlyOnACPower)
         try c.encode(pauseOnLowBattery, forKey: .pauseOnLowBattery)
         try c.encode(lowBatteryThreshold, forKey: .lowBatteryThreshold)
+        try c.encode(autoVerifyAfterUpload, forKey: .autoVerifyAfterUpload)
+        try c.encode(allowUnverifiedRelease, forKey: .allowUnverifiedRelease)
         try c.encode(providerSettings, forKey: .providerSettings)
         try c.encode(syncTargets, forKey: .syncTargets)
     }

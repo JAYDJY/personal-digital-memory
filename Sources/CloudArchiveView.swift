@@ -99,6 +99,10 @@ public final class CloudArchiveView: NSView {
     private let archivesScrollView = NSScrollView()
     private let archivesListStack = NSStackView()
     private let selectedDetailLabel = NSTextField(labelWithString: "")
+    private let verifySpinner = NSProgressIndicator()
+    private var verifyTimer: Timer?
+    private var verifyStartTime: CFAbsoluteTime = 0
+    private var verifyCurrentStepLabel: String = ""
     private let verifyButton = NSButton(title: "逐云校验", target: nil, action: nil)
     private let releaseButton = NSButton(title: "释放热副本", target: nil, action: nil)
     private let rehydrateButton = NSButton(title: "同步回本地", target: nil, action: nil)
@@ -268,35 +272,55 @@ public final class CloudArchiveView: NSView {
             }
         }
 
-        let unverifiedItems = archives.filter {
-            !self.hasAnyPassedProvider($0) && $0.canRetrieveFromCloud && !verifyingVersionIds.contains($0.versionId)
+        guard cloudConfig.autoVerifyAfterUpload else { return }
+        // 只要存在任一已上传云盘尚未通过校验，后台自动顺手补齐校验（不再因 1 家通过就忽略其余云盘）
+        let unverifiedPairs: [(item: CloudArchiveItem, providers: [String])] = archives.compactMap { item in
+            guard item.canRetrieveFromCloud, !verifyingVersionIds.contains(item.versionId) else { return nil }
+            let allProvs = item.remoteProviders.isEmpty ? [item.remoteProvider] : item.remoteProviders
+            let pending = allProvs.filter { !(item.providerChecks[$0] ?? (item.verified && $0 == item.remoteProvider)) }
+            return pending.isEmpty ? nil : (item, pending)
         }
-        guard !unverifiedItems.isEmpty, !isAutoVerifyingAll else { return }
+        guard !unverifiedPairs.isEmpty, !isAutoVerifyingAll else { return }
         isAutoVerifyingAll = true
-        for item in unverifiedItems {
-            verifyingVersionIds.insert(item.versionId)
+        let batch = Array(unverifiedPairs.prefix(6))
+        for pair in batch {
+            verifyingVersionIds.insert(pair.item.versionId)
         }
-        setStatusBanner("正在后台逐云校验 \(unverifiedItems.count) 个未校验云端快照完整性…", color: .secondaryLabelColor)
+        setStatusBanner("已开启上传后自动校验：正在后台逐云校验 \(batch.count) 个未完成校验的云端版本…", color: .systemBlue)
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var passed = 0
-            for item in unverifiedItems {
-                let prov = item.remoteProviders.first ?? item.remoteProvider
-                let resp = backend.verifyCloudArchive(versionId: item.versionId, provider: prov)
-                if resp.ok && resp.verified {
-                    passed += 1
+            for pair in batch {
+                for prov in pair.providers {
+                    let resp = backend.verifyCloudArchive(versionId: pair.item.versionId, provider: prov)
+                    if resp.ok && resp.verified {
+                        passed += 1
+                        DispatchQueue.main.async {
+                            self?.reloadFromBackend()
+                        }
+                    }
                 }
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                for item in unverifiedItems {
-                    self.verifyingVersionIds.remove(item.versionId)
+                for pair in batch {
+                    self.verifyingVersionIds.remove(pair.item.versionId)
                 }
                 self.isAutoVerifyingAll = false
                 if passed > 0 {
-                    self.setStatusBanner("后台逐云校验完成：\(passed) 个云端快照完整性已确认，可查看校验结果并按需释放。", color: .systemGreen)
+                    self.setStatusBanner("后台自动逐云校验完成：新增确认 \(passed) 份云端副本可用。", color: .systemGreen)
                     self.reloadFromBackend()
                 }
             }
+        }
+    }
+
+    /// 供「设置中心 → 云归档策略」实时同步配置并生效
+    public func applyPolicyFromSettings(autoVerify: Bool, allowUnverifiedRelease: Bool) {
+        cloudConfig.autoVerifyAfterUpload = autoVerify
+        cloudConfig.allowUnverifiedRelease = allowUnverifiedRelease
+        renderActionBar()
+        if autoVerify {
+            warmupProxyAndAutoVerifyIfNeeded()
         }
     }
 
@@ -1262,7 +1286,13 @@ public final class CloudArchiveView: NSView {
         retrieveButton.action = #selector(handleRetrieveCloudVersionClicked)
         retrieveButton.contentTintColor = .controlAccentColor
 
+        verifySpinner.style = .spinning
+        verifySpinner.controlSize = .small
+        verifySpinner.isDisplayedWhenStopped = false
+        verifySpinner.isHidden = true
+
         bottomRow.addArrangedSubview(selectedDetailLabel)
+        bottomRow.addArrangedSubview(verifySpinner)
         bottomRow.addArrangedSubview(verifyButton)
         bottomRow.addArrangedSubview(releaseButton)
         bottomRow.addArrangedSubview(rehydrateButton)
@@ -1425,7 +1455,11 @@ public final class CloudArchiveView: NSView {
     }
 
     private func canSafelyRelease(_ item: CloudArchiveItem) -> Bool {
-        hasAnyPassedProvider(item) && item.storageTier == "synced_both" && item.canRetrieveFromCloud
+        guard item.storageTier == "synced_both" && item.canRetrieveFromCloud else { return false }
+        if cloudConfig.allowUnverifiedRelease {
+            return true
+        }
+        return hasAnyPassedProvider(item)
     }
 
     private static func shortProviderName(_ provider: String) -> String {
@@ -2503,6 +2537,29 @@ public final class CloudArchiveView: NSView {
         }
     }
 
+    private func startVerifyProgressUI(stepLabel: String) {
+        verifyTimer?.invalidate()
+        verifyStartTime = CFAbsoluteTimeGetCurrent()
+        verifyCurrentStepLabel = stepLabel
+        verifySpinner.isHidden = false
+        verifySpinner.startAnimation(nil)
+        verifyButton.title = "校验中 0.0s"
+        verifyTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let elapsed = CFAbsoluteTimeGetCurrent() - self.verifyStartTime
+            self.verifyButton.title = String(format: "校验中 %.1fs", elapsed)
+            self.selectedDetailLabel.stringValue = String(format: "%@（已耗时 %.1fs）", self.verifyCurrentStepLabel, elapsed)
+        }
+    }
+
+    private func stopVerifyProgressUI() {
+        verifyTimer?.invalidate()
+        verifyTimer = nil
+        verifySpinner.stopAnimation(nil)
+        verifySpinner.isHidden = true
+        verifyButton.title = "逐云校验"
+    }
+
     private func triggerCloudVerify(for item: CloudArchiveItem, providers: [String]) {
         guard !verifyingVersionIds.contains(item.versionId) else { return }
         verifyingVersionIds.insert(item.versionId)
@@ -2510,16 +2567,31 @@ public final class CloudArchiveView: NSView {
         let backend = PythonBridgeBackend(config: bridgeConfig)
         let targetNames = providers.map { Self.shortProviderName($0) }.joined(separator: " / ")
         beginBackgroundTask(key: "verify_\(item.versionId)", label: "逐云校验(\(targetNames))")
-        setStatusBanner("正在逐云校验 \(item.fileName) V\(item.versionNumber)（\(targetNames)）…", color: .secondaryLabelColor)
+        startVerifyProgressUI(stepLabel: "正在逐云校验 \(item.fileName) V\(item.versionNumber)")
+        setStatusBanner("正在逐云校验 \(item.fileName) V\(item.versionNumber)（\(targetNames)）…", color: .systemBlue)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var results: [(provider: String, ok: Bool, verified: Bool, detail: String)] = []
-            for prov in providers {
+            for (idx, prov) in providers.enumerated() {
+                let provName = Self.fullProviderName(prov)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.verifyCurrentStepLabel = "正在回读校验 \(provName) (\(idx + 1)/\(providers.count))"
+                    self.setStatusBanner("正在回读校验 \(item.fileName) V\(item.versionNumber) · \(provName) (\(idx + 1)/\(providers.count))…", color: .systemBlue)
+                }
                 let resp = backend.verifyCloudArchive(versionId: item.versionId, provider: prov)
                 let detail = resp.error ?? resp.message
                 results.append((prov, resp.ok, resp.verified, detail))
+                // 每完成一家云盘立刻刷新列表，让用户实时看到 ✓ / ✗ 变化
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    let mark = (resp.ok && resp.verified) ? "✓ 通过" : "✗ 失败(\(detail))"
+                    self.setStatusBanner("[\(idx + 1)/\(providers.count)] \(provName) \(mark)", color: (resp.ok && resp.verified) ? .systemGreen : .systemOrange)
+                    self.reloadFromBackend()
+                }
             }
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.stopVerifyProgressUI()
                 self.verifyingVersionIds.remove(item.versionId)
                 self.endBackgroundTask(key: "verify_\(item.versionId)")
                 let summaryParts = results.map { r -> String in
@@ -2533,7 +2605,7 @@ public final class CloudArchiveView: NSView {
                 let allPassed = results.allSatisfy { $0.ok && $0.verified }
                 let anyPassed = results.contains { $0.ok && $0.verified }
                 let color: NSColor = allPassed ? .systemGreen : (anyPassed ? .systemOrange : .systemRed)
-                self.setStatusBanner("逐云校验结果：\(summaryParts.joined(separator: " · "))", color: color)
+                self.setStatusBanner("逐云校验完成：\(summaryParts.joined(separator: " · "))", color: color)
                 self.reloadFromBackend()
             }
         }
@@ -2541,26 +2613,31 @@ public final class CloudArchiveView: NSView {
 
     @objc private func handleReleaseLocalCopyClicked() {
         guard let item = selectedArchiveItem(), canSafelyRelease(item) else {
-            setStatusBanner("未通过云端完整性校验或当前选择已失效，系统禁止释放本地热副本。", color: .systemRed)
+            setStatusBanner("未通过云端完整性校验，系统禁止释放本地热副本（如需极速跳过，可在「⚙️ 设置 → 云归档策略」中开启）。", color: .systemRed)
             renderActionBar()
             return
         }
         let targetVersionId = item.versionId
         let passed = passedProviders(for: item)
+        let isFastSkipMode = passed.isEmpty && cloudConfig.allowUnverifiedRelease
         let primaryProvider = passed.first ?? item.remoteProvider
-        let redundancyWarning = passed.count < 2
-            ? "\n\n⚠️ 冗余不足提醒：当前仅 1 家云盘（\(Self.fullProviderName(primaryProvider))）校验通过，建议至少两家独立云盘备份后再释放。"
-            : "\n\n✅ 当前已有 \(passed.count) 家独立云盘校验通过。"
+        let redundancyWarning: String
+        if isFastSkipMode {
+            redundancyWarning = "\n\n⚡ 极速模式提醒：您已在「设置 → 云归档策略」开启跳过校验，本次将不执行云端回读直接逻辑转冷（请确认云端快照可用）。"
+        } else if passed.count < 2 {
+            redundancyWarning = "\n\n⚠️ 冗余不足提醒：当前仅 1 家云盘（\(Self.fullProviderName(primaryProvider))）校验通过，建议至少两家独立云盘备份后再释放。"
+        } else {
+            redundancyWarning = "\n\n✅ 当前已有 \(passed.count) 家独立云盘校验通过。"
+        }
 
         let alert = NSAlert()
-        alert.messageText = "安全释放本地热副本？"
-        alert.informativeText = "目标：\(item.fileName) V\(item.versionNumber)（快照 \(item.shortSnapshotId)）。\n\n系统将在释放前回读云端副本，失败时尝试其他网盘，校验通过后才释放本地热副本，并保留本地 SQLite 索引以支持随时取回。\(redundancyWarning)"
-        alert.alertStyle = passed.count < 2 ? .warning : .informational
+        alert.messageText = isFastSkipMode ? "极速释放本地热副本（跳过校验）？" : "安全释放本地热副本？"
+        alert.informativeText = "目标：\(item.fileName) V\(item.versionNumber)（快照 \(item.shortSnapshotId)）。\n\n释放后将保留本地 SQLite 索引以支持随时从云端取回。\(redundancyWarning)"
+        alert.alertStyle = (isFastSkipMode || passed.count < 2) ? .warning : .informational
         alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "当场校验并释放")
+        alert.addButton(withTitle: isFastSkipMode ? "跳过校验并立即释放" : "当场校验并释放")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
 
-        // 确认后再次核对当前选中目标与状态未漂移
         guard let confirmed = selectedArchiveItem(),
               confirmed.versionId == targetVersionId,
               canSafelyRelease(confirmed) else {
@@ -2570,19 +2647,25 @@ public final class CloudArchiveView: NSView {
         }
 
         let backend = PythonBridgeBackend(config: bridgeConfig)
-        beginBackgroundTask(key: "release", label: "当场校验并释放中")
-        setStatusBanner("正在当场回读校验 \(Self.shortProviderName(primaryProvider)) 并安全释放本地热副本…", color: .secondaryLabelColor)
+        beginBackgroundTask(key: "release", label: isFastSkipMode ? "极速释放热副本中" : "当场校验并释放中")
+        setStatusBanner(
+            isFastSkipMode
+                ? "正在跳过回读并快速释放本地热副本…"
+                : "正在当场回读校验 \(Self.shortProviderName(primaryProvider)) 并安全释放本地热副本…",
+            color: .secondaryLabelColor
+        )
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            // 后端在同一次释放请求中回读并复查身份，可切换到健康的备用云。
-            let resp = backend.releaseLocalCopy(versionId: targetVersionId)
+            let resp = backend.releaseLocalCopy(versionId: targetVersionId, skipVerify: isFastSkipMode)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.endBackgroundTask(key: "release")
                 if resp.ok && resp.released {
-                    let redNote = passed.count < 2 ? "（提醒：当前为单云副本，冗余不足）" : ""
+                    let redNote = isFastSkipMode
+                        ? "（极速模式已跳过回读）"
+                        : (passed.count < 2 ? "（提醒：当前为单云副本，冗余不足）" : "")
                     self.setStatusBanner(
                         resp.message.isEmpty
-                            ? "当场校验通过，已逻辑转冷本地热副本\(redNote)，本地索引已保留。"
+                            ? "已逻辑转冷本地热副本\(redNote)，本地索引已保留。"
                             : "\(resp.message)\(redNote)",
                         color: .systemGreen
                     )

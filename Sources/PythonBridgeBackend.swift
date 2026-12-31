@@ -732,8 +732,12 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
     }
 
-    public func releaseLocalCopy(versionId: String) -> ReleaseLocalCopyResponse {
-        let payloadString = serializeDict(["version_id": versionId])
+    public func releaseLocalCopy(versionId: String, skipVerify: Bool = false) -> ReleaseLocalCopyResponse {
+        var payload: [String: Any] = ["version_id": versionId]
+        if skipVerify {
+            payload["skip_verify"] = true
+        }
+        let payloadString = serializeDict(payload)
         switch runBridgeProcess(extraArgs: ["--action", "release_local_copy", "--payload", payloadString]) {
         case .success(let stdout, _):
             do {

@@ -23,5 +23,6 @@ SWIFT_INPUTS=(
   "$ROOT_DIR/Sources/ImportSettingsView.swift"
   "$ROOT_DIR/Sources/ModelBudgetSettingsView.swift"
   "$ROOT_DIR/Sources/MCPSettingsView.swift"
+  "$ROOT_DIR/Sources/SettingsWindowController.swift"
   "$ROOT_DIR/Sources/SearchWindowController.swift"
 )
