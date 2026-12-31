@@ -123,6 +123,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private let openFileButton = NSButton(title: "打开文件", target: nil, action: nil)
     private let moreFileActionsButton = NSButton(title: "更多 ▾", target: nil, action: nil)
     private let deepAISearchButton = NSButton(title: "用 AI 深搜重查", target: nil, action: nil)
+    private let jumpToReviewButton = NSButton(title: "✨ 转到智能复盘（按时间汇总）", target: nil, action: nil)
     private let backToCandidatesButton = NSButton(title: "返回候选来源", target: nil, action: nil)
     private let aiSummarySpinner = NSProgressIndicator()
     private let showOriginalQuoteCheckbox = NSButton(checkboxWithTitle: "查看原文", target: nil, action: nil)
@@ -261,6 +262,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             window.center()
         }
         window.makeKeyAndOrderFront(nil)
+        StudioCompanion.shared.windowVisible = true
         startResourceMonitoring()
         NSApp.activate(ignoringOtherApps: true)
         if studio.page == 0 {
@@ -464,6 +466,10 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
                     self.modelBudgetSettingsView.reloadFromBackend()
                     self.mcpSettingsView.reloadFromBackend()
                     self.refreshTimelineAndProjects()
+                    // 启动空闲后轻量预热设置窗骨架，保证首次点击「设置 / 外观与个性化」秒开
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                        _ = self?.settingsWindowController
+                    }
                 }
             }
         }
@@ -580,7 +586,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
                 tabView.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
             ]
             tabView.setContentHuggingPriority(.init(1), for:.vertical)
-            let fill = tabView.heightAnchor.constraint(equalTo:rootStack.heightAnchor,constant:idx == 5 ? 0 : -70)
+            let fill = tabView.heightAnchor.constraint(equalTo:rootStack.heightAnchor,constant:idx == 5 ? 0 : -34)
             fill.priority = .init(260)
             constraints.append(fill)
             if idx != 0 {
@@ -593,40 +599,14 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             }
         }
 
-        // 3. Collapsible Path Config Box
+        // 3. Collapsible Path Config Box（由设置 → 通用与路径 按需唤起）
         setupConfigBox()
         rootStack.addArrangedSubview(bridgeConfigBox)
         bridgeConfigBox.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
         bridgeConfigBox.isHidden = true
 
-        // 4. Bottom action bar
-        bottomRow.heightAnchor.constraint(lessThanOrEqualToConstant:30).isActive = true
-        bottomRow.orientation = .horizontal
-        bottomRow.alignment = .centerY
-        bottomRow.spacing = 8
-
-        openEvidenceDirButton.bezelStyle = .rounded
-        openEvidenceDirButton.target = self
-        openEvidenceDirButton.action = #selector(handleOpenEvidenceDirClicked)
-
-        toggleBridgeButton.bezelStyle = .rounded
-        toggleBridgeButton.target = self
-        toggleBridgeButton.action = #selector(handleToggleConfigPanel)
-
-        let bottomSpacer = NSView()
-        bottomSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        quitButton.bezelStyle = .rounded
-        quitButton.target = self
-        quitButton.action = #selector(handleQuitClicked)
-
-        bottomRow.addArrangedSubview(openEvidenceDirButton)
-        bottomRow.addArrangedSubview(toggleBridgeButton)
-        bottomRow.addArrangedSubview(bottomSpacer)
-        bottomRow.addArrangedSubview(quitButton)
-
-        rootStack.addArrangedSubview(bottomRow)
-        bottomRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        // 4. 底部极简：打开证据目录/路径配置已收拢至「设置 → 通用与路径」，退出使用 ⌘Q / 菜单栏
+        bottomRow.isHidden = true
         StudioStyle.shared.refresh = { [weak self] in self?.applyStudioStyle() }
         applyStudioStyle()
         updateRail()
@@ -645,6 +625,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         searchButton.bezelColor = style.accent
         aiSummaryButton.contentTintColor = style.accent
         deepAISearchButton.contentTintColor = style.accent
+        jumpToReviewButton.contentTintColor = style.accent
         smartReviewView.applyStudioStyle(style)
         fileHistoryView.applyStudioStyle(style)
         cloudArchiveView.applyStudioStyle(style)
@@ -687,7 +668,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         searchRow.spacing = 8
         searchRow.translatesAutoresizingMaskIntoConstraints = false
 
-        searchField.placeholderString = "输入中文、拼音、错字或文件夹名搜索（例如：土豆兄弟、tdxd、计算机写作）"
+        searchField.placeholderString = "输入中文、拼音、项目名或关键词精准搜索原文…"
         searchField.font = NSFont.systemFont(ofSize: 14)
         searchField.delegate = self
         searchField.bezelStyle = .roundedBezel
@@ -719,29 +700,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         projectPopup.action = #selector(handleProjectPopupChanged)
         projectPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 180).isActive = true
 
-        let quickTitle = NSTextField(labelWithString: "快速示例：")
-        quickTitle.font = NSFont.systemFont(ofSize: 12)
-        quickTitle.textColor = .secondaryLabelColor
-        quickTitle.setContentCompressionResistancePriority(.required, for: .horizontal)
-
         filterRow.addArrangedSubview(projLabel)
         filterRow.addArrangedSubview(projectPopup)
-        filterRow.addArrangedSubview(quickTitle)
-        let quickSamples: [(title: String, query: String, tooltip: String)] = [
-            ("土豆兄弟", "土豆兄弟", "演示双来源冲突澄清（ASK）"),
-            ("杀戮尖塔", "杀戮尖塔", "演示精准命中与原文校验（FOUND）"),
-            ("黑神话·拒答", "黑神话悟空", "演示库中无记录，用于验证严格拒答（UNKNOWN）绝不编造"),
-            ("原神·拒答", "原神", "演示库中无记录，用于验证严格拒答（UNKNOWN）绝不编造"),
-        ]
-        for sample in quickSamples {
-            let chip = NSButton(title: sample.title, target: self, action: #selector(handleQuickChipClicked(_:)))
-            chip.identifier = NSUserInterfaceItemIdentifier(sample.query)
-            chip.toolTip = sample.tooltip
-            chip.bezelStyle = .inline
-            chip.font = NSFont.systemFont(ofSize: 12)
-            chip.setContentCompressionResistancePriority(.required, for: .horizontal)
-            filterRow.addArrangedSubview(chip)
-        }
         let filterSpacer = NSView()
         filterSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         filterRow.addArrangedSubview(filterSpacer)
@@ -906,6 +866,13 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         deepAISearchButton.target = self
         deepAISearchButton.action = #selector(handleDeepAISearch)
 
+        jumpToReviewButton.bezelStyle = .rounded
+        jumpToReviewButton.controlSize = .small
+        jumpToReviewButton.toolTip = "记忆检索侧重精准关键词；宽泛时间回顾（如「这两天做了什么」）建议改用智能复盘按时间窗口聚合"
+        jumpToReviewButton.target = self
+        jumpToReviewButton.action = #selector(handleJumpToSmartReviewFromSearch)
+        jumpToReviewButton.isHidden = true
+
         backToCandidatesButton.bezelStyle = .rounded
         backToCandidatesButton.controlSize = .small
         backToCandidatesButton.target = self
@@ -938,6 +905,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         resultActionStack.addArrangedSubview(openFileButton)
         resultActionStack.addArrangedSubview(moreFileActionsButton)
         resultActionStack.addArrangedSubview(deepAISearchButton)
+        resultActionStack.addArrangedSubview(jumpToReviewButton)
         resultActionStack.addArrangedSubview(backToCandidatesButton)
         resultActionStack.addArrangedSubview(actionSpacer)
         resultActionStack.addArrangedSubview(aiSummarySpinner)
@@ -1218,7 +1186,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         studio.page = mappedIndex
         pageTitle.stringValue = StudioState.pages[mappedIndex]
         updateRail()
-        bottomRow.isHidden = mappedIndex == 5
+        bottomRow.isHidden = true
         bridgeConfigBox.isHidden = mappedIndex == 5 || !isConfigPanelVisible
         let allTabs: [NSView] = [
             searchTabContainer,
@@ -1548,6 +1516,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
                 self.studio.recent = Array(recent.items.prefix(8))
                 self.studio.status = recent.ok ? "暂无记忆，先添加数据来源。" : (recent.error ?? "无法读取时间线")
                 if tl.ok {
+                    let cleanProjects = tl.projects.filter { Self.isCleanProjectTag($0) }
+                    self.studio.recentProjects = Array(cleanProjects.prefix(4))
                     self.updateProjectControls(projects: tl.projects)
                     self.renderTimelineItems(tl.items)
                 } else {
@@ -1559,10 +1529,14 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     private static func isCleanProjectTag(_ name: String) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed == "未分类" { return false }
+        if trimmed.isEmpty || trimmed == "未分类" || trimmed.count < 2 { return false }
         if trimmed.contains("%") || trimmed.contains("\\") || trimmed.hasPrefix(".") { return false }
         // 过滤纯版本号与预发布版本号（如 0.0.2 / 0.9.0-beta.1 / v1.2.3）
         if trimmed.range(of: #"^v?\d+\.\d+(\.\d+)*([\-+][A-Za-z0-9._-]+)?$"#, options: .regularExpression) != nil {
+            return false
+        }
+        // 过滤纯数字/日期/序号（如 1. / 2-10 / 2026-12-24）
+        if trimmed.range(of: #"^[0-9.\-_:/\s]+$"#, options: .regularExpression) != nil {
             return false
         }
         return true
@@ -1649,6 +1623,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         searchActiveForceAI = forceAI
         searchSpinner.isHidden = false
         searchSpinner.startAnimation(nil)
+        StudioCompanion.shared.setActivity(.working, label: forceAI ? "AI 深搜中…" : "正在检索记忆…")
         statusBadge.stringValue = forceAI ? "正在调用 AI 深搜... 0.0s" : "正在搜索... 0.0s"
         statusBadge.textColor = .systemBlue
         searchElapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -1757,6 +1732,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         moreFileActionsButton.isHidden = true
         aiSummaryButton.isHidden = true
         deepAISearchButton.isHidden = !hasQueryForAI
+        jumpToReviewButton.isHidden = true
         backToCandidatesButton.isHidden = (lastAskResponse == nil)
 
         if let guardInfo = response.budgetGuard, guardInfo.intercepted {
@@ -1769,6 +1745,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
         switch response.normalizedStatus {
         case .ask:
+            StudioCompanion.shared.finishActivity(success: true, label: "找到 \(response.ids.count) 条候选")
             lastAskResponse = response
             statusBadge.stringValue = "请选择来源 (ASK)"
             statusBadge.textColor = .systemOrange
@@ -1792,6 +1769,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             candidatesScrollView.reflectScrolledClipView(candidatesScrollView.contentView)
 
         case .foundValid:
+            StudioCompanion.shared.finishActivity(success: true, label: "已核验原文")
             statusBadge.stringValue = "证据校验通过 (FOUND)"
             statusBadge.textColor = .systemGreen
             let idText = response.ids.first ?? selectedId ?? "-"
@@ -1868,10 +1846,13 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
                 candidatesScrollView.isHidden = true
                 quotePreviewView.isHidden = true
                 quoteViewModeSegmented.isHidden = true
+                jumpToReviewButton.isHidden = !hasQueryForAI
                 resultActionStack.isHidden = !hasQueryForAI
             }
+            StudioCompanion.shared.finishActivity(success: false, label: "未找到确凿记录")
 
         case .error(let code):
+            StudioCompanion.shared.finishActivity(success: false, label: "检索异常")
             statusBadge.stringValue = "后端调用异常 (\(code))"
             statusBadge.textColor = .systemRed
             metaLabel.stringValue = "bridge.py 执行失败"
@@ -2343,6 +2324,13 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         NSWorkspace.shared.open(url)
     }
 
+    @objc private func handleJumpToSmartReviewFromSearch() {
+        let q = lastQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        switchTab(index: 1)
+        smartReviewView.startHomeReview(q, days: 30)
+    }
+
     @objc private func handleDeepAISearch() {
         let q = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let queryToRun = q.isEmpty ? lastQuery : q
@@ -2445,6 +2433,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         stopResourceMonitoring()
+        StudioCompanion.shared.windowVisible = false
         fileHistoryView.clearSelectionAndPreview()
         sender.orderOut(nil)
         return false
@@ -2452,9 +2441,11 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     public func windowDidMiniaturize(_ notification: Notification) {
         stopResourceMonitoring()
+        StudioCompanion.shared.windowVisible = false
     }
 
     public func windowDidDeminiaturize(_ notification: Notification) {
+        StudioCompanion.shared.windowVisible = true
         startResourceMonitoring()
     }
 
@@ -2465,7 +2456,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .trailing
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 356, height: 28))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 396, height: 28))
         let pill = NSView()
         pill.translatesAutoresizingMaskIntoConstraints = false
         pill.wantsLayer = true
@@ -2539,7 +2530,10 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         let diskStr = Self.formatCompactBytes(cachedDiskBytes)
         let costStr = String(format: "¥%.2f", cachedMonthlySpendCny)
 
-        resourceMonitorLabel.stringValue = "CPU \(cpuStr) · 内存 \(memStr) · 磁盘 \(diskStr) · 本月 \(costStr)"
+        let narrowWin = (window?.frame.width ?? 1200) < 980
+        resourceMonitorLabel.stringValue = narrowWin
+            ? "CPU \(cpuStr) · \(memStr) · \(costStr)"
+            : "CPU \(cpuStr) · 内存 \(memStr) · 磁盘 \(diskStr) · 本月 \(costStr)"
 
         let withinTarget = (cpuPct < 5.0 && memMB < 500.0)
         resourceMonitorLabel.textColor = withinTarget ? .secondaryLabelColor : .systemOrange

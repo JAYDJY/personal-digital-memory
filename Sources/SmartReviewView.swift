@@ -660,6 +660,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         gatherTimer = nil
         gatherSpinner.stopAnimation(nil)
         gatherSpinner.isHidden = true
+        StudioCompanion.shared.finishActivity(success: true, label: "证据核验完成")
     }
 
     private func performGather() {
@@ -687,6 +688,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         gatherStartTime = CFAbsoluteTimeGetCurrent()
         gatherSpinner.isHidden = false
         gatherSpinner.startAnimation(nil)
+        StudioCompanion.shared.setActivity(.reviewing, label: "正在核验证据…")
         let modeDesc = (engine == "cloud")
             ? "正在用 \(prov?.uppercased() ?? "AI") 提词并核验本地证据..."
             : (engine == "ollama" ? "正在用 Ollama 提词并核验本地证据..." : "正在全量检索并核验本地证据...")
@@ -987,6 +989,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     private func startThinkingProgressUI(modelLabel: String) {
         thinkingSpinner.isHidden = false
         thinkingSpinner.startAnimation(nil)
+        StudioCompanion.shared.setActivity(.reviewing, label: "正在生成复盘…")
         thinkingStatusPill.isHidden = false
         thinkingStatusPill.stringValue = "  连接 \(modelLabel) · 0s  "
         synthTimer?.invalidate()
@@ -1001,6 +1004,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         thinkingSpinner.stopAnimation(nil)
         thinkingSpinner.isHidden = true
         thinkingStatusPill.isHidden = true
+        StudioCompanion.shared.finishActivity(success: true, label: "复盘已就绪")
     }
 
     private func refreshThinkingStatusPill() {

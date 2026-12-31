@@ -35,10 +35,10 @@ public final class SettingsWindowController: NSWindowController {
     private let mcpSettingsView: MCPSettingsView
 
     private let sidebarStack = NSStackView()
-    private var sidebarButtons: [Section: NSButton] = [:]
+    private var sidebarButtons: [Section: SettingsSidebarButton] = [:]
     private let contentHost = NSView()
     private var sectionViews: [Section: NSView] = [:]
-    private var currentSection: Section = .general
+    private var currentSection: Section?
 
     // 通用与路径控件
     private let showResourcePillSwitch = NSSwitch()
@@ -86,7 +86,6 @@ public final class SettingsWindowController: NSWindowController {
 
         super.init(window: window)
         setupUI()
-        selectSection(.general)
     }
 
     required init?(coder: NSCoder) {
@@ -114,27 +113,15 @@ public final class SettingsWindowController: NSWindowController {
     private func setupUI() {
         guard let contentView = window?.contentView else { return }
 
-        let root = NSStackView()
-        root.orientation = .horizontal
-        root.alignment = .top
-        root.spacing = 0
-        root.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(root)
-
-        NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: contentView.topAnchor),
-            root.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            root.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
-        ])
-
-        // 左侧导航栏
+        // 左侧导航栏（直接挂在 contentView 上，避免 NSStackView 垂直 hugging 锁死窗口拉伸高度）
         let sidebarBox = NSBox()
         sidebarBox.boxType = .custom
         sidebarBox.borderWidth = 0
         sidebarBox.fillColor = NSColor.windowBackgroundColor
         sidebarBox.contentViewMargins = NSSize(width: 10, height: 14)
         sidebarBox.translatesAutoresizingMaskIntoConstraints = false
+        sidebarBox.setContentHuggingPriority(.defaultLow, for: .vertical)
+        sidebarBox.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
         sidebarStack.orientation = .vertical
         sidebarStack.alignment = .leading
@@ -147,12 +134,12 @@ public final class SettingsWindowController: NSWindowController {
         sidebarStack.addArrangedSubview(sidebarTitle)
 
         for sec in Section.allCases {
-            let btn = NSButton(title: sec.title, target: self, action: #selector(handleSidebarButtonClicked(_:)))
+            let btn = SettingsSidebarButton(title: sec.title, target: self, action: #selector(handleSidebarButtonClicked(_:)))
             let symbols = ["slider.horizontal.3","folder.badge.plus","cpu","externaldrive.badge.icloud","link","lock.shield","paintpalette"]
             btn.image = NSImage(systemSymbolName:symbols[sec.rawValue],accessibilityDescription:nil)
             btn.imagePosition = .imageLeading
             btn.tag = sec.rawValue
-            btn.bezelStyle = .recessed
+            btn.isBordered = false
             btn.alignment = .left
             btn.font = NSFont.systemFont(ofSize: 13, weight: .medium)
             btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
@@ -166,7 +153,8 @@ public final class SettingsWindowController: NSWindowController {
             NSLayoutConstraint.activate([
                 sidebarStack.topAnchor.constraint(equalTo: boxContent.topAnchor),
                 sidebarStack.leadingAnchor.constraint(equalTo: boxContent.leadingAnchor),
-                sidebarStack.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor)
+                sidebarStack.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor),
+                sidebarStack.bottomAnchor.constraint(lessThanOrEqualTo: boxContent.bottomAnchor)
             ])
         }
 
@@ -175,48 +163,75 @@ public final class SettingsWindowController: NSWindowController {
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         contentHost.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.setContentHuggingPriority(.defaultLow, for: .vertical)
+        contentHost.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        root.addArrangedSubview(sidebarBox)
-        root.addArrangedSubview(divider)
-        root.addArrangedSubview(contentHost)
+        contentView.addSubview(sidebarBox)
+        contentView.addSubview(divider)
+        contentView.addSubview(contentHost)
 
         NSLayoutConstraint.activate([
+            sidebarBox.topAnchor.constraint(equalTo: contentView.topAnchor),
+            sidebarBox.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            sidebarBox.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             sidebarBox.widthAnchor.constraint(equalToConstant: 176),
-            sidebarBox.heightAnchor.constraint(equalTo: root.heightAnchor),
+
+            divider.topAnchor.constraint(equalTo: contentView.topAnchor),
+            divider.leadingAnchor.constraint(equalTo: sidebarBox.trailingAnchor),
+            divider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             divider.widthAnchor.constraint(equalToConstant: 1),
-            divider.heightAnchor.constraint(equalTo: root.heightAnchor),
-            contentHost.heightAnchor.constraint(equalTo: root.heightAnchor)
+
+            contentHost.topAnchor.constraint(equalTo: contentView.topAnchor),
+            contentHost.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            contentHost.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            contentHost.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
         ])
 
-        sectionViews[.appearance] = NSHostingView(rootView:StudioPreferences())
         StudioStyle.shared.settingsRefresh = { [weak self, weak sidebarBox] in
             let style = StudioStyle.shared
             self?.window?.appearance = style.appearance
-            sidebarBox?.fillColor = style.accent.withAlphaComponent(0.09)
+            sidebarBox?.fillColor = style.accent.withAlphaComponent(0.08)
             guard let self else { return }
             for (section, button) in self.sidebarButtons {
-                button.contentTintColor = section == self.currentSection ? style.accent : .labelColor
+                button.updateAppearance(active: section == self.currentSection, accent: style.accent)
             }
         }
         StudioStyle.shared.settingsRefresh?()
-        sectionViews[.general] = buildGeneralSection()
-        sectionViews[.sources] = importSettingsView
-        sectionViews[.models] = modelBudgetSettingsView
-        sectionViews[.cloudPolicy] = buildCloudPolicySection()
-        sectionViews[.mcp] = mcpSettingsView
-        sectionViews[.permissions] = buildPermissionsAboutSection()
+    }
 
-        for (_, view) in sectionViews {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            contentHost.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 14),
-                view.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 16),
-                view.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -16),
-                view.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -14)
-            ])
-            view.isHidden = true
+    private func getOrBuildSectionView(for section: Section) -> NSView {
+        if let existing = sectionViews[section] {
+            return existing
         }
+        let view: NSView
+        switch section {
+        case .general:
+            view = buildGeneralSection()
+        case .sources:
+            view = importSettingsView
+        case .models:
+            view = modelBudgetSettingsView
+        case .cloudPolicy:
+            view = buildCloudPolicySection()
+        case .mcp:
+            view = mcpSettingsView
+        case .permissions:
+            view = buildPermissionsAboutSection()
+        case .appearance:
+            let host = NSHostingView(rootView: StudioPreferences())
+            host.sizingOptions = []
+            view = host
+        }
+        view.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 14),
+            view.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 16),
+            view.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -16),
+            view.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -14)
+        ])
+        sectionViews[section] = view
+        return view
     }
 
     private func buildGeneralSection() -> NSView {
@@ -417,13 +432,15 @@ public final class SettingsWindowController: NSWindowController {
 
     private func selectSection(_ section: Section) {
         currentSection = section
+        let targetView = getOrBuildSectionView(for: section)
+        let accent = StudioStyle.shared.accent
         for (sec, btn) in sidebarButtons {
             let active = (sec == section)
             btn.state = active ? .on : .off
-            btn.contentTintColor = active ? StudioStyle.shared.accent : .labelColor
+            btn.updateAppearance(active: active, accent: accent)
         }
-        for (sec, view) in sectionViews {
-            view.isHidden = (sec != section)
+        for (_, view) in sectionViews {
+            view.isHidden = (view !== targetView)
         }
         switch section {
         case .sources:
@@ -436,7 +453,8 @@ public final class SettingsWindowController: NSWindowController {
             mcpSettingsView.reloadFromBackend()
         case .permissions:
             refreshPermissionStatus()
-        case .appearance: break
+        case .appearance:
+            break
         case .general:
             dbPathLabel.stringValue = bridgeConfig.databasePath
         }
@@ -482,17 +500,27 @@ public final class SettingsWindowController: NSWindowController {
     }
 
     private func refreshPermissionStatus() {
-        let fda = Self.checkFullDiskAccessGranted()
-        fullDiskStatusLabel.stringValue = fda
-            ? "✅ 完全磁盘访问权限：已授权（免弹窗读取桌面/文稿与浏览器历史）"
-            : "⚠️ 完全磁盘访问权限：未授权（建议点击下方按钮开启，避免反复弹窗）"
-        fullDiskStatusLabel.textColor = fda ? .systemGreen : .systemOrange
+        fullDiskStatusLabel.stringValue = "正在检测完全磁盘访问权限…"
+        fullDiskStatusLabel.textColor = .secondaryLabelColor
+        accessibilityStatusLabel.stringValue = "正在检测辅助功能权限…"
+        accessibilityStatusLabel.textColor = .secondaryLabelColor
 
-        let trusted = WindowActivityMonitor.isAccessibilityTrusted
-        accessibilityStatusLabel.stringValue = trusted
-            ? "✅ 辅助功能权限：已授权（可记录窗口具体文档与网页标题）"
-            : "⚠️ 辅助功能权限：未授权（与完全磁盘访问是两个独立开关，需在「辅助功能」中单独开启）"
-        accessibilityStatusLabel.textColor = trusted ? .systemGreen : .systemOrange
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let fda = Self.checkFullDiskAccessGranted()
+            let trusted = WindowActivityMonitor.isAccessibilityTrusted
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.fullDiskStatusLabel.stringValue = fda
+                    ? "✅ 完全磁盘访问权限：已授权（免弹窗读取桌面/文稿与浏览器历史）"
+                    : "⚠️ 完全磁盘访问权限：未授权（建议点击下方按钮开启，避免反复弹窗）"
+                self.fullDiskStatusLabel.textColor = fda ? .systemGreen : .systemOrange
+
+                self.accessibilityStatusLabel.stringValue = trusted
+                    ? "✅ 辅助功能权限：已授权（可记录窗口具体文档与网页标题）"
+                    : "⚠️ 辅助功能权限：未授权（与完全磁盘访问是两个独立开关，需在「辅助功能」中单独开启）"
+                self.accessibilityStatusLabel.textColor = trusted ? .systemGreen : .systemOrange
+            }
+        }
     }
 
     // MARK: - 交互事件
@@ -614,5 +642,66 @@ public final class SettingsWindowController: NSWindowController {
         row.addArrangedSubview(textCol)
         row.addArrangedSubview(toggle)
         return row
+    }
+}
+
+private final class SettingsSidebarButton: NSButton {
+    private var isHovered = false
+    private var isActive = false
+    private var accentColor: NSColor = StudioStyle.shared.accent
+    private var hoverArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateAppearance(active: Bool, accent: NSColor) {
+        self.isActive = active
+        self.accentColor = accent
+        applyVisuals()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovered = true
+        applyVisuals()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovered = false
+        applyVisuals()
+    }
+
+    private func applyVisuals() {
+        if isActive {
+            layer?.backgroundColor = accentColor.withAlphaComponent(0.18).cgColor
+            contentTintColor = accentColor
+        } else if isHovered {
+            layer?.backgroundColor = accentColor.withAlphaComponent(0.09).cgColor
+            contentTintColor = .labelColor
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            contentTintColor = .labelColor
+        }
     }
 }

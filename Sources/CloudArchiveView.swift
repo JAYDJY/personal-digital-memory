@@ -503,6 +503,7 @@ public final class CloudArchiveView: NSView {
     private func triggerAutoResumeQueue(triggerLabel: String = "检测到条件已恢复") {
         guard !isQueueSyncInFlight else { return }
         isQueueSyncInFlight = true
+        StudioCompanion.shared.setActivity(.working, label: "云端自动续传中…")
         let backend = PythonBridgeBackend(config: bridgeConfig)
         setStatusBanner("\(triggerLabel)，正在自动续传离线队列…", color: .systemBlue)
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -510,6 +511,7 @@ public final class CloudArchiveView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isQueueSyncInFlight = false
+                StudioCompanion.shared.finishActivity(success: resp.ok, label: resp.ok ? "云端续传完成" : "云端续传中断")
                 if resp.ok {
                     self.queuePendingCount = resp.remainingCount
                     if resp.remainingCount == 0 {
@@ -2311,6 +2313,7 @@ public final class CloudArchiveView: NSView {
         guard !isQueueSyncInFlight else { return }
         let backend = PythonBridgeBackend(config: bridgeConfig)
         isQueueSyncInFlight = true
+        StudioCompanion.shared.setActivity(.working, label: "云端同步中…")
         shouldPauseQueueSync = false
         syncQueueButton.isEnabled = false
         syncQueueButton.title = "同步中…"
@@ -2391,6 +2394,7 @@ public final class CloudArchiveView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isQueueSyncInFlight = false
+                StudioCompanion.shared.finishActivity(success: summaryResp.ok, label: pausedByUser ? "已暂停同步" : (summaryResp.ok ? "云端同步完成" : "云端同步失败"))
                 self.shouldPauseQueueSync = false
                 self.syncQueueButton.title = "立即同步队列"
                 self.pauseQueueButton.isHidden = true
