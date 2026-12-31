@@ -445,7 +445,16 @@ def gather_review_evidence(
             "message": "当前本地库暂无记录。",
         }
 
-    terms = _extract_query_terms(q)
+    # Exact UI presets only. A user-specified project or keyword must never be broadened.
+    documents_only = q == "总结本周文档重点变化与版本演变"
+    all_in_range = documents_only or q in {
+        "综合复盘当前本地记忆库中的所有项目与文档演变",
+        "整理过去一个月在不同工具做的项目进展与产出",
+    }
+    if q == "梳理近期做出的关键技术决策与待办事项":
+        terms = ["决策", "决定", "采用", "选型", "待办", "下一步", "TODO", "decision"]
+    else:
+        terms = [] if all_in_range else _extract_query_terms(q)
     broad = _is_broad_review_query(q, terms)
     ai_search_note: str | None = None
     if not broad and q and (target_engine in ("cloud", "ollama")):
@@ -474,7 +483,7 @@ def gather_review_evidence(
         }
 
         # 1) 采集 events 表可见记录并逐条调用 collector.trace_event 做授权与脱敏核验
-        if "events" in tables:
+        if "events" in tables and not documents_only:
             _apply_visible_events_filter(conn)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
             has_project = "project" in cols

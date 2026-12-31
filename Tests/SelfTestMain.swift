@@ -87,15 +87,15 @@ struct SelfTestRunner {
 
         // ========== Part B：M2 真实 B/C 融合闭环验证 ==========
 
-        // 7. 默认配置：授权目录为空、来源开关关闭、DSH/Claude Code 不可用
+        // 7. 默认配置：授权目录为空、来源开关关闭、DSH/Claude Code 可用
         let defaultCfg = backend.listConfig()
         assertTrue(defaultCfg.ok, "list_config 应成功")
         assertTrue(defaultCfg.config.authorizedDirs.isEmpty, "默认授权目录必须为空")
         assertTrue(defaultCfg.config.excludedDirs.isEmpty, "默认排除目录必须为空")
         assertEqual(defaultCfg.config.sources["codex"]?.enabled, false, "Codex 默认关闭")
         assertEqual(defaultCfg.config.sources["antigravity"]?.enabled, false, "Antigravity 默认关闭")
-        assertEqual(defaultCfg.config.sources["dsh"]?.supported, false, "DSH 应标记为即将支持(supported=false)")
-        assertEqual(defaultCfg.config.sources["claude_code"]?.supported, false, "Claude Code 应标记为即将支持(supported=false)")
+        assertEqual(defaultCfg.config.sources["dsh"]?.supported, true, "DSH 应支持")
+        assertEqual(defaultCfg.config.sources["claude_code"]?.supported, true, "Claude Code 应支持")
 
         let emptyImport = backend.importSources()
         assertTrue(emptyImport.ok, "未授权目录时 import_sources 应正常返回提示")

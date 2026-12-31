@@ -25,6 +25,8 @@ public final class SettingsWindowController: NSWindowController {
     }
 
     private var bridgeConfig: BridgeConfig
+    private let policyQueue = DispatchQueue(label: "pdm.cloud.policy", qos: .userInitiated)
+    private var policyRevision = 0
     private let importSettingsView: ImportSettingsView
     private let modelBudgetSettingsView: ModelBudgetSettingsView
     private let mcpSettingsView: MCPSettingsView
@@ -89,6 +91,7 @@ public final class SettingsWindowController: NSWindowController {
     }
 
     public func updateBridgeConfig(_ newConfig: BridgeConfig) {
+        policyRevision += 1
         self.bridgeConfig = newConfig
         dbPathLabel.stringValue = newConfig.databasePath
     }
@@ -424,10 +427,12 @@ public final class SettingsWindowController: NSWindowController {
 
     private func reloadCloudPolicy() {
         let backend = PythonBridgeBackend(config: bridgeConfig)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        policyRevision += 1
+        let revision = policyRevision
+        policyQueue.async { [weak self] in
             let resp = backend.getCloudArchiveConfig()
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.policyRevision == revision else { return }
                 if resp.ok {
                     self.currentCloudConfig = resp.config
                     self.autoVerifySwitch.state = resp.config.autoVerifyAfterUpload ? .on : .off
@@ -497,12 +502,16 @@ public final class SettingsWindowController: NSWindowController {
         let backend = PythonBridgeBackend(config: bridgeConfig)
         cloudPolicyStatusLabel.textColor = .systemBlue
         cloudPolicyStatusLabel.stringValue = "正在保存云归档策略…"
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let resp = backend.saveCloudArchiveConfig(snapshot)
+        policyRevision += 1
+        let revision = policyRevision
+        policyQueue.async { [weak self] in
+            let resp = backend.saveCloudArchiveConfig(snapshot, policyOnly: true)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.policyRevision == revision else { return }
                 if resp.ok {
                     self.currentCloudConfig = resp.config
+                    self.autoVerifySwitch.state = resp.config.autoVerifyAfterUpload ? .on : .off
+                    self.allowUnverifiedReleaseSwitch.state = resp.config.allowUnverifiedRelease ? .on : .off
                     self.cloudPolicyStatusLabel.textColor = .systemGreen
                     self.cloudPolicyStatusLabel.stringValue = resp.config.allowUnverifiedRelease
                         ? "✓ 已保存：极速模式已开启（允许跳过校验直接释放热副本）"

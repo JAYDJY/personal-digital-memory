@@ -277,6 +277,13 @@ def _init_cloud_db(conn: sqlite3.Connection) -> None:
         """
     )
     q_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cloud_archive_queue)").fetchall()}
+    for key, default in (("auto_verify_after_upload", 1), ("allow_unverified_release", 0)):
+        if key not in cfg_cols:
+            try:
+                conn.execute(f"ALTER TABLE cloud_archive_config ADD COLUMN {key} INTEGER NOT NULL DEFAULT {default}")
+            except sqlite3.OperationalError:
+                if key not in {r[1] for r in conn.execute("PRAGMA table_info(cloud_archive_config)")}:
+                    raise
     if "provider_settings" not in cfg_cols:
         with conn:
             if not conn.in_transaction:
@@ -968,7 +975,7 @@ def normalize_cloud_archive_config(raw: dict[str, Any] | None) -> dict[str, Any]
         "pause_on_low_battery": bool(payload.get("pause_on_low_battery", True)),
         "low_battery_threshold": threshold,
         "auto_verify_after_upload": bool(payload.get("auto_verify_after_upload", True)),
-        "allow_unverified_release": bool(payload.get("allow_unverified_release", False)),
+        "allow_unverified_release": payload.get("allow_unverified_release") is True,
         "sync_targets": _clean_sync_targets(payload.get("sync_targets")),
         "updated_at": payload.get("updated_at"),
     }
@@ -982,6 +989,11 @@ def load_cloud_archive_config(db_path: str | os.PathLike[str]) -> dict[str, Any]
     try:
         with closing(sqlite3.connect(db_file)) as conn:
             cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cloud_archive_config)").fetchall()}
+            policy = {}
+            if {"auto_verify_after_upload", "allow_unverified_release"} <= cols:
+                flags = conn.execute("SELECT auto_verify_after_upload,allow_unverified_release FROM cloud_archive_config WHERE id=1").fetchone()
+                if flags:
+                    policy = dict(auto_verify_after_upload=flags[0] != 0, allow_unverified_release=flags[1] == 1)
             extra = conn.execute("SELECT provider_settings FROM cloud_archive_config WHERE id=1").fetchone() if "provider_settings" in cols else None
             if "sync_targets" in cols:
                 row = conn.execute(
@@ -1026,6 +1038,7 @@ def load_cloud_archive_config(db_path: str | os.PathLike[str]) -> dict[str, Any]
 
     return normalize_cloud_archive_config(
         {
+            **policy,
             "provider_settings": json.loads(extra[0]) if extra else {},
             "enabled": bool(row[0]),
             "provider": row[1],
@@ -1081,7 +1094,7 @@ def save_cloud_archive_config(
             "only_on_ac_power",
             "pause_on_low_battery",
             "low_battery_threshold",
-            "sync_targets", "provider_settings",
+            "sync_targets", "provider_settings", "auto_verify_after_upload", "allow_unverified_release",
         ):
             if k in safe_incoming:
                 merged[k] = safe_incoming[k]
@@ -1130,7 +1143,10 @@ def save_cloud_archive_config(
                 now,
             ),
         )
-        conn.execute("UPDATE cloud_archive_config SET provider_settings=? WHERE id=1", (json.dumps(normalized["provider_settings"]),))
+        conn.execute("""UPDATE cloud_archive_config SET provider_settings=?,
+                     auto_verify_after_upload=?, allow_unverified_release=? WHERE id=1""",
+                     (json.dumps(normalized["provider_settings"]), int(normalized["auto_verify_after_upload"]),
+                      int(normalized["allow_unverified_release"])))
         for row in conn.execute("SELECT queue_id,target_provider,file_path FROM cloud_archive_queue WHERE status IN ('queued','uploading')").fetchall():
             qid, target, path = row
             if not _target_allowed(normalized, target, path, conn) or _destination(old,target) != _destination(normalized,target):
@@ -1476,7 +1492,9 @@ def _run_cloud_restic(
     # 性能优化：真实 Google Drive 远端优先走本机常驻元数据缓存代理（cloud_proxy.py），
     # 复用 HTTP/2 连接与 /config /keys /index /snapshots 内存缓存，将单次取回/同步从 ~10s 压到 ~1.5s。
     proxy_repo: str | None = None
-    if not fresh and isinstance(adapter, GDriveRcloneAdapter) and remote_uri.startswith("rclone:"):
+    # Repository creation uses rclone stdio directly: the metadata proxy may
+    # time out on the initial REST create request before config exists.
+    if not fresh and args != ["init"] and isinstance(adapter, GDriveRcloneAdapter) and remote_uri.startswith("rclone:"):
         try:
             try:
                 import cloud_proxy as _cp
@@ -2649,7 +2667,7 @@ def release_local_hot_copy(
                 "message": "该版本尚未归档至云端，坚决拒绝释放本地热副本。",
             }
 
-        allow_fast_skip = bool(skip_verify) and bool(cfg.get("allow_unverified_release", False))
+        allow_fast_skip = (skip_verify is True) and bool(cfg.get("allow_unverified_release", False))
         if not allow_fast_skip and (not bool(arch["verified"]) or not arch["verified_at"]):
             return {
                 "ok": False,
@@ -2679,6 +2697,9 @@ def release_local_hot_copy(
         if allow_fast_skip:
             # 极速模式（用户已在设置中显式开启）：跳过耗时回读，直接以已有云端快照记录逻辑转冷
             conn.execute("BEGIN IMMEDIATE")
+            policy = conn.execute("SELECT allow_unverified_release FROM cloud_archive_config WHERE id=1").fetchone()
+            if not policy or policy[0] != 1:
+                return dict(ok=False, released=False, reason="state_changed", message="极速模式已关闭，本地版本已保留")
             arch = conn.execute(
                 "SELECT * FROM cloud_archives WHERE version_id=? AND local_released=0 ORDER BY verified DESC, uploaded_at DESC LIMIT 1",
                 (vid,),
@@ -2805,15 +2826,17 @@ def release_local_hot_copy(
         "version_id": vid,
         "cloud_snapshot_id": cloud_snapshot_id,
         "storage_tier": "cold_cloud",
-        "verified": True,
-        "verified_at": arch["verified_at"],
+        "verified": not allow_fast_skip,
+        "verification_skipped": allow_fast_skip,
+        "verified_at": None if allow_fast_skip else arch["verified_at"],
         "released_at": released_at,
         "local_index_preserved": True,
         "freed_bytes": freed_bytes,
         "released_bytes": int(arch["size_bytes"]),
         "pending_reclaim": freed_detail.startswith("restic_forget"),
         "redundancy_warning": True,
-        "message": "本次仅确认一份云端副本可恢复，冗余不足。已转冷，实际回收以仓库清理为准。",
+        "message": ("已跳过回读校验并转冷，未确认云端副本可恢复。请尽快执行逐云校验。" if allow_fast_skip
+                    else "本次仅确认一份云端副本可恢复，冗余不足。已转冷，实际回收以仓库清理为准。"),
         "freed_detail": freed_detail,
     }
 

@@ -27,12 +27,14 @@ public final class CloudArchiveView: NSView {
     private var isQueueSyncInFlight: Bool = false
     private var shouldPauseQueueSync: Bool = false
     private var reloadRequestSeq: Int = 0
+    private var pendingUserRefresh = false
     private var searchRequestSeq: Int = 0
     private var authRequestSeq: Int = 0
     private var verifyingVersionIds: Set<String> = []
     private var activeBackgroundTasks: [String: String] = [:]
     private var hasWarmedCloudProxy: Bool = false
     private var isAutoVerifyingAll: Bool = false
+    private var automaticRetryAfter: [String: Date] = [:]
     private var autoResumeTriggeredCount: Int = 0
     private var autoRetryAttempt: Int = 0
     private var autoRetryWorkItem: DispatchWorkItem?
@@ -174,7 +176,10 @@ public final class CloudArchiveView: NSView {
     }
 
     public func reloadFromBackend(userInitiatedRefresh: Bool = false) {
-        if userInitiatedRefresh { searchRequestSeq += 1 }
+        if userInitiatedRefresh {
+            searchRequestSeq += 1
+            pendingUserRefresh = true
+        }
         let searchAtStart = searchRequestSeq
         reloadRequestSeq += 1
         let reqSeq = reloadRequestSeq
@@ -209,6 +214,8 @@ public final class CloudArchiveView: NSView {
 
             DispatchQueue.main.async {
                 guard let self, reqSeq == self.reloadRequestSeq else { return }
+                let finishUserRefresh = self.pendingUserRefresh
+                self.pendingUserRefresh = false
                 var notices: [String] = []
 
                 if cfgResp.ok {
@@ -244,7 +251,7 @@ public final class CloudArchiveView: NSView {
                 self.renderAll()
                 if !notices.isEmpty {
                     self.setStatusBanner(notices.joined(separator: " · "), color: .secondaryLabelColor)
-                } else if userInitiatedRefresh {
+                } else if finishUserRefresh {
                     let searchTag = self.isSearchResultMode && !self.activeSearchQuery.isEmpty ? "（已保留筛选「\(self.activeSearchQuery)」）" : ""
                     self.setStatusBanner(
                         "已刷新：当前显示 \(visibleItems.count) 条归档\(searchTag) · 待上传队列 \(self.queuePendingCount) 项（耗时 \(elapsedMs) ms）。",
@@ -275,7 +282,8 @@ public final class CloudArchiveView: NSView {
         guard cloudConfig.autoVerifyAfterUpload else { return }
         // 只要存在任一已上传云盘尚未通过校验，后台自动顺手补齐校验（不再因 1 家通过就忽略其余云盘）
         let unverifiedPairs: [(item: CloudArchiveItem, providers: [String])] = archives.compactMap { item in
-            guard item.canRetrieveFromCloud, !verifyingVersionIds.contains(item.versionId) else { return nil }
+            guard item.canRetrieveFromCloud, !verifyingVersionIds.contains(item.versionId),
+                  (automaticRetryAfter[item.versionId] ?? .distantPast) <= Date() else { return nil }
             let allProvs = item.remoteProviders.isEmpty ? [item.remoteProvider] : item.remoteProviders
             let pending = allProvs.filter { !(item.providerChecks[$0] ?? (item.verified && $0 == item.remoteProvider)) }
             return pending.isEmpty ? nil : (item, pending)
@@ -286,17 +294,17 @@ public final class CloudArchiveView: NSView {
         for pair in batch {
             verifyingVersionIds.insert(pair.item.versionId)
         }
-        setStatusBanner("已开启上传后自动校验：正在后台逐云校验 \(batch.count) 个未完成校验的云端版本…", color: .systemBlue)
+        beginBackgroundTask(key: "automatic-verification", label: "自动校验 \(batch.count) 项")
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            var passed = 0
+            var failed = [String: String]()
             for pair in batch {
                 for prov in pair.providers {
+                    guard DispatchQueue.main.sync(execute: {
+                        self?.cloudConfig.enabled == true && self?.cloudConfig.autoVerifyAfterUpload == true
+                    }) else { break }
                     let resp = backend.verifyCloudArchive(versionId: pair.item.versionId, provider: prov)
-                    if resp.ok && resp.verified {
-                        passed += 1
-                        DispatchQueue.main.async {
-                            self?.reloadFromBackend()
-                        }
+                    if !resp.ok || !resp.verified {
+                        failed[pair.item.versionId, default: ""] += "\(prov): \(resp.error ?? resp.message) "
                     }
                 }
             }
@@ -306,22 +314,21 @@ public final class CloudArchiveView: NSView {
                     self.verifyingVersionIds.remove(pair.item.versionId)
                 }
                 self.isAutoVerifyingAll = false
-                if passed > 0 {
-                    self.setStatusBanner("后台自动逐云校验完成：新增确认 \(passed) 份云端副本可用。", color: .systemGreen)
-                    self.reloadFromBackend()
-                }
+                self.endBackgroundTask(key: "automatic-verification")
+                for id in failed.keys { self.automaticRetryAfter[id] = Date().addingTimeInterval(300) }
+                self.verifyButton.toolTip = failed.isEmpty ? "逐云回读并核对内容" : failed.values.joined(separator: "\n")
+                self.reloadFromBackend()
             }
         }
     }
 
     /// 供「设置中心 → 云归档策略」实时同步配置并生效
     public func applyPolicyFromSettings(autoVerify: Bool, allowUnverifiedRelease: Bool) {
+        reloadRequestSeq += 1
         cloudConfig.autoVerifyAfterUpload = autoVerify
         cloudConfig.allowUnverifiedRelease = allowUnverifiedRelease
         renderActionBar()
-        if autoVerify {
-            warmupProxyAndAutoVerifyIfNeeded()
-        }
+        reloadFromBackend()
     }
 
     // MARK: - 实时电源监听（IOKit.ps）与网络恢复监听（NWPathMonitor）
@@ -1733,7 +1740,9 @@ public final class CloudArchiveView: NSView {
     }
 
     private func setStatusBanner(_ text: String, color: NSColor) {
+        pendingUserRefresh = false
         statusBannerLabel.stringValue = text
+        statusBannerLabel.toolTip = text
         statusBannerLabel.textColor = color
     }
 
@@ -1823,7 +1832,7 @@ public final class CloudArchiveView: NSView {
         let cfg = collectConfigFromUI()
         let backend = PythonBridgeBackend(config: bridgeConfig)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let resp = backend.saveCloudArchiveConfig(cfg)
+            let resp = backend.saveCloudArchiveConfig(cfg, preservePolicy: true)
             DispatchQueue.main.async {
                 guard let self else { return }
                 if resp.ok {
@@ -2605,6 +2614,7 @@ public final class CloudArchiveView: NSView {
                 let allPassed = results.allSatisfy { $0.ok && $0.verified }
                 let anyPassed = results.contains { $0.ok && $0.verified }
                 let color: NSColor = allPassed ? .systemGreen : (anyPassed ? .systemOrange : .systemRed)
+                if !allPassed { self.automaticRetryAfter[item.versionId] = Date().addingTimeInterval(300) }
                 self.setStatusBanner("逐云校验完成：\(summaryParts.joined(separator: " · "))", color: color)
                 self.reloadFromBackend()
             }
@@ -2667,7 +2677,7 @@ public final class CloudArchiveView: NSView {
                         resp.message.isEmpty
                             ? "已逻辑转冷本地热副本\(redNote)，本地索引已保留。"
                             : "\(resp.message)\(redNote)",
-                        color: .systemGreen
+                        color: isFastSkipMode ? .systemOrange : .systemGreen
                     )
                     self.reloadFromBackend()
                     self.onCloudArchiveMutated?()

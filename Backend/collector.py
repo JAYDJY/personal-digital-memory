@@ -971,6 +971,19 @@ def _insert_parsed_record(conn: sqlite3.Connection, rec: ParsedRecord) -> bool:
     return cur.rowcount == 1
 
 
+def _is_builtin_demo(path: Path) -> bool:
+    """Only the shipped, byte-identical sample intentionally mixes source owners."""
+    if path.name != "demo_events.jsonl":
+        return False
+    from build_demo import DEMO_RECORDS
+    expected = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in DEMO_RECORDS).encode()
+    try:
+        with _open_checked(path) as src:
+            return src.read(len(expected) + 1) == expected
+    except OSError:
+        return False
+
+
 def import_from_sources(
     db_path: str | os.PathLike[str],
     sources_config: dict[str, Any] | None = None,
@@ -1153,7 +1166,8 @@ def import_from_sources(
                     visited_files.add(canonical)
 
                     # 共享授权目录模式下对 .jsonl 做轻量来源嗅探，避免两个插件互相误吞对方文件
-                    if is_shared_mode and file_path.suffix.lower() == ".jsonl":
+                    demo = source_name in ("codex", "antigravity") and _is_builtin_demo(file_path)
+                    if is_shared_mode and not demo and file_path.suffix.lower() == ".jsonl":
                         owner = detect_jsonl_source_owner(file_path)
                         if owner is not None and owner != source_name:
                             if owner not in enabled_source_names:
@@ -1187,7 +1201,9 @@ def import_from_sources(
                     start_line = 0
                     is_jsonl = file_path.suffix.lower() == ".jsonl"
 
-                    if cursor_row is not None:
+                    # The demo is three lines. Each authorized plugin filters its own lines;
+                    # never share a resume offset across its two sources.
+                    if cursor_row is not None and not demo:
                         (
                             prev_offset,
                             prev_inode,
@@ -1246,6 +1262,15 @@ def import_from_sources(
                             head_hash = _compute_sha256(data[:head_len])
                         else:
                             parse_res = plugin.extract_records(file_path, start_offset=start_offset,start_line=start_line)
+                            if demo and not _is_builtin_demo(file_path):
+                                raise ValueError("演示文件读取期间已变更")
+                            if parse_res.error_code:
+                                reason = ("Zstandard 解压失败，请检查压缩文件及内置解压工具"
+                                          if parse_res.error_code == "zstd_error" else "解析失败，请检查格式与读取权限")
+                                errors.append(f"{file_path.name}：{reason}。修复后点击「立即增量导入」重试。")
+                                # Keep the old cursor. Legacy decompression failures have offset 0,
+                                # so non-empty files already bypass the fully consumed fast path.
+                                continue
                             with _open_checked(abs_file) as f_head:
                                 head_len = min(parse_res.offset, HEAD_HASH_BYTES)
                                 head_hash = _compute_head_hash(f_head, head_len)
@@ -1294,39 +1319,40 @@ def import_from_sources(
                             else:
                                 file_duplicates += 1
 
-                    conn.execute(
-                        """
-                        INSERT INTO file_cursors (
-                            file_path, offset, inode, dev, head_len, head_hash,
-                            source, mtime_ns, file_size, line_number, updated_at
+                    if not demo:
+                        conn.execute(
+                            """
+                            INSERT INTO file_cursors (
+                                file_path, offset, inode, dev, head_len, head_hash,
+                                source, mtime_ns, file_size, line_number, updated_at
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(file_path) DO UPDATE SET
+                                offset = excluded.offset,
+                                inode = excluded.inode,
+                                dev = excluded.dev,
+                                head_len = excluded.head_len,
+                                head_hash = excluded.head_hash,
+                                source = excluded.source,
+                                mtime_ns = excluded.mtime_ns,
+                                file_size = excluded.file_size,
+                                line_number = excluded.line_number,
+                                updated_at = excluded.updated_at
+                            """,
+                            (
+                                abs_file,
+                                parse_res.offset,
+                                inode,
+                                dev,
+                                head_len,
+                                head_hash,
+                                source_name,
+                                mtime_ns,
+                                file_size,
+                                parse_res.line_number,
+                                _now_iso(),
+                            ),
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(file_path) DO UPDATE SET
-                            offset = excluded.offset,
-                            inode = excluded.inode,
-                            dev = excluded.dev,
-                            head_len = excluded.head_len,
-                            head_hash = excluded.head_hash,
-                            source = excluded.source,
-                            mtime_ns = excluded.mtime_ns,
-                            file_size = excluded.file_size,
-                            line_number = excluded.line_number,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            abs_file,
-                            parse_res.offset,
-                            inode,
-                            dev,
-                            head_len,
-                            head_hash,
-                            source_name,
-                            mtime_ns,
-                            file_size,
-                            parse_res.line_number,
-                            _now_iso(),
-                        ),
-                    )
 
                     src_stats["imported_files"] += 1
                     src_stats["inserted"] += file_inserted

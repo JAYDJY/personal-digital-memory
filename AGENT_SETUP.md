@@ -1,8 +1,8 @@
 # AI Agent 一键安装与配置指南（AGENT_SETUP.md）
 
-## M8.3 安装与升级说明
+## M8.3.1 安装与升级说明
 
-GitHub 版本为 v0.8.3，应用内显示 2.1.3（Build 8）。使用 Release 的 `PersonalDigitalMemory-M8.3-arm64.dmg` 并按 `SHA256SUMS.txt` 核验。M8.3 新增独立 macOS 原生「⚙️ 设置」中心（支持 `⌘,`），主顶栏精简为 5 个高频核心工作台，并全面升级云归档校验体验（上传后自动逐云回读校验、可选极速跳过校验释放热副本开关、逐云实时转圈计时与逐家即时刷新）。升级前建议备份数据库与本地版本仓。
+GitHub 版本为 v0.8.3.1，应用内显示 2.1.4（Build 9），要求 macOS 26 或更高版本及 Apple Silicon。使用 Release 的 `PersonalDigitalMemory-M8.3.1-arm64.dmg` 并按 `SHA256SUMS.txt` 核验。M8.3.1 内置 zstd，默认开启云端回读并关闭极速释放。沿用 M8.3 的独立 macOS 原生「⚙️ 设置」中心（支持 `⌘,`），主顶栏精简为 5 个高频核心工作台，并全面升级云归档校验体验（上传后自动逐云回读校验、可选极速跳过校验释放热副本开关、逐云实时转圈计时与逐家即时刷新）。升级前建议备份数据库与本地版本仓。
 
 > **本文档专门写给具备本机终端/工具能力的 AI Agent（Claude Code、Cursor、Antigravity、OpenClaw、Windsurf 等）阅读并执行。**  
 > 当用户把本仓库或本文档交给你，要求「帮我安装配置好个人数字记忆」时，请严格按照下面的分阶段协议执行：  
@@ -55,14 +55,17 @@ if [ -z "$DMG_URL" ]; then
   exit 1
 fi
 
-DMG_PATH="${TMP_DIR}/PersonalDigitalMemory.dmg"
+DMG_PATH="${TMP_DIR}/${DMG_URL##*/}"
 echo "正在下载: ${DMG_URL}"
 curl -fL --progress-bar -o "${DMG_PATH}" "${DMG_URL}"
+
+curl -fsSL "${DMG_URL%/*}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+(cd "$TMP_DIR" && shasum -a 256 -c SHA256SUMS.txt)
 
 # 2. 若存在旧版本，先优雅退出并清理残留后台剪藏服务
 osascript -e 'tell application "个人数字记忆" to quit' 2>/dev/null || true
 sleep 1
-pkill -f "serve_web_clipper" 2>/dev/null || true
+pkill -f "[s]erve_web_clipper" 2>/dev/null || true
 
 # 3. 挂载 DMG 并拷贝 .app 到 /Applications
 MOUNT_DIR="${TMP_DIR}/mnt"
@@ -181,7 +184,7 @@ open -a "Google Chrome" "chrome://extensions/" 2>/dev/null || true
 ## 常见问题（Agent 排障参考）
 
 - **问题 1：双击提示「已损坏」或「无法验证开发者」**  
-  原因：应用采用 ad-hoc 签名未公证，浏览器下载带 quarantine 标记。  
+  原因：应用采用本地证书签名，未经 Apple 公证，浏览器下载带 quarantine 标记。
   解决：重新执行 `xattr -cr "/Applications/个人数字记忆.app"`。
 - **问题 2：Chrome 扩展提示连接不到本地服务**  
   原因：应用未启动或残留旧进程。  

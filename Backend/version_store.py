@@ -946,6 +946,8 @@ def _capture_single_file(
                 str(backend_info["restic_bin"]),
                 repo_root,
                 tag_file=f"sha:{sha256_hex[:12]}",
+                low_impact=not (trigger_type == "auto_watch" and size_bytes <= 256 * 1024
+                                and file_path.suffix.lower() in {".md", ".txt"}),
             )
             repo_path_str = str((repo_root / "restic_repo").resolve())
         else:

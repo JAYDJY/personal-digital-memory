@@ -4,7 +4,7 @@ import Foundation
 /// M3「模型与预算」设置面板（纯原生 AppKit，无第三方依赖）：
 /// - 默认模式：无模型纯离线检索（不联网、不加载模型，保留核心检索与原文校验）
 /// - 本地模型（Ollama）：服务地址、模型选择（qwen3:8b / qwen3:4b 等）、思考模式开关（think: true/false）、空闲卸载策略、连接测试
-/// - 云端模型（默认关闭，用户显式开启）：DeepSeek Flash Low（默认低档），预留 OpenAI / Claude / Gemini / 自定义兼容 API（API Key 安全保存于系统钥匙串，绝不写入源码或日志）
+/// - 云端模型（默认关闭，用户显式开启）：DeepSeek Flash Low（默认低档），预留 OpenAI / Claude / Gemini / 自定义兼容 API（API Key 安全保存于本机凭据文件，绝不写入源码或日志）
 /// - 真实预算管理：单次/每日/每月上限（元）、已用估算与调用/Token 统计、超预算强制拦截云端调用并自动降级回本地检索
 public final class ModelBudgetSettingsView: NSView {
     private var bridgeConfig: BridgeConfig
@@ -41,7 +41,7 @@ public final class ModelBudgetSettingsView: NSView {
     private let fetchCloudModelsButton = NSButton(title: "刷新 /v1/models", target: nil, action: nil)
     private let cloudBaseUrlField = NSTextField()
     private let cloudApiKeyField = NSSecureTextField()
-    private let saveKeyButton = NSButton(title: "安全保存到钥匙串", target: nil, action: nil)
+    private let saveKeyButton = NSButton(title: "保存到本机凭据文件", target: nil, action: nil)
     private let testCloudButton = NSButton(title: "测试云端连接", target: nil, action: nil)
     private let clearKeyButton = NSButton(title: "清除 Key", target: nil, action: nil)
     private let keyStatusLabel = NSTextField(labelWithString: "")
@@ -212,7 +212,7 @@ public final class ModelBudgetSettingsView: NSView {
 
         // 3. 云端模型（默认关闭）卡片
         let cloudCard = makeCardBox()
-        let cloudStack = makeSectionStack(title: "3. 云端模型（默认关闭，需显式开启）", subtitle: "API Key 仅保存在本机钥匙串，绝不写入项目源码或日志")
+        let cloudStack = makeSectionStack(title: "3. 云端模型（默认关闭，需显式开启）", subtitle: "API Key 存在本机 cloud_api_keys.json，文件权限设为仅当前用户可读写")
 
         let cloudSwitchRow = NSStackView()
         cloudSwitchRow.orientation = .horizontal
@@ -242,7 +242,7 @@ public final class ModelBudgetSettingsView: NSView {
         fetchCloudModelsButton.action = #selector(handleFetchCloudModelsClicked)
 
         cloudBaseUrlField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        cloudApiKeyField.placeholderString = "输入 API Key（按服务商独立存入钥匙串，不落盘源码或日志）"
+        cloudApiKeyField.placeholderString = "输入 API Key（按服务商保存在本机凭据文件）"
 
         saveKeyButton.bezelStyle = .rounded
         saveKeyButton.controlSize = .small
@@ -414,7 +414,7 @@ public final class ModelBudgetSettingsView: NSView {
         let inKeychain = KeychainKeyStore.hasKey(forProvider: provider)
         if inKeychain {
             keyStatusLabel.textColor = .systemGreen
-            keyStatusLabel.stringValue = "当前服务商（\(provider)）API Key：已安全保存（仅存系统钥匙串，不落盘日志）"
+            keyStatusLabel.stringValue = "当前服务商（\(provider)）API Key：已安全保存（仅存本机凭据文件，不落盘日志）"
         } else {
             keyStatusLabel.textColor = .secondaryLabelColor
             keyStatusLabel.stringValue = "当前服务商（\(provider)）API Key：未配置（调用时将自动降级回本地离线检索）"
@@ -493,7 +493,7 @@ public final class ModelBudgetSettingsView: NSView {
 
         guard !apiKey.isEmpty else {
             cloudStatusLabel.textColor = .systemOrange
-            cloudStatusLabel.stringValue = "未检测到 \(provider) 的 API Key：请先输入并点击「安全保存到钥匙串」后再测试连接。"
+            cloudStatusLabel.stringValue = "未检测到 \(provider) 的 API Key：请先输入并点击「保存到本机凭据文件」后再测试连接。"
             return
         }
 
@@ -615,10 +615,10 @@ public final class ModelBudgetSettingsView: NSView {
             modelConfig.cloud.apiKeyConfigured = true
             updateKeyStatusLabel()
             feedbackLabel.textColor = .systemGreen
-            feedbackLabel.stringValue = "已将 \(provider) API Key 安全存入 macOS 系统钥匙串（未写入源码或日志），请点击「保存模型与预算配置」同步状态。"
+            feedbackLabel.stringValue = "已将 \(provider) API Key 安全存入 本机凭据文件（未写入源码或日志），请点击「保存模型与预算配置」同步状态。"
         } else {
             feedbackLabel.textColor = .systemRed
-            feedbackLabel.stringValue = "写入系统钥匙串失败，请检查系统钥匙串访问权限。"
+            feedbackLabel.stringValue = "写入本机凭据文件失败，请检查本机凭据文件访问权限。"
         }
     }
 
@@ -627,7 +627,7 @@ public final class ModelBudgetSettingsView: NSView {
         let deleted = KeychainKeyStore.deleteKey(forProvider: provider)
         guard deleted else {
             feedbackLabel.textColor = .systemRed
-            feedbackLabel.stringValue = "清除 \(provider) API Key 失败：系统钥匙串拒绝删除，请检查权限。"
+            feedbackLabel.stringValue = "清除 \(provider) API Key 失败：本机凭据文件拒绝删除，请检查权限。"
             return
         }
         modelConfig.cloud.apiKeyConfigured = false
@@ -649,10 +649,10 @@ public final class ModelBudgetSettingsView: NSView {
                     self.onModelConfigChanged?(resp.config)
                     self.onMonthlySpendUpdated?(resp.usage.monthlyCostCny)
                     self.feedbackLabel.textColor = .systemGreen
-                    self.feedbackLabel.stringValue = "已从系统钥匙串、内存缓存与本地配置彻底清除 \(provider) API Key。"
+                    self.feedbackLabel.stringValue = "已从本机凭据文件、内存缓存与本地配置彻底清除 \(provider) API Key。"
                 } else {
                     self.feedbackLabel.textColor = .systemRed
-                    self.feedbackLabel.stringValue = "钥匙串已清除，但同步配置失败：\(resp.error ?? "未知错误")"
+                    self.feedbackLabel.stringValue = "本机凭据已清除，但同步配置失败：\(resp.error ?? "未知错误")"
                 }
             }
         }

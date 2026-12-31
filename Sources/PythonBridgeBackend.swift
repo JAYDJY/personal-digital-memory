@@ -492,11 +492,19 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
     }
 
-    public func previewFileVersion(versionId: String) -> FileVersionPreviewResponse {
-        let payloadString = serializeDict(["version_id": versionId])
+    public func previewFileVersion(versionId: String, cached: FileVersionPreviewResponse? = nil,
+                                   snapshot: String? = nil) -> FileVersionPreviewResponse {
+        var request = ["version_id": versionId]
+        if let cached, let snapshot, !snapshot.isEmpty {
+            request["cached_sha256"] = cached.sha256
+            request["cached_snapshot"] = snapshot
+        }
+        let payloadString = serializeDict(request)
         switch runBridgeProcess(extraArgs: ["--action", "preview_file_version", "--payload", payloadString]) {
         case .success(let stdout, _):
             do {
+                if let cached, let response = try? JSONSerialization.jsonObject(with: stdout) as? [String: Any],
+                   response["cache_valid"] as? Bool == true { return cached }
                 return try decodeJSON(FileVersionPreviewResponse.self, from: stdout)
             } catch {
                 return FileVersionPreviewResponse(ok: false, versionId: versionId, error: "解析 preview_file_version JSON 失败：\(error.localizedDescription)")
@@ -587,15 +595,24 @@ public final class PythonBridgeBackend: MemoryBackend, @unchecked Sendable {
         }
     }
 
-    public func saveCloudArchiveConfig(_ cfg: CloudArchiveConfig) -> CloudArchiveConfigResponse {
-        let payloadString: String
+    private static let cloudSaveLock = NSLock()
+
+    public func saveCloudArchiveConfig(_ cfg: CloudArchiveConfig, policyOnly: Bool = false, preservePolicy: Bool = false) -> CloudArchiveConfigResponse {
+        // Settings and the archive panel own different fields. Serialize bridge writers.
+        Self.cloudSaveLock.lock()
+        defer { Self.cloudSaveLock.unlock() }
+        let payload: String
         do {
             let data = try JSONEncoder().encode(cfg)
-            payloadString = String(data: data, encoding: .utf8) ?? "{}"
+            let keys: Set<String> = ["auto_verify_after_upload", "allow_unverified_release"]
+            let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            payload = serializeDict(dict.filter { key, _ in
+                policyOnly ? keys.contains(key) : (!preservePolicy || !keys.contains(key))
+            })
         } catch {
             return CloudArchiveConfigResponse(ok: false, action: "save_cloud_archive_config", error: "序列化云归档配置失败：\(error.localizedDescription)")
         }
-        switch runBridgeProcess(extraArgs: ["--action", "save_cloud_archive_config", "--payload", payloadString]) {
+        switch runBridgeProcess(extraArgs: ["--action", "save_cloud_archive_config", "--payload", payload]) {
         case .success(let stdout, _):
             do {
                 return try decodeJSON(CloudArchiveConfigResponse.self, from: stdout)

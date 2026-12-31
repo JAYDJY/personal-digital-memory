@@ -24,8 +24,8 @@ fi
 STAGE="$BUILD_DIR/dmg-stage"
 cleanup() { rm -rf "$BUILD_DIR"; }
 trap cleanup EXIT
-echo "==> 清理旧构建产物与 Python 缓存..."
-rm -rf "$APP_BUNDLE" "$ROOT_DIR/Backend/__pycache__"
+echo "==> 创建临时构建目录..."
+rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$BACKEND_RES_DIR" "$DIST_DIR"
 
 echo "==> 使用本机 swiftc 编译 arm64 原生 AppKit 应用（纯系统框架，无第三方依赖）..."
@@ -60,10 +60,7 @@ unzip -q "$SEED" '*/Contents/Resources/runtime/*' '*/Contents/Resources/bin/*' -
 for part in runtime bin; do
   mv "$STAGE/$APP_NAME.app/Contents/Resources/$part" "$RESOURCES_DIR/"
 done
-if [ ! -x "$RESOURCES_DIR/bin/zstd" ] && [ -x "/opt/homebrew/bin/zstd" ]; then
-  cp "/opt/homebrew/bin/zstd" "$RESOURCES_DIR/bin/zstd"
-  chmod 755 "$RESOURCES_DIR/bin/zstd"
-fi
+bash "$ROOT_DIR/Scripts/build-zstd.sh" "$RESOURCES_DIR/bin"
 rm -rf "$STAGE"
 echo "==> 清理扩展属性并由内到外签名全部 Mach-O..."
 xattr -cr "$APP_BUNDLE"
@@ -83,10 +80,10 @@ fi
 echo "    使用签名身份: $SIGN_ID"
 while IFS= read -r -d '' binary; do
   if file -b "$binary" | grep -q 'Mach-O'; then
-    codesign --force --sign "$SIGN_ID" "${SIGN_KC_ARGS[@]}" "$binary"
+    codesign --force --sign "$SIGN_ID" ${SIGN_KC_ARGS[@]+"${SIGN_KC_ARGS[@]}"} "$binary"
   fi
 done < <(find "$CONTENTS_DIR" -type f -print0)
-codesign --force --sign "$SIGN_ID" "${SIGN_KC_ARGS[@]}" "$APP_BUNDLE"
+codesign --force --sign "$SIGN_ID" ${SIGN_KC_ARGS[@]+"${SIGN_KC_ARGS[@]}"} "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> 打包 ZIP 与拖拽安装 DMG..."
@@ -95,13 +92,13 @@ mkdir -p "$STAGE"
 mv "$APP_BUNDLE" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp "$ROOT_DIR/Docs/INSTALL.md" "$STAGE/安装说明.txt"
-hdiutil create -volname "个人数字记忆" -srcfolder "$STAGE" -format UDZO -ov "$DIST_DIR/个人数字记忆-M8.3-arm64.dmg"
+hdiutil create -volname "个人数字记忆" -srcfolder "$STAGE" -format UDZO -ov "$DIST_DIR/个人数字记忆-M8.3.1-arm64.dmg"
 rm -rf "$STAGE"
 
-echo "==> 打包完整 M8.3 源码压缩包（Swift 原生前端 + 20 个完整真实后端模块 + Chrome 扩展 + 全量测试 + 构建脚本）..."
+echo "==> 打包完整 M8.3.1 源码压缩包（Swift 原生前端 + 20 个完整真实后端模块 + Chrome 扩展 + 全量测试 + 构建脚本）..."
 (
   cd "$ROOT_DIR/.."
-  zip -r -q "$DIST_DIR/PersonalDigitalMemory-M8.3-src.zip" \
+  zip -r -q "$DIST_DIR/PersonalDigitalMemory-M8.3.1-src.zip" \
     PersonalDigitalMemory/Sources \
     PersonalDigitalMemory/Backend \
     PersonalDigitalMemory/ChromeExtension \

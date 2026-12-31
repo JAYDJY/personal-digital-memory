@@ -690,51 +690,9 @@ def _resolve_version_bytes_from_db(
     version_id: str,
 ) -> tuple[bytes, str, float | int | str | None]:
     """从 SQLite file_versions 表加载并 SHA-256 校验指定版本字节流（与 M4-C 解耦）。"""
+    row = _hot_version_row(db_path, version_id)
+    rec = dict(row)
     vid = version_id.strip()
-    if not vid:
-        raise ValueError("version_id 不能为空")
-    with closing(sqlite3.connect(db_path)) as conn:
-        tbl = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='file_versions'"
-        ).fetchone()
-        if tbl is None:
-            raise ValueError("当前数据库尚未初始化 file_versions 表")
-        conn.row_factory = sqlite3.Row
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(file_versions)").fetchall()}
-        row = None
-        if "version_id" in cols:
-            row = conn.execute(
-                "SELECT * FROM file_versions WHERE version_id = ? LIMIT 1", (vid,)
-            ).fetchone()
-        if row is None and "id" in cols:
-            row = conn.execute(
-                "SELECT * FROM file_versions WHERE id = ? LIMIT 1", (vid,)
-            ).fetchone()
-        if row is None:
-            raise ValueError(f"未找到指定版本记录：{vid}")
-        rec = dict(row)
-        # 若该版本已安全释放本地热副本进入云端冷归档，直接给出清晰的中文引导，不抛底层 Restic 英文报错
-        ca_tbl = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='cloud_archives'"
-        ).fetchone()
-        if ca_tbl is not None:
-            ca_row = conn.execute(
-                "SELECT storage_tier, local_released, remote_provider, cloud_snapshot_id FROM cloud_archives WHERE version_id = ? LIMIT 1",
-                (vid,),
-            ).fetchone()
-            if ca_row is not None and (
-                str(ca_row["storage_tier"] or "") == "cold_cloud"
-                or int(ca_row["local_released"] or 0) == 1
-            ):
-                ver_num = rec.get("version_num")
-                v_tag = f"V{ver_num}" if ver_num else vid
-                prov = str(ca_row["remote_provider"] or "云端")
-                snap = str(ca_row["cloud_snapshot_id"] or "")[:10]
-                raise ValueError(
-                    f"该版本（{v_tag}）已安全释放本地热副本，当前安全存储在纯云端冷归档（{prov} · 快照 {snap}）。\n"
-                    f"如需查看或恢复内容，请切换到顶部「云归档」标签页，选中该版本后点击「云端同步回本地」（恢复预览与对比）或「另存为取回…」。"
-                )
-
     expected_sha = str(
         rec.get("sha256") or rec.get("content_sha256") or rec.get("raw_sha256") or ""
     ).strip().lower()
@@ -804,6 +762,55 @@ def _resolve_version_bytes_from_db(
     return raw_bytes, filename, mtime_val
 
 
+def _hot_version_row(db_path: str | Path, version_id: str) -> sqlite3.Row:
+    vid = version_id.strip()
+    if not vid:
+        raise ValueError("version_id 不能为空")
+    with closing(sqlite3.connect(db_path)) as conn:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='file_versions'"
+        ).fetchone()
+        if tbl is None:
+            raise ValueError("当前数据库尚未初始化 file_versions 表")
+        conn.row_factory = sqlite3.Row
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(file_versions)").fetchall()}
+        row = None
+        if "version_id" in cols:
+            row = conn.execute(
+                "SELECT * FROM file_versions WHERE version_id = ? LIMIT 1", (vid,)
+            ).fetchone()
+        if row is None and "id" in cols:
+            row = conn.execute(
+                "SELECT * FROM file_versions WHERE id = ? LIMIT 1", (vid,)
+            ).fetchone()
+        if row is None:
+            raise ValueError(f"未找到指定版本记录：{vid}")
+        rec = dict(row)
+        # 若该版本已安全释放本地热副本进入云端冷归档，直接给出清晰的中文引导，不抛底层 Restic 英文报错
+        ca_tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='cloud_archives'"
+        ).fetchone()
+        if ca_tbl is not None:
+            ca_row = conn.execute(
+                "SELECT storage_tier, local_released, remote_provider, cloud_snapshot_id FROM cloud_archives WHERE version_id = ? LIMIT 1",
+                (vid,),
+            ).fetchone()
+            if ca_row is not None and (
+                str(ca_row["storage_tier"] or "") == "cold_cloud"
+                or int(ca_row["local_released"] or 0) == 1
+            ):
+                ver_num = rec.get("version_num")
+                v_tag = f"V{ver_num}" if ver_num else vid
+                prov = str(ca_row["remote_provider"] or "云端")
+                snap = str(ca_row["cloud_snapshot_id"] or "")[:10]
+                raise ValueError(
+                    f"该版本（{v_tag}）已释放本地热副本，当前为纯云端冷归档（{prov} · 快照 {snap}）。\n"
+                    f"如需查看或恢复内容，请切换到顶部「云归档」标签页，选中该版本后点击「云端同步回本地」（恢复预览与对比）或「另存为取回…」。"
+                )
+
+    return row
+
+
 def _resolve_diff_side(
     db_path: str | Path,
     body: dict[str, Any],
@@ -864,6 +871,15 @@ def _preview_file_version_response(db_path: str | Path, body: dict[str, Any]) ->
         data = p.read_bytes()
         fname = explicit_name or p.name
     elif isinstance(body.get("version_id"), str) and body["version_id"].strip():
+        if body.get("cached_sha256"):
+            # Never return cached content from the bridge. Recheck live tier, identity and scope.
+            row = dict(_hot_version_row(db_path, body["version_id"]))
+            cfg = version_store.load_watch_config(db_path)
+            if not version_store._is_path_matching_watch_config(
+                    row["file_path"], cfg, version_store.resolve_repo_root(db_path, cfg)):
+                raise ValueError("该文件已不在当前监听授权范围，预览已失效")
+            if row.get("sha256") == body["cached_sha256"] and row.get("snapshot_id") == body.get("cached_snapshot"):
+                return {"ok": True, "action": "preview_file_version", "cache_valid": True}
         data, db_fname, _ = _resolve_version_bytes_from_db(db_path, body["version_id"])
         fname = explicit_name or db_fname
     elif isinstance(body.get("content_base64") or body.get("file_bytes_base64"), str):
@@ -1753,7 +1769,7 @@ def run_action(
         res = cloud_archive.release_local_hot_copy(
             db_path,
             vid,
-            skip_verify=bool(body.get("skip_verify", False)),
+            skip_verify=body.get("skip_verify") is True,
             restic_bin=body.get("restic_bin") if isinstance(body.get("restic_bin"), str) else None,
             rclone_bin=body.get("rclone_bin") if isinstance(body.get("rclone_bin"), str) else None,
         )

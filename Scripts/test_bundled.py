@@ -55,3 +55,12 @@ for component in ("test", "idlelib", "tkinter", "turtledemo", "ensurepip"):
     assert not (resources / "runtime/python/lib/python3.12" / component).exists()
 assert not list(resources.rglob("__pycache__"))
 print("PASS: bundled runtime, relative tools, forced resolution, search, MCP, snapshot/archive/restore")
+
+# Load the synthetic fixture while keeping application imports bound to the extracted package.
+sys.path.append(str(Path(__file__).resolve().parents[1] / "Backend"))
+import test_m831
+assert Path(test_m831.source_plugins._find_zstd_binary()).resolve() == resources / "bin/zstd"
+assert Path(test_m831.collector.__file__).resolve().parent == backend
+checks = unittest.defaultTestLoader.loadTestsFromModule(test_m831)
+result = unittest.TextTestRunner(verbosity=2).run(checks)
+assert result.wasSuccessful() and not result.skipped

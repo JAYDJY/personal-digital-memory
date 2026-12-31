@@ -1071,7 +1071,7 @@ public enum KeychainKeyStore {
         guard let data = try? JSONEncoder().encode(dict) else { return false }
         do {
             try data.write(to: keyFileURL, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFileURL.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFileURL.path)
             return true
         } catch {
             return false

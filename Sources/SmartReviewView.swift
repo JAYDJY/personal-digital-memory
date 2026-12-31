@@ -545,7 +545,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
             let defaultModel = (prov == currentModelConfig.cloud.provider && !currentModelConfig.cloud.model.isEmpty)
                 ? currentModelConfig.cloud.model
                 : preset.defaultModel
-            modelPicker.setOptions(opts, status: "云端 \(preset.label)（复用钥匙串密钥与预算上限）")
+            modelPicker.setOptions(opts, status: "云端 \(preset.label)（复用本机密钥与预算上限）")
             modelPicker.setSelectedModel(defaultModel)
         }
         refreshCostHint()
@@ -554,6 +554,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     private func refreshCostHint() {
         let count = selectedEvidenceIds.count
         guard count > 0 else {
+            reviewMetaLabel.stringValue = "已勾选 0 条，需选择可核验的证据才能生成复盘。"
+            reviewMetaLabel.textColor = .secondaryLabelColor
             synthesizeButton.isEnabled = false
             return
         }
@@ -569,7 +571,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
             let prov = selectedQuickProvider()
             let estCost = lastGatherResponse?.estimatedCostCny ?? 0.004
             let hasKey = KeychainKeyStore.hasKey(forProvider: prov)
-            let keyTip = hasKey ? "钥匙串 Key 已就绪" : "⚠ 未配置 \(prov) Key（将自动降级本地汇总）"
+            let keyTip = hasKey ? "本机 Key 已就绪" : "⚠ 未配置 \(prov) Key（将自动降级本地汇总）"
             reviewMetaLabel.textColor = hasKey ? .systemGreen : .systemOrange
             reviewMetaLabel.stringValue = String(
                 format: "已勾选 %d 条证据 · 云端 %@ / %@（始终脱敏）· 预估约 ¥%.4f（%@，受预算保护）",
@@ -763,6 +765,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         checkbox.title = "[\(item.refCode)] \(item.project)"
         checkbox.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
         checkbox.state = selectedEvidenceIds.contains(item.evidenceId) ? .on : .off
+        checkbox.isEnabled = item.verified
         checkbox.target = self
         checkbox.action = #selector(handleEvidenceCheckboxToggled(_:))
         checkbox.setContentHuggingPriority(.required, for: .horizontal)
@@ -834,7 +837,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     }
 
     @objc private func handleSelectAll() {
-        selectedEvidenceIds = Set(gatheredItems.map { $0.evidenceId })
+        selectedEvidenceIds = Set(gatheredItems.filter { $0.verified }.map { $0.evidenceId })
         if let resp = lastGatherResponse {
             renderEvidenceList(response: resp)
         }

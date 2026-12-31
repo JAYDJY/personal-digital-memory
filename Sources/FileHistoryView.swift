@@ -2,6 +2,7 @@ import AppKit
 import CoreServices
 import Foundation
 import Quartz
+import CryptoKit
 
 /// M4 WPS 风格「文件历史」原生 AppKit 视图：
 /// - 顶部区：授权监听目录管理（添加/移除目录、排除目录、「立即扫描捕获新版本」、版本库状态 Restic/local_cas 与已追踪文件数）
@@ -24,6 +25,8 @@ public final class FileHistoryView: NSView {
     private var versionsOffset: Int = 0
     private var selectedVersionId: String?
     private var currentPreview: FileVersionPreviewResponse?
+    // Small, immutable text previews. Quick Look files still belong to the existing session.
+    private var recentText: [(id: String, snapshot: String, value: FileVersionPreviewResponse)] = []
     private var currentDiff: FileVersionDiffResponse?
     private var pendingSelectFilePath: String?
     private var pendingSelectVersionId: String?
@@ -159,11 +162,13 @@ public final class FileHistoryView: NSView {
     }
 
     public func cleanupPreviewCache() {
+        recentText.removeAll()
         quickLookView?.previewItem = nil
         PythonBridgeBackend.clearPreviews()
     }
 
     public func updateBridgeConfig(_ newConfig: BridgeConfig) {
+        clearSelectionAndPreview()
         self.bridgeConfig = newConfig
         reloadFromBackend()
     }
@@ -216,6 +221,7 @@ public final class FileHistoryView: NSView {
             DispatchQueue.main.async {
                 guard let self, reqSeq == self.reloadRequestSeq else { return }
                 if watchResp.ok {
+                    if self.watchConfig != watchResp.config { self.recentText.removeAll() }
                     self.watchConfig = watchResp.config
                     self.repoStatus = watchResp.repoStatus
                     self.rebuildAutoWatchers()
@@ -1481,18 +1487,32 @@ public final class FileHistoryView: NSView {
     private func loadPreview(for versionId: String) {
         previewRequestSeq += 1
         let reqSeq = previewRequestSeq
+        let item = versions.first { $0.versionId == versionId }
+        let hit = recentText.first { $0.id == versionId && $0.snapshot == item?.snapshotId && $0.value.sha256 == item?.sha256 }
         let backend = PythonBridgeBackend(config: bridgeConfig)
         currentPreview = nil
         quickLookView?.previewItem = nil
         renderDetailContent()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let resp = backend.previewFileVersion(versionId: versionId)
+            let cached = hit.flatMap { entry -> FileVersionPreviewResponse? in
+                guard let path = entry.value.previewFilePath,
+                      let bytes = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                      SHA256.hash(data: bytes).map({String(format: "%02x", $0)}).joined() == entry.value.sha256 else { return nil }
+                return entry.value
+            }
+            let resp = backend.previewFileVersion(versionId: versionId, cached: cached, snapshot: item?.snapshotId)
             DispatchQueue.main.async {
                 guard let self, reqSeq == self.previewRequestSeq, self.selectedVersionId == versionId else {
-                    if let stalePath = resp.previewFilePath, !stalePath.isEmpty {
+                    if let stalePath = resp.previewFilePath, !stalePath.isEmpty, stalePath != cached?.previewFilePath {
                         PythonBridgeBackend.discardPreview(stalePath)
                     }
                     return
+                }
+                self.recentText.removeAll { $0.id == versionId }
+                if resp.ok, resp.fileType == "text", !resp.truncated, resp.sizeBytes <= 262144,
+                   resp.sha256 == item?.sha256, let snapshot = item?.snapshotId {
+                    self.recentText.insert((versionId, snapshot, resp), at: 0)
+                    if self.recentText.count > 8 { self.recentText.removeLast() }
                 }
                 self.currentPreview = resp
                 if self.detailModeSegmented.selectedSegment == 0 || self.detailModeSegmented.selectedSegment == 1 {
@@ -1509,6 +1529,7 @@ public final class FileHistoryView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if resp.ok {
+                    self.clearSelectionAndPreview()
                     self.watchConfig = resp.config
                     self.repoStatus = resp.repoStatus
                     self.rebuildAutoWatchers()
@@ -1811,7 +1832,7 @@ public final class FileHistoryView: NSView {
             &context,
             roots as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-            0.35,
+            0.16,
             flags
         ) else {
             return
@@ -1846,10 +1867,15 @@ public final class FileHistoryView: NSView {
         // Coalesce plain text saves. Keep the longer quiet period for Office
         // packages and bulk writes; staging still checks for concurrent changes.
         pendingPathsLock.lock()
-        let singlePath = pendingChangedPaths.count == 1 ? pendingChangedPaths.first : nil
+        let paths = pendingChangedPaths
         pendingPathsLock.unlock()
-        let suffix = singlePath.map { ($0 as NSString).pathExtension.lowercased() } ?? ""
-        let delay = ["md", "txt"].contains(suffix) ? 0.35 : 1.5
+        let texts = paths.filter { ["md", "txt"].contains(($0 as NSString).pathExtension.lowercased()) }
+        // Atomic saves often include a temporary sibling and the parent directory.
+        let smallTextBatch = texts.count == 1 && paths.count <= 6 && paths.allSatisfy {
+            let ext = ($0 as NSString).pathExtension.lowercased()
+            return ["md", "txt", "tmp", "part", "db", "swp", ""].contains(ext)
+        }
+        let delay = smallTextBatch ? 0.20 : 1.5
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
