@@ -17,4 +17,5 @@ try {
     if (Test-Path $test) { Remove-Item -LiteralPath $test -Recurse -Force }
 }
 $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  $name.zip" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+# macOS shasum treats the CR in a Windows line ending as part of the filename.
+"$hash  $name.zip`n" | Set-Content dist/SHA256SUMS.txt -Encoding ascii -NoNewline
