@@ -31,6 +31,7 @@ FIELDS = {
     "configure_quark_netdisk": ("cookie",),
     "clear_quark_auth": (),
     "get_storage_tier_summary": (),
+    "search_tiered_versions": ("query","tier"),
 }
 
 

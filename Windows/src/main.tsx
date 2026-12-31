@@ -138,7 +138,7 @@ type State = {
   model: {
     budget?: typeof defaultBudget;
     mode: string;
-    cloud: { provider: string; model: string };
+    cloud: { provider: string; model: string; base_url: string };
     ollama: { model: string };
   };
 };
@@ -204,6 +204,8 @@ function App() {
   const [source, F] = useState("documents"),
     [allowed, L] = useState<string[]>([]),
     [confirmCloud, H] = useState(false);
+  const [endpoint, setEndpoint] = useState(""),
+    [plan, setPlan] = useState("");
   const [mode, M] = useState("offline"),
     [provider, V] = useState("deepseek"),
     [model, W] = useState(""),
@@ -218,6 +220,7 @@ function App() {
   function fetchModels() {
     run("正在拉取模型列表", async () => {
       const r = await api("models", {
+        baseUrl: endpoint,
         provider: mode === "ollama" ? "ollama" : provider,
         key: mode === "cloud" ? key : "",
       });
@@ -311,6 +314,9 @@ function App() {
   async function refresh() {
     const a: State = await api("state");
     S(a);
+    setEndpoint(
+      a.model.cloud.provider === "custom" ? a.model.cloud.base_url : "",
+    );
     setBudget(a.model.budget || defaultBudget);
     setModels([]);
     L(a.mcp.allowed_projects);
@@ -392,6 +398,7 @@ function App() {
         provider: s?.model.cloud.provider,
         mode: s?.model.mode,
         confirmed: confirmCloud,
+        baseUrl: s?.model.cloud.base_url,
       });
       A(
         r.answer_markdown
@@ -406,11 +413,18 @@ function App() {
       H(false);
     });
   }
-  function clearIndex(scope:string){
-    const name=scope==="all"?"全部来源":labels[scope];
-    if(!window.confirm("确认清理「"+name+"」的导入索引？自动同步和 MCP 共享将关闭，原文件、目录授权、文件快照和过程记忆保留。"))return;
-    run("清理索引",async()=>{
-      const result=await api("clearIndex",{source:scope,confirm:true});
+  function clearIndex(scope: string) {
+    const name = scope === "all" ? "全部来源" : labels[scope];
+    if (
+      !window.confirm(
+        "确认清理「" +
+          name +
+          "」的导入索引？自动同步和 MCP 共享将关闭，原文件、目录授权、文件快照和过程记忆保留。",
+      )
+    )
+      return;
+    run("清理索引", async () => {
+      const result = await api("clearIndex", { source: scope, confirm: true });
       await refresh();
       N(result.message);
     });
@@ -455,6 +469,7 @@ function App() {
         localModel: local,
         key,
         forget,
+        baseUrl: endpoint,
         budget,
       });
       await refresh();
@@ -870,7 +885,10 @@ function App() {
                             onChange={(e) => H(e.target.checked)}
                           />
                           同意将问题和已选证据的脱敏片段发送给{" "}
-                          {s.model.cloud.provider}，可能产生费用
+                          {s.model.cloud.provider === "custom"
+                            ? s.model.cloud.base_url
+                            : s.model.cloud.provider}
+                          ，可能产生费用
                         </label>
                       )}
                       {thinking && (
@@ -1014,11 +1032,34 @@ function App() {
                     <FolderPlus />
                     选择文件夹并导入
                   </button>
+                  <button
+                    onClick={async () => {
+                      if (!native) return;
+                      const path = await invoke<string | null>("choose");
+                      if (path)
+                        run("预览目录", async () => {
+                          setPlan(
+                            (await api("preview", { path, source })).message,
+                          );
+                        });
+                    }}
+                  >
+                    预览目录
+                  </button>
                 </div>
                 <p>
                   首次体验可选择只含 TXT 或 Markdown
                   的目录。微信仅支持用户提供的导出记录和接收的文档。
                 </p>
+                {plan && (
+                  <details open>
+                    <summary>预览结果</summary>
+                    <pre style={{ maxHeight: 250, overflow: "auto" }}>
+                      {plan}
+                    </pre>
+                    <button onClick={() => setPlan("")}>关闭预览</button>
+                  </details>
+                )}
                 {source === "wechat" && (
                   <div>
                     {s.wechatPath && <p>检测到微信文件目录 · {s.wechatPath}</p>}
@@ -1072,10 +1113,17 @@ function App() {
               </p>
               <details className="box">
                 <summary>清理导入索引</summary>
-                <p>清理会关闭自动同步和 MCP 共享。之后手动同步可重新导入已授权目录。</p>
+                <p>
+                  清理会关闭自动同步和 MCP
+                  共享。之后手动同步可重新导入已授权目录。
+                </p>
                 <div className="row wrap">
-                  <button onClick={()=>clearIndex(source)}>清理 {labels[source]} 索引</button>
-                  <button onClick={()=>clearIndex("all")}>清理全部导入索引</button>
+                  <button onClick={() => clearIndex(source)}>
+                    清理 {labels[source]} 索引
+                  </button>
+                  <button onClick={() => clearIndex("all")}>
+                    清理全部导入索引
+                  </button>
                 </div>
               </details>
               <p>数据库位置　{s.root}</p>
@@ -1142,6 +1190,20 @@ function App() {
                         ))}
                       </select>
                     </label>
+                    {provider === "custom" && (
+                      <label>
+                        自定义 OpenAI 兼容地址，仅 HTTPS 或本机
+                        <input
+                          value={endpoint}
+                          placeholder="https://example.com/v1"
+                          onChange={(e) => {
+                            setEndpoint(e.target.value);
+                            K("");
+                            setModels([]);
+                          }}
+                        />
+                      </label>
+                    )}
                     <label>
                       模型名称
                       <input

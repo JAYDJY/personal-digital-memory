@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Backend"))
@@ -19,16 +20,33 @@ import smart_review
 SOURCES = ("codex", "antigravity", "documents", "wechat", "chatgpt", "kimi", "qwen", "doubao", "cursor")
 
 
-def credential(db, provider, value=None):
+def custom_url(req):
+    url = str(req.get("baseUrl") or "").strip().rstrip("/")
+    parts = urlsplit(url)
+    if (not parts.hostname or parts.username or parts.password or parts.query or parts.fragment
+            or not (parts.scheme == "https" or model_budget.is_loopback_ollama_url(url))):
+        raise ValueError("需要 HTTPS 或本机地址")
+    return url
+
+
+def credential(db, provider, value=None, *, endpoint=None):
     import win32crypt
     if provider not in model_budget.CLOUD_PROVIDER_PRESETS:
         raise ValueError("未知供应商")
     file = db.parent / (provider + ".dpapi")
     if value is None:
-        return win32crypt.CryptUnprotectData(file.read_bytes(), None, None, None, 1)[1].decode()
+        plain = win32crypt.CryptUnprotectData(file.read_bytes(), None, None, None, 1)[1].decode()
+        if provider == "custom":
+            data = json.loads(plain)
+            if not endpoint or data["endpoint"] != endpoint:
+                raise ValueError("接口地址变更，请重新输入密钥")
+            return data["key"]
+        return plain
     if not value:
         file.unlink(missing_ok=True)
         return
+    if provider == "custom":
+        value = json.dumps(dict(endpoint=endpoint,key=value))
     data = win32crypt.CryptProtectData(value.encode(), provider, None, None, None, 1)
     with tempfile.NamedTemporaryFile(dir=db.parent, delete=False) as handle:
         handle.write(data)
@@ -81,6 +99,12 @@ def _dispatch(db, req):
     if action == "models":
         provider = req["provider"]
         key = req.get("key", "").strip()
+        if provider == "custom":
+            base = custom_url(req)
+            current = settings(db)["cloud"]
+            if not key and current["provider"] == provider and current["base_url"] == base and (db.parent / "custom.dpapi").exists():
+                key = credential(db, provider, endpoint=base)
+            return model_budget.fetch_provider_models(provider, base_url=base, api_key=key)
         if provider != "ollama" and not key and provider in model_budget.CLOUD_PROVIDER_PRESETS:
             if (db.parent / (provider + ".dpapi")).exists():
                 key = credential(db, provider)
@@ -91,13 +115,13 @@ def _dispatch(db, req):
         return dict(autoSync=marker.is_file(),usage=model_budget.load_usage_stats(db), autostart=integration.startup(),
                     wechatPath=integration.wechat(), sources={k: v["directories"] for k, v in sources["sources"].items()
                              if k in SOURCES and v.get("supported")},
-                    model=config, providers=[p for p in model_budget.list_provider_presets()["providers"] if p["id"] != "custom"],
+                    model=config, providers=[p for p in model_budget.list_provider_presets()["providers"]],
                     mcp=collector.load_mcp_config(db), projects=bridge._collect_available_projects(db),
                     command=sys.executable, root=str(db.parent),
                     keys=[p for p in model_budget.CLOUD_PROVIDER_PRESETS if (db.parent / (p+".dpapi")).exists()])
     if action == "timeline":
         return collector.get_timeline(db, project=req.get("project"), limit=25, offset=req.get("offset", 0))
-    if action in ("add", "remove", "sync"):
+    if action in ("add", "remove", "sync", "preview"):
         if action != "sync":
             source = req["source"]
             if source not in SOURCES:
@@ -105,7 +129,7 @@ def _dispatch(db, req):
             spec = sources["sources"][source]
             folder = Path(req["path"])
             paths = spec["directories"]
-            if action == "add":
+            if action in ("add", "preview"):
                 if not folder.is_absolute() or folder == folder.parent or not folder.is_dir():
                     raise ValueError("请选择本地子目录")
                 if os.name == "nt" and (len(folder.drive) != 2 or folder.resolve() != collector._lexical_path(folder)):
@@ -117,6 +141,10 @@ def _dispatch(db, req):
             else:
                 paths.remove(str(folder))
             spec["enabled"] = bool(paths)
+            if action == "preview":
+                plan = collector.default_sources_config()
+                plan["sources"][source].update(enabled=True, directories=[str(folder)])
+                return collector.import_from_sources(db, plan, preview=True)
             collector.save_sources_config(db, sources)
             if action == "remove":
                 collector.save_mcp_config(db, collector.default_mcp_config())
@@ -134,15 +162,20 @@ def _dispatch(db, req):
             raise ValueError("未知模式")
         provider = req["provider"]
         preset = model_budget.CLOUD_PROVIDER_PRESETS[provider]
+        base = preset["default_base_url"]
+        if provider == "custom":
+            base = custom_url(req) if mode == "cloud" else config["cloud"]["base_url"]
+            if mode == "cloud" and not req.get("key") and (config["cloud"]["provider"] != provider or config["cloud"]["base_url"] != base):
+                raise ValueError("变更接口地址后需要重新输入密钥")
         if req.get("forget") or (mode == "cloud" and req.get("key")):
-            credential(db, provider, "" if req.get("forget") else req["key"].strip())
+            credential(db, provider, "" if req.get("forget") else req["key"].strip(), endpoint=base)
         saved = (db.parent / (provider + ".dpapi")).exists()
         if mode == "cloud" and not saved:
             raise ValueError("请先填写该供应商的密钥")
         config.update(mode=mode, budget=req.get("budget", config["budget"]))
         config["ollama"]["model"] = req["localModel"]
         config["cloud"].update(enabled=mode == "cloud", provider=provider, model=req["model"],
-                               base_url=preset["default_base_url"], api_key_configured=saved)
+                               base_url=base, api_key_configured=saved)
         return model_budget.save_model_budget_config(db, config)
     if action == "search":
         return smart_review.gather_review_evidence(db, req["query"], days=req["days"],
@@ -154,13 +187,15 @@ def _dispatch(db, req):
         cloud = config["cloud"]
         if mode == "cloud" and (not req.get("confirmed") or req.get("provider") != cloud["provider"]):
             raise ValueError("需要确认发送到云端")
+        if mode == "cloud" and cloud["provider"] == "custom" and custom_url(req) != cloud["base_url"]:
+            raise ValueError("接口地址变更，请重新确认")
         return smart_review.synthesize_review(
             db, req["query"], req["items"], days=req["days"],
             stream_progress=bool(req.get("stream", True)),
             target_engine="local_only" if mode == "offline" else mode,
             provider=cloud["provider"], model=cloud["model"] if mode == "cloud" else config["ollama"]["model"],
             base_url=cloud["base_url"] if mode == "cloud" else config["ollama"]["base_url"],
-            api_key=credential(db, cloud["provider"]) if mode == "cloud" else "")
+            api_key=credential(db, cloud["provider"], endpoint=cloud["base_url"]) if mode == "cloud" else "")
     raise ValueError("不支持的请求")
 
 

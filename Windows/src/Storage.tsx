@@ -1,79 +1,539 @@
-import {useState,useEffect} from 'react'
-import {invoke} from '@tauri-apps/api/core'
-import './storage.css'
-type Props={api:(action:string,fields?:any)=>Promise<any>,cloud:boolean}
-const providers:Record<string,string>={gdrive_rclone:'Google Drive',baidu:'百度网盘',quark:'夸克网盘'}
-const time=(value:string)=>new Date(value).toLocaleString('zh-CN')
-export default function Storage({api,cloud}:Props){
- const [s,S]=useState<any>(),[cfg,C]=useState<any>(),[list,L]=useState<any>(),[rows,R]=useState<any[]>([]),[path,P]=useState(''),[preview,V]=useState(''),[msg,M]=useState(''),[busy,B]=useState(false),[all,A]=useState(false),[offset,O]=useState(0),[key,K]=useState(''),[secret,H]=useState(''),[left,D]=useState('')
- const call=(op:string,p:any={})=>api('storage',{...p,op})
- async function load(o=offset,show=all){
-  const a=await call('state');S(a);C(cloud?a.cloud:a.config)
-  const l=await call(cloud?'list_cloud_archives':'list_versioned_files',{offset:o,active_only:!show});L(l);O(o)
-  if(path&&!cloud)R((await call('list_file_versions',{file_path:path})).versions)
- }
- async function task(fn:()=>Promise<any>,refresh=true){
-  B(true);M('')
-  try{const r=await fn();if(r)M(r.message||r.restored_path||r.reason||(r.ok===false?'操作未完成，请检查授权与网络':'操作完成'));if(refresh)await load()}
-  catch(e){M(String(e))}finally{B(false)}
- }
- useEffect(()=>{task(()=>load(0),false)},[cloud])
- function set(k:string,v:any){C({...cfg,[k]:v})}
- function dir(k:string,title:string){
-  const add=(p:string)=>set(k,Array.from(new Set([...cfg[k],p])))
-  return <div><div className="row"><strong>{title}</strong><button onClick={async()=>{const p=await invoke<string|null>('choose');if(p)add(p)}}>＋ 添加目录</button>
-   {k==='authorized_dirs'&&s.wechat.map((p:string)=><button key={p} onClick={()=>add(p)}>＋ {p.split('\\').at(-1)}</button>)}</div>
-   {cfg[k].map((p:string)=><div className="row" key={p}><span className="grow">{p}</span><button onClick={()=>set(k,cfg[k].filter((x:string)=>x!==p))}>移除</button></div>)}</div>
- }
- function check(k:string,label:string){return <label><input type="checkbox" checked={!!cfg[k]} onChange={e=>set(k,e.target.checked)}/>{label}</label>}
- function action(label:string,op:string,args:any={},warning=''){
-  return <button onClick={()=>{if(warning&&!window.confirm(warning))return;task(async()=>{
-   const r=await call(op,{...args,confirm:!!warning})
-   if(op==='diff_file_versions'||op==='preview_file_version'){V(r.preview||r.unified_diff||JSON.stringify(r,null,2));return}
-   if(op==='verify_version_repo')V(JSON.stringify(r,null,2))
-   return r
-  },!['diff_file_versions','preview_file_version','test'].includes(op))}}>{label}</button>
- }
- const next=()=>task(()=>load(offset+100),false)
- return <section className="pdm-storage"><h1>{cloud?'云归档':'文件历史'}</h1>
- <p>{cloud?'仅归档已授权范围中的历史快照。首次使用请先授权网盘，再保存上传范围。':'按目录追踪文档变化，按批次创建本地快照。历史版本不会随原件变化。'}</p>
- {(busy||msg)&&<div role="status" className="box">{busy?'正在处理，请稍候…':msg}</div>}
- {!s&&!busy&&<button onClick={()=>task(()=>load(),false)}>重新加载</button>}
- {s&&cfg&&<fieldset disabled={busy}><div className="box">
- {cloud?<><div className="row"><strong>网盘授权</strong>
- <select value={cfg.provider} onChange={e=>{const provider=e.target.value;C({...cfg,provider,remote_path:cfg.provider_settings?.[provider]?.remote_path||'PersonalDigitalMemory/restic_repo'});K('');H('')}}>{Object.entries(providers).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select>
- <span>{(cfg.provider==='quark'?s.quark.authorized:cfg.provider==='baidu'?s.baidu.authorized:s.google)?'已授权':'待授权'}</span></div>
- <div className="row">{cfg.provider==='gdrive_rclone'?action('浏览器授权','google'):<>
- {cfg.provider==='baidu'&&<input placeholder="App Key" value={key} onChange={e=>K(e.target.value)}/>}
- <input type="password" autoComplete="off" placeholder={cfg.provider==='baidu'?'Secret Key':'夸克网盘 Cookie'} value={secret} onChange={e=>H(e.target.value)}/>
- <button disabled={!secret} onClick={()=>task(async()=>{const a=cfg.provider==='baidu'?call('authorize_baidu_netdisk',{app_key:key,secret_key:secret}):call('configure_quark_netdisk',{cookie:secret});H('');K('');return a})}>验证并授权</button>
- {cfg.provider==='quark'&&action('清除授权','clear_quark_auth',{},'确认清除夸克授权？')}</>}</div>
- <label>远端目录<input value={cfg.remote_path} onChange={e=>set('remote_path',e.target.value)}/></label>
- <div className="row">同步到 {Object.entries(providers).map(([k,v])=><label key={k}><input type="checkbox" checked={cfg.sync_targets.includes(k)} onChange={e=>set('sync_targets',e.target.checked?[...cfg.sync_targets,k]:cfg.sync_targets.filter((x:string)=>x!==k))}/>{v}</label>)}</div>
- {dir('allowed_upload_dirs','允许上传的目录')}
- <div className="row">{check('enabled','自动归档')}{check('only_on_ac_power','仅插电上传')}低电量暂停 %<input type="number" value={cfg.low_battery_threshold} onChange={e=>set('low_battery_threshold',+e.target.value)}/></div>
- </>:<>
- <div className="row"><strong>{s.backend==='restic'?'Restic 加密仓库':'本地内容仓库'}</strong> {s.tracked_files} 个文件 · {s.total_versions} 个版本</div>
- {dir('authorized_dirs','跟踪目录')}{dir('excluded_dirs','排除目录')}
- <div className="row">{check('enabled','自动快照')}{check('include_code_files','包含代码')}大小上限 MB<input type="number" value={cfg.max_file_size_mb} onChange={e=>set('max_file_size_mb',+e.target.value)}/></div>
- <details><summary>文件类型</summary><div className="row">{s.default_extensions.map((ext:string)=><label key={ext}><input type="checkbox" checked={cfg.allowed_extensions.includes(ext)} onChange={e=>set('allowed_extensions',e.target.checked?[...cfg.allowed_extensions,ext]:cfg.allowed_extensions.filter((x:string)=>x!==ext))}/>{ext}</label>)}</div></details>
- </>}
- <button className="primary" onClick={()=>task(()=>call(cloud?'cloud':'watch',cfg))}>保存{cloud?'归档策略':'跟踪设置'}</button>
- </div>
- <div className="row">{cloud?<>{action('测试已保存网盘','test')}{action('批量入队','enqueue_whitelisted_versions')}{action('立即上传下一项','upload')}待上传 {list?.queued_count||0} 项</>:<>
- {action('立即快照','scan')}{action('校验仓库','verify_version_repo')}{action('清理未跟踪索引','prune_untracked_versions',{},'移除全部未跟踪文件的历史索引？此操作不可撤销。')}
- <label><input type="checkbox" checked={all} onChange={e=>{A(e.target.checked);task(()=>load(0,e.target.checked),false)}}/>全部历史</label></>}</div>
- {cloud&&list?.queue?.length>0&&<details><summary>任务详情</summary>{list.queue.map((x:any)=><p key={x.queue_id}>{x.file_path} · {x.target_provider} · {x.status} {x.reason}</p>)}</details>}
- {cloud?list?.archives?.map((x:any)=>{const p={version_id:x.version_id};return <div className="box" key={x.version_id}><strong>{x.file_name} · v{x.version_num}</strong><p>{x.file_path}</p>{x.remote_providers.map((k:string)=>providers[k]).join(' + ')} · {x.verified?'已校验':'待校验'} · {x.local_released?'仅云端':'本地与云端'}<div className="row">{action('校验','verify_cloud_archive',p)}{action('取回副本','retrieve_cloud_version',p)}{x.local_released?action('恢复到本地仓库','rehydrate_cloud_version',p):action('释放热副本','release_local_copy',p,'重新校验云端后释放本地快照副本？不删除原文件。')}</div></div>}):list?.files?.map((x:any)=><div className="box" key={x.file_path}>
- <button className="file-link" onClick={()=>task(async()=>{R((await call('list_file_versions',{file_path:x.file_path})).versions);P(x.file_path);D('')},false)}>{x.file_name} · {x.version_count} 个版本</button><p>{x.file_path}</p>
- {x.file_path===path&&rows.map((r:any,i:number)=>{const p={version_id:r.version_id};return <div className="row" key={r.version_id}>
- <label><input type="radio" name="baseline" checked={left===r.version_id} onChange={()=>D(r.version_id)}/>基准 v{r.version_num}</label>{time(r.captured_at)}{r.gap_detected?' · 缺口':''}
- {action('预览','preview_file_version',p)}
- {(left?left!==r.version_id:rows[i+1])&&action('对比','diff_file_versions',{old_version_id:left||rows[i+1]?.version_id,new_version_id:r.version_id})}
- {action('另存副本','restore_file_version',p)}
- {action('覆盖','restore_file_version',{...p,mode:'overwrite'},'将先备份当前文件，确认覆盖原件？')}</div>})}</div>)}
- {list&&!list.total&&<p>暂无{cloud?'归档':'文件快照'}。</p>}
- {list&&list.total>100&&<div className="row"><button disabled={!offset} onClick={()=>task(()=>load(offset-100),false)}>上一页</button><button disabled={offset+100>=list.total} onClick={next}>下一页</button></div>}
- {preview&&<div className="storage-preview box"><button onClick={()=>V('')}>关闭</button><pre>{preview}</pre></div>}
- </fieldset>}</section>
+import { useState, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import "./storage.css";
+type Props = {
+  api: (action: string, fields?: any) => Promise<any>;
+  cloud: boolean;
+};
+const providers: Record<string, string> = {
+  gdrive_rclone: "Google Drive",
+  baidu: "百度网盘",
+  quark: "夸克网盘",
+};
+const time = (value: string) => new Date(value).toLocaleString("zh-CN");
+export default function Storage({ api, cloud }: Props) {
+  const [s, S] = useState<any>(),
+    [cfg, C] = useState<any>(),
+    [list, L] = useState<any>(),
+    [rows, R] = useState<any[]>([]),
+    [path, P] = useState(""),
+    [preview, V] = useState(""),
+    [msg, M] = useState(""),
+    [busy, B] = useState(false),
+    [all, A] = useState(false),
+    [offset, O] = useState(0),
+    [key, K] = useState(""),
+    [secret, H] = useState(""),
+    [left, D] = useState("");
+  const [query, setQuery] = useState(""),
+    [tier, setTier] = useState(""),
+    [hits, setHits] = useState<any[] | null>(null);
+  const call = (op: string, p: any = {}) => api("storage", { ...p, op });
+  async function load(o = offset, show = all) {
+    const a = await call("state");
+    S(a);
+    C(cloud ? a.cloud : a.config);
+    const l = await call(
+      cloud ? "list_cloud_archives" : "list_versioned_files",
+      { offset: o, active_only: !show },
+    );
+    L(l);
+    O(o);
+    if (path && !cloud)
+      R((await call("list_file_versions", { file_path: path })).versions);
+  }
+  async function task(fn: () => Promise<any>, refresh = true) {
+    B(true);
+    M("");
+    try {
+      const r = await fn();
+      if (r)
+        M(
+          r.message ||
+            r.restored_path ||
+            r.reason ||
+            (r.ok === false ? "操作未完成，请检查授权与网络" : "操作完成"),
+        );
+      if (refresh) await load();
+    } catch (e) {
+      M(String(e));
+    } finally {
+      B(false);
+    }
+  }
+  useEffect(() => {
+    task(() => load(0), false);
+  }, [cloud]);
+  function set(k: string, v: any) {
+    C({ ...cfg, [k]: v });
+  }
+  function dir(k: string, title: string) {
+    const add = (p: string) => set(k, Array.from(new Set([...cfg[k], p])));
+    return (
+      <div>
+        <div className="row">
+          <strong>{title}</strong>
+          <button
+            onClick={async () => {
+              const p = await invoke<string | null>("choose");
+              if (p) add(p);
+            }}
+          >
+            ＋ 添加目录
+          </button>
+          {k === "authorized_dirs" &&
+            s.wechat.map((p: string) => (
+              <button key={p} onClick={() => add(p)}>
+                ＋ {p.split("\\").at(-1)}
+              </button>
+            ))}
+        </div>
+        {cfg[k].map((p: string) => (
+          <div className="row" key={p}>
+            <span className="grow">{p}</span>
+            <button
+              onClick={() =>
+                set(
+                  k,
+                  cfg[k].filter((x: string) => x !== p),
+                )
+              }
+            >
+              移除
+            </button>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  function check(k: string, label: string) {
+    return (
+      <label>
+        <input
+          type="checkbox"
+          checked={!!cfg[k]}
+          onChange={(e) => set(k, e.target.checked)}
+        />
+        {label}
+      </label>
+    );
+  }
+  function action(label: string, op: string, args: any = {}, warning = "") {
+    return (
+      <button
+        onClick={() => {
+          if (warning && !window.confirm(warning)) return;
+          task(async () => {
+            const r = await call(op, { ...args, confirm: !!warning });
+            if (op === "diff_file_versions" || op === "preview_file_version") {
+              V(r.preview || r.unified_diff || JSON.stringify(r, null, 2));
+              return;
+            }
+            if (op === "verify_version_repo") V(JSON.stringify(r, null, 2));
+            return r;
+          }, !["diff_file_versions", "preview_file_version", "test"].includes(op));
+        }}
+      >
+        {label}
+      </button>
+    );
+  }
+  const next = () => task(() => load(offset + 100), false);
+  return (
+    <section className="pdm-storage">
+      <h1>{cloud ? "云归档" : "文件历史"}</h1>
+      <p>
+        {cloud
+          ? "仅归档已授权范围中的历史快照。首次使用请先授权网盘，再保存上传范围。"
+          : "按目录追踪文档变化，按批次创建本地快照。历史版本不会随原件变化。"}
+      </p>
+      {(busy || msg) && (
+        <div role="status" className="box">
+          {busy ? "正在处理，请稍候…" : msg}
+        </div>
+      )}
+      {!s && !busy && (
+        <button onClick={() => task(() => load(), false)}>重新加载</button>
+      )}
+      {s && cfg && (
+        <fieldset disabled={busy}>
+          <div className="box">
+            {cloud ? (
+              <>
+                <div className="row">
+                  <strong>网盘授权</strong>
+                  <select
+                    value={cfg.provider}
+                    onChange={(e) => {
+                      const provider = e.target.value;
+                      C({
+                        ...cfg,
+                        provider,
+                        remote_path:
+                          cfg.provider_settings?.[provider]?.remote_path ||
+                          "PersonalDigitalMemory/restic_repo",
+                      });
+                      K("");
+                      H("");
+                    }}
+                  >
+                    {Object.entries(providers).map(([k, v]) => (
+                      <option value={k} key={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                  <span>
+                    {(
+                      cfg.provider === "quark"
+                        ? s.quark.authorized
+                        : cfg.provider === "baidu"
+                          ? s.baidu.authorized
+                          : s.google
+                    )
+                      ? "已授权"
+                      : "待授权"}
+                  </span>
+                </div>
+                <div className="row">
+                  {cfg.provider === "gdrive_rclone" ? (
+                    action("浏览器授权", "google")
+                  ) : (
+                    <>
+                      {cfg.provider === "baidu" && (
+                        <input
+                          placeholder="App Key"
+                          value={key}
+                          onChange={(e) => K(e.target.value)}
+                        />
+                      )}
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        placeholder={
+                          cfg.provider === "baidu"
+                            ? "Secret Key"
+                            : "夸克网盘 Cookie"
+                        }
+                        value={secret}
+                        onChange={(e) => H(e.target.value)}
+                      />
+                      <button
+                        disabled={!secret}
+                        onClick={() =>
+                          task(async () => {
+                            const a =
+                              cfg.provider === "baidu"
+                                ? call("authorize_baidu_netdisk", {
+                                    app_key: key,
+                                    secret_key: secret,
+                                  })
+                                : call("configure_quark_netdisk", {
+                                    cookie: secret,
+                                  });
+                            H("");
+                            K("");
+                            return a;
+                          })
+                        }
+                      >
+                        验证并授权
+                      </button>
+                      {cfg.provider === "quark" &&
+                        action(
+                          "清除授权",
+                          "clear_quark_auth",
+                          {},
+                          "确认清除夸克授权？",
+                        )}
+                    </>
+                  )}
+                </div>
+                <label>
+                  远端目录
+                  <input
+                    value={cfg.remote_path}
+                    onChange={(e) => set("remote_path", e.target.value)}
+                  />
+                </label>
+                <div className="row">
+                  同步到{" "}
+                  {Object.entries(providers).map(([k, v]) => (
+                    <label key={k}>
+                      <input
+                        type="checkbox"
+                        checked={cfg.sync_targets.includes(k)}
+                        onChange={(e) =>
+                          set(
+                            "sync_targets",
+                            e.target.checked
+                              ? [...cfg.sync_targets, k]
+                              : cfg.sync_targets.filter((x: string) => x !== k),
+                          )
+                        }
+                      />
+                      {v}
+                    </label>
+                  ))}
+                </div>
+                {dir("allowed_upload_dirs", "允许上传的目录")}
+                <div className="row">
+                  {check("enabled", "自动归档")}
+                  {check("only_on_ac_power", "仅插电上传")}低电量暂停 %
+                  <input
+                    type="number"
+                    value={cfg.low_battery_threshold}
+                    onChange={(e) =>
+                      set("low_battery_threshold", +e.target.value)
+                    }
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="row">
+                  <strong>
+                    {s.backend === "restic"
+                      ? "Restic 加密仓库"
+                      : "本地内容仓库"}
+                  </strong>{" "}
+                  {s.tracked_files} 个文件 · {s.total_versions} 个版本
+                </div>
+                {dir("authorized_dirs", "跟踪目录")}
+                {dir("excluded_dirs", "排除目录")}
+                <div className="row">
+                  {check("enabled", "自动快照")}
+                  {check("include_code_files", "包含代码")}大小上限 MB
+                  <input
+                    type="number"
+                    value={cfg.max_file_size_mb}
+                    onChange={(e) => set("max_file_size_mb", +e.target.value)}
+                  />
+                </div>
+                <details>
+                  <summary>文件类型</summary>
+                  <div className="row">
+                    {s.default_extensions.map((ext: string) => (
+                      <label key={ext}>
+                        <input
+                          type="checkbox"
+                          checked={cfg.allowed_extensions.includes(ext)}
+                          onChange={(e) =>
+                            set(
+                              "allowed_extensions",
+                              e.target.checked
+                                ? [...cfg.allowed_extensions, ext]
+                                : cfg.allowed_extensions.filter(
+                                    (x: string) => x !== ext,
+                                  ),
+                            )
+                          }
+                        />
+                        {ext}
+                      </label>
+                    ))}
+                  </div>
+                </details>
+              </>
+            )}
+            <button
+              className="primary"
+              onClick={() => task(() => call(cloud ? "cloud" : "watch", cfg))}
+            >
+              保存{cloud ? "归档策略" : "跟踪设置"}
+            </button>
+          </div>
+          <div className="row">
+            {cloud ? (
+              <>
+                {action("测试已保存网盘", "test")}
+                {action("批量入队", "enqueue_whitelisted_versions")}
+                {action("立即上传下一项", "upload")}待上传{" "}
+                {list?.queued_count || 0} 项
+              </>
+            ) : (
+              <>
+                {action("立即快照", "scan")}
+                {action("校验仓库", "verify_version_repo")}
+                {action(
+                  "清理未跟踪索引",
+                  "prune_untracked_versions",
+                  {},
+                  "移除全部未跟踪文件的历史索引？此操作不可撤销。",
+                )}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={all}
+                    onChange={(e) => {
+                      A(e.target.checked);
+                      task(() => load(0, e.target.checked), false);
+                    }}
+                  />
+                  全部历史
+                </label>
+              </>
+            )}
+          </div>
+          <details className="box">
+            <summary>查找历史版本 · 本地与云端</summary>
+            <div className="row">
+              <input
+                placeholder="文件名或版本号"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <select value={tier} onChange={(e) => setTier(e.target.value)}>
+                <option value="">全部</option>
+                <option value="hot_local">本地</option>
+                <option value="synced_both">双端</option>
+                <option value="cold_cloud">仅云端</option>
+              </select>
+              <button
+                onClick={() =>
+                  task(
+                    async () =>
+                      setHits(
+                        (await call("search_tiered_versions", { query, tier }))
+                          .items,
+                      ),
+                    false,
+                  )
+                }
+              >
+                查找
+              </button>
+            </div>
+            {hits?.length === 0 && <p>未命中历史版本</p>}
+            {hits?.map((x) => (
+              <div className="row" key={x.version_id}>
+                {x.file_name} · v{x.version_num} · {x.size_display}
+                {x.needs_cloud_retrieve
+                  ? action("取回副本", "retrieve_cloud_version", {
+                      version_id: x.version_id,
+                    })
+                  : action("预览", "preview_file_version", {
+                      version_id: x.version_id,
+                    })}
+              </div>
+            ))}
+          </details>
+          {cloud && list?.queue?.length > 0 && (
+            <details>
+              <summary>任务详情</summary>
+              {list.queue.map((x: any) => (
+                <p key={x.queue_id}>
+                  {x.file_path} · {x.target_provider} · {x.status} {x.reason}
+                </p>
+              ))}
+            </details>
+          )}
+          {cloud
+            ? list?.archives?.map((x: any) => {
+                const p = { version_id: x.version_id };
+                return (
+                  <div className="box" key={x.version_id}>
+                    <strong>
+                      {x.file_name} · v{x.version_num}
+                    </strong>
+                    <p>{x.file_path}</p>
+                    {x.remote_providers
+                      .map((k: string) => providers[k])
+                      .join(" + ")}{" "}
+                    · {x.verified ? "已校验" : "待校验"} ·{" "}
+                    {x.local_released ? "仅云端" : "本地与云端"}
+                    <div className="row">
+                      {action("校验", "verify_cloud_archive", p)}
+                      {action("取回副本", "retrieve_cloud_version", p)}
+                      {x.local_released
+                        ? action("恢复到本地仓库", "rehydrate_cloud_version", p)
+                        : action(
+                            "释放热副本",
+                            "release_local_copy",
+                            p,
+                            "重新校验云端后释放本地快照副本？不删除原文件。",
+                          )}
+                    </div>
+                  </div>
+                );
+              })
+            : list?.files?.map((x: any) => (
+                <div className="box" key={x.file_path}>
+                  <button
+                    className="file-link"
+                    onClick={() =>
+                      task(async () => {
+                        R(
+                          (
+                            await call("list_file_versions", {
+                              file_path: x.file_path,
+                            })
+                          ).versions,
+                        );
+                        P(x.file_path);
+                        D("");
+                      }, false)
+                    }
+                  >
+                    {x.file_name} · {x.version_count} 个版本
+                  </button>
+                  <p>{x.file_path}</p>
+                  {x.file_path === path &&
+                    rows.map((r: any, i: number) => {
+                      const p = { version_id: r.version_id };
+                      return (
+                        <div className="row" key={r.version_id}>
+                          <label>
+                            <input
+                              type="radio"
+                              name="baseline"
+                              checked={left === r.version_id}
+                              onChange={() => D(r.version_id)}
+                            />
+                            基准 v{r.version_num}
+                          </label>
+                          {time(r.captured_at)}
+                          {r.gap_detected ? " · 缺口" : ""}
+                          {action("预览", "preview_file_version", p)}
+                          {(left ? left !== r.version_id : rows[i + 1]) &&
+                            action("对比", "diff_file_versions", {
+                              old_version_id: left || rows[i + 1]?.version_id,
+                              new_version_id: r.version_id,
+                            })}
+                          {action("另存副本", "restore_file_version", p)}
+                          {action(
+                            "覆盖",
+                            "restore_file_version",
+                            { ...p, mode: "overwrite" },
+                            "将先备份当前文件，确认覆盖原件？",
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              ))}
+          {list && !list.total && <p>暂无{cloud ? "归档" : "文件快照"}。</p>}
+          {list && list.total > 100 && (
+            <div className="row">
+              <button
+                disabled={!offset}
+                onClick={() => task(() => load(offset - 100), false)}
+              >
+                上一页
+              </button>
+              <button disabled={offset + 100 >= list.total} onClick={next}>
+                下一页
+              </button>
+            </div>
+          )}
+          {preview && (
+            <div className="storage-preview box">
+              <button onClick={() => V("")}>关闭</button>
+              <pre>{preview}</pre>
+            </div>
+          )}
+        </fieldset>
+      )}
+    </section>
+  );
 }

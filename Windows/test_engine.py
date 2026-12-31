@@ -22,6 +22,8 @@ def verify(cmd):
         assert call("timeline")["total"] == 0
         assert "documents" in call("state")["sources"]
         args = dict(source="documents", path=str(docs))
+        assert call("preview", **args)["files"]
+        assert not call("state")["sources"]["documents"]
         assert call("add", **args)["inserted"] == 1
         assert call("sync")["inserted"] == 0
         assert call("timeline")["items"][0]["evidence_valid"]

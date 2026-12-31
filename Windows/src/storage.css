@@ -1,1 +1,46 @@
-.pdm-storage fieldset{width:100%;padding:4px 0}.pdm-storage .row{flex-wrap:wrap;margin:12px 0;overflow-wrap:anywhere}.pdm-storage button{padding:7px 12px}.pdm-storage input[type=number]{width:90px}.pdm-storage .file-link{overflow-wrap:anywhere;white-space:normal;color:var(--accent)}.pdm-storage [role=status]{position:sticky;top:72px;z-index:3;background:var(--surface);color:var(--ink)}.pdm-storage summary{cursor:pointer;margin:12px 0}.storage-preview{position:fixed;inset:7%;z-index:20;overflow:auto;background:var(--surface);box-shadow:0 0 0 100vw #091a394d}.storage-preview button{position:sticky;top:0}.storage-preview pre{white-space:pre-wrap}
+.pdm-storage fieldset {
+  width: 100%;
+  padding: 4px 0;
+}
+.pdm-storage .row {
+  flex-wrap: wrap;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.pdm-storage button {
+  padding: 7px 12px;
+}
+.pdm-storage input[type="number"] {
+  width: 90px;
+}
+.pdm-storage .file-link {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  color: var(--accent);
+}
+.pdm-storage [role="status"] {
+  position: sticky;
+  top: 72px;
+  z-index: 3;
+  background: var(--surface);
+  color: var(--ink);
+}
+.pdm-storage summary {
+  cursor: pointer;
+  margin: 12px 0;
+}
+.storage-preview {
+  position: fixed;
+  inset: 7%;
+  z-index: 20;
+  overflow: auto;
+  background: var(--surface);
+  box-shadow: 0 0 0 100vw #091a394d;
+}
+.storage-preview button {
+  position: sticky;
+  top: 0;
+}
+.storage-preview pre {
+  white-space: pre-wrap;
+}
