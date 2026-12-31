@@ -1,8 +1,10 @@
 # AI Agent 一键安装与配置指南（AGENT_SETUP.md）
 
-## M8.3.1 安装与升级说明
+## M8.4 安装与升级说明
 
-GitHub 版本为 v0.8.3.1，应用内显示 2.1.4（Build 9），要求 macOS 26 或更高版本及 Apple Silicon。使用 Release 的 `PersonalDigitalMemory-M8.3.1-arm64.dmg` 并按 `SHA256SUMS.txt` 核验。M8.3.1 内置 zstd，默认开启云端回读并关闭极速释放。沿用 M8.3 的独立 macOS 原生「⚙️ 设置」中心（支持 `⌘,`），主顶栏精简为 5 个高频核心工作台，并全面升级云归档校验体验（上传后自动逐云回读校验、可选极速跳过校验释放热副本开关、逐云实时转圈计时与逐家即时刷新）。升级前建议备份数据库与本地版本仓。
+GitHub 版本 v0.8.4，应用内显示 2.2.0（Build 10），适用于 macOS 26 或更高版本的 Apple Silicon Mac。下载 `PersonalDigitalMemory-M8.4-arm64.dmg` 和 `SHA256SUMS.txt`，在同一目录执行 `shasum -a 256 -c SHA256SUMS.txt`。升级前备份本地库和版本仓，退出旧应用后在原位置替换，不要同时运行磁盘镜像内的副本。
+
+主窗口增加首页和侧栏，⌘O 打开检索，⌘, 打开设置。七个设置分区包含外观与个性化，支持主题配色及本地照片裁剪。[M8.4 改版说明](Docs/M8.4.md)。保留 M8.3.1 的压缩会话导入、预算保护及云归档策略。
 
 > **本文档专门写给具备本机终端/工具能力的 AI Agent（Claude Code、Cursor、Antigravity、OpenClaw、Windsurf 等）阅读并执行。**  
 > 当用户把本仓库或本文档交给你，要求「帮我安装配置好个人数字记忆」时，请严格按照下面的分阶段协议执行：  

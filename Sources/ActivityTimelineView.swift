@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import Foundation
 
@@ -724,6 +725,21 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
 
         let orderedItems = session.items.sorted { a, b in
             return timelineDescending ? (a.occurredAt > b.occurredAt) : (a.occurredAt < b.occurredAt)
+        }
+        let points = orderedItems.enumerated().compactMap { index, item -> SessionAxis.Event? in
+            guard let date = parseISOToLocalDate(item.occurredAt) else { return nil }
+            return SessionAxis.Event(label:item.sourceApp.isEmpty ? item.kind : item.sourceApp,
+                start:date,duration:item.durationSec,title:formatTimestamp(item.occurredAt) + " " + item.title,index:index)
+        }
+        if !points.isEmpty {
+            let chart = NSHostingView(rootView: SessionAxis(events:points) { [weak self] index in
+                guard let stack = self?.timelineListStack, stack.arrangedSubviews.indices.contains(index+1) else { return }
+                let card = stack.arrangedSubviews[index+1]
+                card.scrollToVisible(card.bounds)
+            })
+            timelineListStack.addArrangedSubview(chart)
+            chart.widthAnchor.constraint(equalTo:timelineListStack.widthAnchor).isActive = true
+            chart.heightAnchor.constraint(equalToConstant:100).isActive = true
         }
         for item in orderedItems {
             let card = buildTimelineItemCard(item: item)
@@ -1514,5 +1530,11 @@ private final class ActivityClosureButton: NSButton {
 
     @objc private func handlePressed() {
         handler()
+    }
+}
+
+extension ActivityTimelineView {
+    func applyStudioStyle(_ style: StudioStyle) {
+        quickNoteButton.bezelColor = style.accent
     }
 }

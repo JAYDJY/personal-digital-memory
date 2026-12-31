@@ -11,6 +11,7 @@ SWIFT_INPUTS=(
   -framework CoreServices
   -framework Quartz
   "$ROOT_DIR/Sources/Models.swift"
+  "$ROOT_DIR/Sources/Studio.swift"
   "$ROOT_DIR/Sources/PythonBridgeBackend.swift"
   "$ROOT_DIR/Sources/MarkdownPreviewView.swift"
   "$ROOT_DIR/Sources/SearchableModelPicker.swift"

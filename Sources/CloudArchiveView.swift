@@ -50,6 +50,9 @@ public final class CloudArchiveView: NSView {
     private var isNetworkMonitoringActive: Bool = false
 
     // 四个主面板（严格硬约束定位，零重叠、零撑爆）
+    private let targetStrip = NSStackView()
+    private lazy var stripHeight = targetStrip.heightAnchor.constraint(equalToConstant:0)
+    private let targetLabels = ["百度网盘","夸克网盘","Google Drive"].map { NSTextField(labelWithString:$0) }
     private let topControlBox = NSBox()
     private let whitelistBox = NSBox()
     private let statsQueueBox = NSBox()
@@ -725,6 +728,23 @@ public final class CloudArchiveView: NSView {
         setupStatsQueueBox()
         setupArchivesBox()
 
+        targetStrip.orientation = .horizontal
+        targetStrip.distribution = .fillEqually
+        targetStrip.spacing = 10
+        targetStrip.translatesAutoresizingMaskIntoConstraints = false
+        for (i,label) in targetLabels.enumerated() {
+            let tile = NSBox()
+            configureCardBox(tile,fillColor:[NSColor.systemBlue,.systemIndigo,.systemTeal][i].withAlphaComponent(0.08))
+            label.font = .systemFont(ofSize:13,weight:.medium)
+            label.alignment = .center
+            label.translatesAutoresizingMaskIntoConstraints = false
+            tile.contentView?.addSubview(label)
+            label.centerXAnchor.constraint(equalTo:tile.centerXAnchor).isActive = true
+            label.centerYAnchor.constraint(equalTo:tile.centerYAnchor).isActive = true
+            targetStrip.addArrangedSubview(tile)
+            tile.heightAnchor.constraint(equalTo:targetStrip.heightAnchor).isActive = true
+        }
+        addSubview(targetStrip)
         addSubview(topControlBox)
         addSubview(whitelistBox)
         addSubview(statsQueueBox)
@@ -732,7 +752,11 @@ public final class CloudArchiveView: NSView {
 
         NSLayoutConstraint.activate([
             // 1. 顶部控制卡
-            topControlBox.topAnchor.constraint(equalTo: topAnchor),
+            targetStrip.topAnchor.constraint(equalTo:topAnchor),
+            targetStrip.leadingAnchor.constraint(equalTo:leadingAnchor),
+            targetStrip.trailingAnchor.constraint(equalTo:trailingAnchor),
+            stripHeight,
+            topControlBox.topAnchor.constraint(equalTo:targetStrip.bottomAnchor),
             topControlBox.leadingAnchor.constraint(equalTo: leadingAnchor),
             topControlBox.trailingAnchor.constraint(equalTo: trailingAnchor),
 
@@ -1445,6 +1469,11 @@ public final class CloudArchiveView: NSView {
         pauseQueueButton.isHidden = !isQueueSyncInFlight
 
         let effectiveTargets = cloudConfig.syncTargets.isEmpty ? [cloudConfig.provider] : cloudConfig.syncTargets
+        for (index,id) in ["baidu","quark","gdrive_rclone"].enumerated() {
+            let provider = ["百度网盘","夸克网盘","Google Drive"][index]
+            let state = !cloudConfig.enabled ? "归档关闭" : effectiveTargets.contains(id) ? "同步目标" : "未选中"
+            targetLabels[index].stringValue = provider + "   ·   " + state
+        }
         targetBaiduCheckbox.state = effectiveTargets.contains("baidu") ? .on : .off
         targetQuarkCheckbox.state = effectiveTargets.contains("quark") ? .on : .off
         targetGDriveCheckbox.state = effectiveTargets.contains("gdrive_rclone") ? .on : .off
@@ -2768,4 +2797,23 @@ public final class CloudArchiveView: NSView {
 
 private final class CloudArchiveFlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+extension CloudArchiveView {
+    func adaptStudioHeight(_ height: CGFloat) {
+        targetStrip.isHidden = height < 700
+        stripHeight.constant = targetStrip.isHidden ? 0 : 46
+    }
+
+    func applyStudioStyle(_ style: StudioStyle) {
+        syncQueueButton.bezelColor = style.accent
+        for box in [topControlBox,whitelistBox,statsQueueBox,archivesBox] {
+            box.cornerRadius = 13
+            box.borderColor = style.accent.withAlphaComponent(0.2)
+        }
+        topControlBox.fillColor = style.accent.withAlphaComponent(0.045)
+        statsQueueBox.fillColor = style.accent.withAlphaComponent(0.055)
+        whitelistBox.fillColor = .controlBackgroundColor
+        archivesBox.fillColor = .controlBackgroundColor
+    }
 }

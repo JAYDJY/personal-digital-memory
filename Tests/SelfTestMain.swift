@@ -295,6 +295,32 @@ struct SelfTestRunner {
 
         // ========== Part D：原生 AppKit UI 视图与热修防撑爆/防撑宽回归自测 ==========
         let _ = NSApplication.shared
+        // M8.4 头像与外观使用隔离偏好域，验证重启、失败和删除路径。
+        let suite = "pdm-style-test-" + UUID().uuidString
+        let prefs = UserDefaults(suiteName:suite)!
+        defer { prefs.removePersistentDomain(forName:suite) }
+        let style = StudioStyle(prefs)
+        let imageURL = dataDir.appendingPathComponent("头像.png")
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:640,pixelsHigh:480,
+            bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,
+            bytesPerRow:0,bitsPerPixel:0)!
+        try bitmap.representation(using:.png,properties:[:])!.write(to:imageURL)
+        try style.loadPhoto(imageURL)
+        style.theme = 7
+        style.custom = 0x177291
+        style.round = false
+        style.zoom = 2
+        style.panX = 0.25
+        let restored = StudioStyle(prefs)
+        assertTrue(restored.theme == 7 && restored.custom == 0x177291 && restored.avatar == 6, "自定义颜色和头像应持久化")
+        assertTrue(!restored.round && restored.zoom == 2 && restored.panX == 0.25, "头像裁剪应持久化")
+        assertTrue(restored.photo?.representations.first?.pixelsWide == 384, "仅保存等比缩略图")
+        do {
+            try restored.loadPhoto(dbURL)
+            assertTrue(false,"非图片不能成为头像")
+        } catch { assertTrue(restored.photo != nil,"导入失败不能丢弃原头像") }
+        restored.clearPhoto()
+        assertTrue(StudioStyle(prefs).photo == nil && FileManager.default.fileExists(atPath:imageURL.path),"移除缩略图不应删除原图")
         let settingsView = ImportSettingsView(bridgeConfig: config)
         assertTrue(settingsView.subviews.count > 0, "ImportSettingsView 应正常构建原生视图树")
         let modelView = ModelBudgetSettingsView(bridgeConfig: config)
@@ -307,6 +333,7 @@ struct SelfTestRunner {
             fputs("FAIL: SearchWindowController 应正常构建原生窗口\n", stderr)
             exit(1)
         }
+        windowController.switchTabForTesting(index: 0)
         let initialWidth = win.frame.width
         let initialHeight = win.frame.height
 
@@ -542,6 +569,8 @@ struct SelfTestRunner {
         let diffV1V3 = backend.diffFileVersions(fromVersionId: v1Item.versionId, toVersionId: v3Item.versionId)
         assertTrue(diffV1V3.ok, "diff_file_versions(V1 -> V3) 应成功")
         assertTrue(diffV1V3.unifiedDiff.contains("-报价：299") && diffV1V3.unifiedDiff.contains("+报价：239"), "两版对比应准确包含 -报价：299 与 +报价：239")
+        assertTrue(diffV1V3.pairedRows.contains { $0.kind == "del" && $0.text.contains("299") } &&
+                   diffV1V3.pairedRows.contains { $0.kind == "add" && $0.text.contains("239") }, "并排视图应可读取真实版本库的旧行和新行")
 
         // 另存为恢复 V1 + SHA-256 逐字节校验
         let copyRestoreTarget = rootTemp.appendingPathComponent("另存恢复-V1.md")

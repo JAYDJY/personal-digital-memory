@@ -136,7 +136,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleOpenSearchWindow() {
-        searchWindowController?.showAndFocus()
+        searchWindowController?.openSearch()
     }
 
     @objc private func handleOpenSmartReview() {

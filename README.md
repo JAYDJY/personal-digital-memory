@@ -4,8 +4,8 @@
 > 跨 AI 对话记忆 · 全自动文档版本监听与原版预览 · 浏览器/剪贴板/窗口行为过程记忆 · 证据优先智能复盘 · MCP 只读共享 · 多云加密归档
 
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-000000?logo=apple)
-![Version](https://img.shields.io/badge/Release-v0.8.3.1%20(M8.3.1)-2563EB)
-![Stack](https://img.shields.io/badge/Stack-Swift%20AppKit%20%2B%20Python%203.12-0EA5E9)
+![Version](https://img.shields.io/badge/Release-v0.8.4%20(M8.4)-2563EB)
+![Stack](https://img.shields.io/badge/Stack-Swift%20AppKit%20SwiftUI%20%2B%20Python%203.12-0EA5E9)
 ![License](https://img.shields.io/badge/License-MIT-10B981)
 
 ---
@@ -20,18 +20,19 @@
 
 ---
 
-## ✨ 核心功能一览（v0.8.3.1）
+## ✨ 核心功能一览（v0.8.4）
 
-应用采用 **macOS 原生 AppKit（Swift）+ 自包含 Python 3.12 引擎**，内置 Restic `0.20.0` 与 Rclone `1.76.1`，**无需安装 Python、Homebrew 或 Xcode，下载 DMG 拖进「应用程序」即可运行**。
+应用采用 **macOS 原生 AppKit 与 SwiftUI+ 自包含 Python 3.12 引擎**，内置 Restic `0.20.0` 与 Rclone `1.76.1`，**无需安装 Python、Homebrew 或 Xcode，下载 DMG 拖进「应用程序」即可运行**。
 
 | 模块标签页 | 核心能力 |
 |---|---|
-| **1. 检索时间线** | 毫秒级本地混合检索（词法 + 拼音 + 模糊匹配），实时转圈计时与「⭐ 推荐 AI 对话 → 文档 → 折叠代码快照」智能分层；原文预览内置 **「✨ AI 总结」+「查看原文」秒切**，支持大白话速览与原文无损核对。 |
+| **首页与外观** | 最近记忆、本地复盘和检索入口。可选择 7 种主题、自定义配色，切换内置头像或裁剪自己的照片。 |
+| **1. 记忆检索** | 选中候选后可并排核对原文。 毫秒级本地混合检索（词法 + 拼音 + 模糊匹配），实时转圈计时与「⭐ 推荐 AI 对话 → 文档 → 折叠代码快照」智能分层；原文预览内置 **「✨ AI 总结」+「查看原文」秒切**，支持大白话速览与原文无损核对。 |
 | **2. 智能复盘** | **证据先行 → AI 复盘**，支持离线复盘。支持全库索引 + 中英同义词 + 可选 DeepSeek 语义提词精准召回一手核验证据，内置多供应商现代模型选择器（支持二级推理档位侧拉选择）、SSE 实时思考流式进度、防抖防反弹分栏与 GitHub 风格渲染预览。 |
 | **3. 文件历史** | 优化小文件重复预览。一键勾选监听桌面 / 文稿等目录（macOS 原生 `FSEvents` 递归监听），默认聚焦 13 种常用文档（含 Word/Excel/PPT/WPS/PDF/MD/TXT/CSV）；后台能效核批量快照压缩，零打扰前台；内置 macOS 原生 **QuickLook 原版排版预览**、纯文本对比与一键安全恢复。 |
 | **4. 过程记忆** | 全行为过程串联：只读增量同步 Chrome/Safari/Edge 浏览历史 + 自研 **Chrome Manifest V3 正文剪藏扩展**（自动 5 秒倒计时剪藏 + 知乎/信息流展开与评论精准聚焦）+ 原生剪贴板智能记忆（自动拦截敏感密钥）+ **白名单/黑名单双模式** App 窗口停留记录 + `⌘N` 一键快速手记，按 30 分钟窗口自动聚合成「做事过程工作流」。 |
 | **5. 云归档** | 可选三云冷热分层加密归档（原生支持 **夸克网盘国内直连** + **百度网盘开放平台** + **Google Drive**，支持任意勾选三云冗余 3-2-1 异地多活、SVIP 智能择优与跨云容灾取回），支持 **上传后自动逐云回读校验**、逐云实时转圈计时与逐家即时刷新、默认关闭的极速释放开关、电量/断网续传队列与冷数据离线检索。 |
-| **⚙️ 独立设置中心（`⌘,`）** | 类 macOS 原生系统设置双栏窗口，统一收拢 **6 大分区**：通用与路径（资源胶囊/底部时间线显隐）、数据来源与授权（**Codex / Antigravity / DSH（内置 zstd 只读解压）/ Claude Code / 微信 / 普通文档 / Kimi / 通义千问 / ChatGPT / DeepSeek / 豆包 / Cursor**）、模型与预算（`0600` 零弹窗 API Key 与月度预算）、云归档策略、MCP 跨工具共享、系统权限双状态检测与关于。 |
+| **⚙️ 独立设置中心（`⌘,`）** | 类 macOS 原生系统设置双栏窗口，统一收拢 **7 大分区**：外观与个性化、通用与路径（资源胶囊/底部时间线显隐）、数据来源与授权（**Codex / Antigravity / DSH（内置 zstd 只读解压）/ Claude Code / 微信 / 普通文档 / Kimi / 通义千问 / ChatGPT / DeepSeek / 豆包 / Cursor**）、模型与预算（`0600` 零弹窗 API Key 与月度预算）、云归档策略、MCP 跨工具共享、系统权限双状态检测与关于。 |
 
 ---
 
@@ -39,7 +40,7 @@
 
 ### 第一步：下载并安装
 1. **系统要求**：Apple Silicon（M1 / M2 / M3 / M4 / M5，arm64）Mac，macOS 26 及以上。
-2. 前往本仓库右侧 **[Releases 页面](https://github.com/JAYDJY/personal-digital-memory/releases/latest)**，下载 **`PersonalDigitalMemory-M8.3.1-arm64.dmg`** 和 `SHA256SUMS.txt`。在下载目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认结果为 `OK`。
+2. 前往本仓库右侧 **[Releases 页面](https://github.com/JAYDJY/personal-digital-memory/releases/latest)**，下载 **`PersonalDigitalMemory-M8.4-arm64.dmg`** 和 `SHA256SUMS.txt`。在下载目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认结果为 `OK`。
 3. 双击打开 DMG，把 **`个人数字记忆.app`** 拖入右侧的 **`Applications`（应用程序）** 文件夹。
 4. 推出磁盘镜像。
 
@@ -168,7 +169,7 @@ bash Scripts/test.sh
 
 ## 🗺️ 演进路线图与技术攻关记录
 
-### 已完成里程碑（M1 – M8.3.1 验收完成）
+### 已完成里程碑（M1 – M8.4 验收完成）
 
 - [x] **M1 · 首个可双击运行的原生 macOS 应用与离线检索闭环**
   - **目标**：打造零外部依赖、双击即开的原生 Mac 菜单栏应用，跑通「本地存储 → 离线检索 → 原文证据校验」全链路。
@@ -245,6 +246,11 @@ bash Scripts/test.sh
   - 优化本地检索和文件历史预览，改进离线复盘与模型配置提示。
   - 修复云归档策略保存，默认开启上传后回读校验，关闭极速释放。改进 Google Drive 首次配置。
   - 在隔离环境验证百度网盘、夸克网盘、Google Drive 上传、回读及恢复，恢复内容与原样本逐字节一致。
+
+- [x] **M8.4 · 首页、个性化外观与记忆工作台**（2.2.0 Build 10）
+  - 侧栏统一导航，小窗口自动切换为图标或菜单。首页支持本地复盘和最近记忆。
+  - 右侧核验复盘证据，点击活动时间轴定位事件，文件版本可并排对比，多云归档显示同步目标。
+  - [外观设置与使用说明](Docs/M8.4.md)
 
 ---
 

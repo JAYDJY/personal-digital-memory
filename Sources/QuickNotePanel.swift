@@ -50,6 +50,8 @@ public final class QuickNotePanelController: NSWindowController, NSTextFieldDele
 
     /// 弹出并聚焦快速手记窗
     public func showPanel(defaultProject: String? = nil, defaultTitle: String? = nil, initialContent: String? = nil) {
+        window?.appearance = StudioStyle.shared.appearance
+        saveButton.bezelColor = StudioStyle.shared.accent
         if let project = defaultProject, !project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             projectField.stringValue = project.trimmingCharacters(in: .whitespacesAndNewlines)
         }

@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import Foundation
 
@@ -11,6 +12,7 @@ public final class SettingsWindowController: NSWindowController {
         case cloudPolicy = 3
         case mcp = 4
         case permissions = 5
+        case appearance = 6
 
         var title: String {
             switch self {
@@ -19,6 +21,7 @@ public final class SettingsWindowController: NSWindowController {
             case .models: return "模型与预算"
             case .cloudPolicy: return "云归档策略"
             case .mcp: return "MCP 跨工具共享"
+            case .appearance: return "外观与个性化"
             case .permissions: return "权限与关于"
             }
         }
@@ -145,11 +148,14 @@ public final class SettingsWindowController: NSWindowController {
 
         for sec in Section.allCases {
             let btn = NSButton(title: sec.title, target: self, action: #selector(handleSidebarButtonClicked(_:)))
+            let symbols = ["slider.horizontal.3","folder.badge.plus","cpu","externaldrive.badge.icloud","link","lock.shield","paintpalette"]
+            btn.image = NSImage(systemSymbolName:symbols[sec.rawValue],accessibilityDescription:nil)
+            btn.imagePosition = .imageLeading
             btn.tag = sec.rawValue
             btn.bezelStyle = .recessed
             btn.alignment = .left
             btn.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-            btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
             sidebarStack.addArrangedSubview(btn)
             btn.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor).isActive = true
             sidebarButtons[sec] = btn
@@ -182,7 +188,17 @@ public final class SettingsWindowController: NSWindowController {
             contentHost.heightAnchor.constraint(equalTo: root.heightAnchor)
         ])
 
-        // 挂载 6 个分区视图
+        sectionViews[.appearance] = NSHostingView(rootView:StudioPreferences())
+        StudioStyle.shared.settingsRefresh = { [weak self, weak sidebarBox] in
+            let style = StudioStyle.shared
+            self?.window?.appearance = style.appearance
+            sidebarBox?.fillColor = style.accent.withAlphaComponent(0.09)
+            guard let self else { return }
+            for (section, button) in self.sidebarButtons {
+                button.contentTintColor = section == self.currentSection ? style.accent : .labelColor
+            }
+        }
+        StudioStyle.shared.settingsRefresh?()
         sectionViews[.general] = buildGeneralSection()
         sectionViews[.sources] = importSettingsView
         sectionViews[.models] = modelBudgetSettingsView
@@ -404,7 +420,7 @@ public final class SettingsWindowController: NSWindowController {
         for (sec, btn) in sidebarButtons {
             let active = (sec == section)
             btn.state = active ? .on : .off
-            btn.contentTintColor = active ? .controlAccentColor : .labelColor
+            btn.contentTintColor = active ? StudioStyle.shared.accent : .labelColor
         }
         for (sec, view) in sectionViews {
             view.isHidden = (sec != section)
@@ -420,6 +436,7 @@ public final class SettingsWindowController: NSWindowController {
             mcpSettingsView.reloadFromBackend()
         case .permissions:
             refreshPermissionStatus()
+        case .appearance: break
         case .general:
             dbPathLabel.stringValue = bridgeConfig.databasePath
         }

@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import CoreServices
 import Foundation
@@ -105,6 +106,8 @@ public final class FileHistoryView: NSView {
     )
     private let detailSummaryLabel = NSTextField(labelWithString: "")
     private let quickLookView = QLPreviewView(frame: .zero, style: .normal)
+    private let paired = NSHostingView(rootView:PairedChanges(rows:[]))
+    private let sideBySide = NSButton(checkboxWithTitle:"并排",target:nil,action:nil)
     private let detailScrollView = NSScrollView()
     private let detailTextView = NSTextView()
     private let saveAsRestoreButton = NSButton(title: "另存为恢复…", target: nil, action: nil)
@@ -155,6 +158,8 @@ public final class FileHistoryView: NSView {
         quickLookView?.isHidden = true
         detailScrollView.isHidden = false
         detailSummaryLabel.stringValue = ""
+        paired.isHidden = true
+        sideBySide.isHidden = true
         detailTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
         cleanupPreviewCache()
         renderVersionTimeline()
@@ -344,9 +349,15 @@ public final class FileHistoryView: NSView {
         setupRightTimelinePane()
         setupRightDetailPane()
 
+        let preferredTimelineHeight = timelinePaneBox.heightAnchor.constraint(equalTo:heightAnchor,multiplier:0.25)
+        preferredTimelineHeight.priority = .init(240)
+        let controlsHeight = topCardBox.heightAnchor.constraint(lessThanOrEqualToConstant:142)
+        controlsHeight.priority = .defaultHigh
+        controlsHeight.isActive = true
         addSubview(topCardBox)
         addSubview(leftPaneBox)
         addSubview(timelinePaneBox)
+        preferredTimelineHeight.isActive = true
         addSubview(detailPaneBox)
 
         NSLayoutConstraint.activate([
@@ -361,11 +372,12 @@ public final class FileHistoryView: NSView {
             leftPaneBox.bottomAnchor.constraint(equalTo: bottomAnchor),
             leftPaneBox.widthAnchor.constraint(equalToConstant: 232),
 
-            // 3. 右侧上方版本时间线：固定舒适高度 180pt，内部滚动，绝不遮挡下方
+            // 3. 右侧上方版本时间线：优先使用四分之一高度，内部滚动，绝不遮挡下方
             timelinePaneBox.topAnchor.constraint(equalTo: topCardBox.bottomAnchor, constant: 10),
             timelinePaneBox.leadingAnchor.constraint(equalTo: leftPaneBox.trailingAnchor, constant: 10),
             timelinePaneBox.trailingAnchor.constraint(equalTo: trailingAnchor),
-            timelinePaneBox.heightAnchor.constraint(equalToConstant: 180),
+            timelinePaneBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 108),
+            timelinePaneBox.heightAnchor.constraint(lessThanOrEqualToConstant: 196),
 
             // 4. 右侧下方预览/对比与操作栏：弹性填充剩余全部高度
             detailPaneBox.topAnchor.constraint(equalTo: timelinePaneBox.bottomAnchor, constant: 10),
@@ -830,6 +842,11 @@ public final class FileHistoryView: NSView {
         detailSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         header.addArrangedSubview(detailModeSegmented)
+        sideBySide.target = self
+        sideBySide.action = #selector(togglePaired)
+        sideBySide.state = .on
+        sideBySide.isHidden = true
+        header.addArrangedSubview(sideBySide)
         header.addArrangedSubview(detailSummaryLabel)
 
         // 中间富文本预览/对比区
@@ -881,6 +898,15 @@ public final class FileHistoryView: NSView {
 
         container.addSubview(header)
         container.addSubview(detailScrollView)
+        paired.translatesAutoresizingMaskIntoConstraints = false
+        paired.isHidden = true
+        container.addSubview(paired)
+        NSLayoutConstraint.activate([
+            paired.leadingAnchor.constraint(equalTo:detailScrollView.leadingAnchor),
+            paired.trailingAnchor.constraint(equalTo:detailScrollView.trailingAnchor),
+            paired.topAnchor.constraint(equalTo:detailScrollView.topAnchor),
+            paired.bottomAnchor.constraint(equalTo:detailScrollView.bottomAnchor)
+        ])
         if let ql = quickLookView {
             ql.autostarts = true
             ql.translatesAutoresizingMaskIntoConstraints = false
@@ -900,6 +926,8 @@ public final class FileHistoryView: NSView {
             header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: container.trailingAnchor),
 
+            header.heightAnchor.constraint(lessThanOrEqualToConstant:28),
+            actionRow.heightAnchor.constraint(lessThanOrEqualToConstant:28),
             detailScrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
             detailScrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             detailScrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -1180,7 +1208,11 @@ public final class FileHistoryView: NSView {
         return rowBox
     }
 
+    @objc private func togglePaired() { renderDetailContent() }
+
     private func renderDetailContent() {
+        paired.isHidden = true
+        sideBySide.isHidden = true
         updateActionButtonsState()
 
         if detailModeSegmented.selectedSegment == 0 {
@@ -1313,6 +1345,15 @@ public final class FileHistoryView: NSView {
         detailSummaryLabel.stringValue = summaryText
         detailSummaryLabel.toolTip = summaryText
 
+        let rows = diff.pairedRows
+        if !rows.isEmpty {
+            sideBySide.isHidden = false
+            if sideBySide.state == .on {
+                paired.rootView = PairedChanges(rows:rows)
+                paired.isHidden = false
+                detailScrollView.isHidden = true
+            }
+        }
         let attr = buildDiffAttributedString(diff)
         detailTextView.textStorage?.setAttributedString(attr)
         detailTextView.scrollToBeginningOfDocument(nil)
@@ -2289,4 +2330,16 @@ public final class FileHistoryView: NSView {
 
 private final class FileHistoryFlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+extension FileHistoryView {
+    func applyStudioStyle(_ style: StudioStyle) {
+        scanNowButton.bezelColor = style.accent
+        compareButton.contentTintColor = style.accent
+        for box in [topCardBox,leftPaneBox,timelinePaneBox,detailPaneBox] {
+            box.cornerRadius = 13
+            box.borderColor = style.accent.withAlphaComponent(0.18)
+        }
+        topCardBox.fillColor = style.accent.withAlphaComponent(0.04)
+    }
 }

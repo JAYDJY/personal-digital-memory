@@ -22,7 +22,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     // 提问栏 + 快捷问题芯片
     private let queryField = NSTextField()
     private let gatherSpinner = NSProgressIndicator()
-    private let gatherButton = NSButton(title: "① 检索核验证据", target: nil, action: nil)
+    private let gatherButton = NSButton(title: "① 核验证据", target: nil, action: nil)
     private var gatherTimer: Timer?
     private var gatherStartTime: CFAbsoluteTime = 0
     private let quickChipsStack = NSStackView()
@@ -39,7 +39,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     private let evidenceListStack = NSStackView()
 
     // 右栏：AI 结构化复盘
-    private let synthesizeButton = NSButton(title: "② 基于已选证据生成复盘", target: nil, action: nil)
+    private let synthesizeButton = NSButton(title: "② 生成复盘", target: nil, action: nil)
     private let thinkingSpinner = NSProgressIndicator()
     private let thinkingStatusPill = NSTextField(labelWithString: "")
     private let reviewModeSegmented = NSSegmentedControl(
@@ -49,7 +49,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         action: nil
     )
     private let copyReviewButton = NSButton(title: "复制复盘", target: nil, action: nil)
-    private let reviewMetaLabel = NSTextField(wrappingLabelWithString: "证据先行原则：先核验左侧一手记录，再决定是否调用大模型生成结构化复盘。")
+    private let reviewMetaLabel = NSTextField(wrappingLabelWithString: "证据先行原则：先核验右侧一手记录，再决定是否调用大模型生成结构化复盘。")
     private let reviewPreviewView = MarkdownPreviewView()
 
     // 流式思考进度状态
@@ -74,7 +74,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         ("近 7 天", 7),
         ("近 30 天", 30),
         ("近 90 天", 90),
-        ("全部时间", 0)
+        ("全部时间", 0), ("近 24 小时", 1)
     ]
 
     public var onOpenFileHistory: ((String, String?) -> Void)?
@@ -112,8 +112,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         synthesizeButton.isEnabled = false
         copyReviewButton.isEnabled = false
         evidenceStatsLabel.textColor = .secondaryLabelColor
-        evidenceStatsLabel.stringValue = "数据已更新或清理，请重新点击「① 检索核验证据」"
-        reviewPreviewView.setMarkdown("数据已变更，原有复盘与证据已清空。请重新点击上方「① 检索核验证据」。")
+        evidenceStatsLabel.stringValue = "数据已更新或清理，请重新点击「① 核验证据」"
+        reviewPreviewView.setMarkdown("数据已变更，原有复盘与证据已清空。请重新点击上方「① 核验证据」。")
     }
 
     public func applyModelConfig(_ cfg: ModelBudgetConfig) {
@@ -135,8 +135,19 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         }
     }
 
+    func startHomeReview(_ question: String, days: Int) {
+        enginePopup.selectItem(at:0)
+        updateModelPickerForSelectedEngine()
+        projectPopup.selectItem(at:0)
+        gather(query:question,days:days)
+    }
+
     /// 供自动化 UI 回归自测直接触发检索核验
     public func runGatherForTesting(query: String, days: Int = 30) {
+        gather(query:query,days:days)
+    }
+
+    private func gather(query: String, days: Int) {
         queryField.stringValue = query
         if let idx = rangeValues.firstIndex(where: { $0.days == days }) {
             rangePopup.selectItem(at: idx)
@@ -285,19 +296,24 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         root.addArrangedSubview(toolbarCard)
         toolbarCard.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
 
-        // 2. 主分栏区（左：一手核验证据清单，右：AI 结构化复盘）
+        // 2. 主分栏区（左：AI 结构化复盘，右：一手核验证据清单）
         splitView.isVertical = true
         splitView.dividerStyle = .thin
         splitView.delegate = self
         splitView.translatesAutoresizingMaskIntoConstraints = false
 
-        let leftPane = buildEvidencePane()
-        let rightPane = buildReviewPane()
+        let leftPane = buildReviewPane()
+        let rightPane = buildEvidencePane()
+        leftPane.frame = NSRect(x:0,y:0,width:450,height:320)
+        rightPane.frame = NSRect(x:451,y:0,width:360,height:320)
+        splitView.frame = NSRect(x:0,y:0,width:811,height:320)
         splitView.addArrangedSubview(leftPane)
         splitView.addArrangedSubview(rightPane)
-        // 左栏高保持优先级 + 委托限宽：用户拖动分割线后稳稳停在目标位置，绝不反弹、绝不抖动
-        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
-        splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+        leftPane.widthAnchor.constraint(greaterThanOrEqualToConstant:310).isActive = true
+        rightPane.widthAnchor.constraint(greaterThanOrEqualToConstant:290).isActive = true
+        // 右栏高保持优先级 + 委托限宽：用户拖动分割线后稳稳停在目标位置，绝不反弹、绝不抖动
+        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
+        splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
 
         root.addArrangedSubview(splitView)
         splitView.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
@@ -306,11 +322,18 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
 
     public override func layout() {
         super.layout()
-        if !hasAppliedInitialSplitPosition && splitView.bounds.width > 640 {
+        if !isHidden && splitView.bounds.width > 620 &&
+            (!hasAppliedInitialSplitPosition || splitView.arrangedSubviews.last?.frame.width ?? 0 < 280) {
             hasAppliedInitialSplitPosition = true
-            let preferredLeft = max(350, min(420, round(splitView.bounds.width * 0.40)))
-            splitView.setPosition(preferredLeft, ofDividerAt: 0)
+            let preferredRight = max(350, min(420, round(splitView.bounds.width * 0.40)))
+            splitView.setPosition(splitView.bounds.width - preferredRight, ofDividerAt: 0)
         }
+    }
+
+    func ensureEvidenceVisible() {
+        guard splitView.bounds.width >= 620, let right = splitView.arrangedSubviews.last,
+              right.frame.width < 280 || splitView.arrangedSubviews[0].frame.width < 300 else { return }
+        splitView.setPosition(round(splitView.bounds.width * 0.55),ofDividerAt:0)
     }
 
     // MARK: - NSSplitViewDelegate（防抖动、防拖动后反弹）
@@ -324,8 +347,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     }
 
     public func splitView(_ splitView: NSSplitView, shouldAdjustSizeOfSubview view: NSView) -> Bool {
-        // 窗口缩放时仅调整右栏，保持用户手动拖好的左栏宽度不变
-        return view !== splitView.arrangedSubviews.first
+        // 窗口缩放时仅调整左栏，保持用户手动拖好的右栏宽度不变
+        return true
     }
 
     private func buildEvidencePane() -> NSView {
@@ -340,7 +363,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         headerRow.alignment = .centerY
         headerRow.spacing = 6
 
-        let title = NSTextField(labelWithString: "一手核验证据（可勾选/直达原文）")
+        let title = NSTextField(labelWithString: "核验证据")
         title.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         title.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
@@ -467,11 +490,14 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         reviewPreviewView.translatesAutoresizingMaskIntoConstraints = false
         reviewPreviewView.setPreviewMode(true)
         reviewPreviewView.setMarkdown("""
-        ### 使用流程（防幻觉 · 证据先行）
+        ## 想回顾哪段经历？
 
-        1. 在上方输入复盘问题（或点击**快捷复盘**芯片），点击 **「① 检索核验证据」**。
-        2. 左侧将立刻列出本地库中真实命中的对话记录与文档版本演变（每条带 `[E编号]` 与核验标记，可点击「看原文」或「版本对比」）。
-        3. 自由勾选/剔除证据后，点击 **「② 基于已选证据生成复盘」**——可随时通过顶部快捷模型选择器切换纯本地汇总、本机 Ollama 或云端强模型。
+        从上方快捷问题开始，或输入想了解的事。
+
+        1. 检索本地记忆，在右侧核对原文和文件版本。
+        2. 勾选相关证据，再生成带引用的复盘。
+
+        可随时切换本地汇总、Ollama 或已授权的云端模型。
         """)
 
         stack.addArrangedSubview(actionRow)
@@ -879,7 +905,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         let chosen = gatheredItems.filter { selectedEvidenceIds.contains($0.evidenceId) }
         guard !chosen.isEmpty else {
             reviewMetaLabel.textColor = .systemOrange
-            reviewMetaLabel.stringValue = "请先在左侧至少勾选 1 条真实证据。"
+            reviewMetaLabel.stringValue = "请先在右侧至少勾选 1 条真实证据。"
             return
         }
 
@@ -1097,4 +1123,16 @@ private final class EvidenceActionButton: NSButton {
 
 private final class FlippedReviewContainerView: NSView {
     override var isFlipped: Bool { true }
+}
+
+extension SmartReviewView {
+    func applyStudioStyle(_ style: StudioStyle) {
+        gatherButton.bezelColor = style.accent
+        synthesizeButton.bezelColor = style.accent
+        queryField.controlSize = .large
+        for case let panel as NSBox in splitView.arrangedSubviews {
+            panel.cornerRadius = 14
+            panel.borderColor = style.accent.withAlphaComponent(0.18)
+        }
+    }
 }
