@@ -19,6 +19,11 @@ def check():
                  "cloud_proxy"):
         importlib.import_module(name)
     print("PASS  后端模块加载")
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    if datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Shanghai")).utcoffset() != timedelta(hours=8):
+        raise RuntimeError("时区数据异常")
+    print("PASS  上海时区数据")
     if os.name == "nt":
         import cloud_archive
         state = cloud_archive.get_power_status()

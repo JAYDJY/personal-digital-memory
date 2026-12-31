@@ -4,7 +4,7 @@ $modules = (Select-String -Path Scripts/build.sh -Pattern '^for pyfile in (.+); 
 if ($modules.Count -ne 21) { throw 'Check backend module manifest' }
 $imports = $modules | ForEach-Object { '--hidden-import=' + [IO.Path]::GetFileNameWithoutExtension($_) }
 $name = 'PDM-M9.0-SelfCheck-x64'
-python -m PyInstaller --clean --noconfirm --onedir --noupx --name $name --paths Backend @imports Windows/selfcheck.py
+python -m PyInstaller --clean --noconfirm --onedir --noupx --copy-metadata tzdata --name $name --paths Backend @imports Windows/selfcheck.py
 if ($LASTEXITCODE) { throw 'PyInstaller failed' }
 Copy-Item LICENSE,Windows/README.txt "dist/$name/"
 Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip" -Force
