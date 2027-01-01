@@ -41,6 +41,11 @@ body {
   background: var(--pdm-accent-soft);
   border-color: transparent;
 }
+.app > aside button:focus,
+.app > aside button:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
 .app > aside button.active svg {
   color: var(--accent);
 }
