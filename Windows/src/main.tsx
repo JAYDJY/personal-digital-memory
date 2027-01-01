@@ -180,13 +180,147 @@ function friendlyTime(value: string) {
       });
 }
 const native = "__TAURI_INTERNALS__" in window;
+function previewFallback(action: string, fields: Record<string, any> = {}) {
+  const config = {
+    authorized_dirs: [],
+    excluded_dirs: [],
+    shortcuts: {},
+    enabled: false,
+    include_code_files: false,
+    max_file_size_mb: 50,
+    allowed_extensions: ["txt", "md", "json"],
+  };
+  const cloud = {
+    enabled: false,
+    provider: "gdrive_rclone",
+    remote_path: "PersonalDigitalMemory/restic_repo",
+    provider_settings: {},
+    sync_targets: [],
+    allowed_upload_dirs: [],
+    allowed_upload_projects: [],
+    only_on_ac_power: false,
+    pause_on_low_battery: false,
+    low_battery_threshold: 20,
+    max_file_size_mb: 50,
+    allowed_extensions: ["txt", "md", "json"],
+  };
+  if (action === "state")
+    return {
+      ok: true,
+      sources: {},
+      keys: [],
+      projects: [],
+      providers: [
+        { id: "deepseek", label: "DeepSeek", default_model: "", preset_models: [] },
+      ],
+      command: "",
+      root: "预览模式 · 本地数据未连接",
+      mcp: { enabled: false, allowed_projects: [] },
+      model: {
+        budget: defaultBudget,
+        mode: "offline",
+        cloud: { provider: "deepseek", model: "", base_url: "" },
+        ollama: { model: "" },
+      },
+      usage: { daily_cost_cny: 0, monthly_cost_cny: 0, cloud_tokens: 0 },
+      config,
+      cloud,
+      summary: { total_versions: 0, local_used_bytes: 0, freed_bytes: 0 },
+      backend: "restic",
+      tracked_files: 0,
+      total_versions: 0,
+      default_extensions: ["txt", "md", "json"],
+      google: false,
+      baidu: { authorized: false },
+      quark: { authorized: false },
+    };
+  if (action === "timeline" || action === "search")
+    return {
+      ok: true,
+      items: [],
+      total: 0,
+      estimated_tokens: 0,
+      estimated_cost_cny: 0,
+    };
+  if (action === "models") return { ok: true, models: [], message: "预览模式" };
+  if (action === "pets") return { ok: true, pets: [] };
+  if (action === "activity") {
+    if (fields.op === "state")
+      return {
+        ok: true,
+        config: {
+          paused: false,
+          windows: false,
+          clipboard: false,
+          clipper: false,
+          profiles: [],
+          allow: [],
+          exclude: [],
+          domains: [],
+          mode: "manual",
+        },
+      };
+    if (fields.op === "sessions") return { ok: true, sessions: [] };
+    return { ok: true, items: [], total: 0 };
+  }
+  if (action === "storage") {
+    if (fields.op === "state")
+      return {
+        ok: true,
+        config,
+        cloud,
+        summary: { total_versions: 0, local_used_bytes: 0, freed_bytes: 0 },
+        backend: "restic",
+        tracked_files: 0,
+        total_versions: 0,
+        default_extensions: ["txt", "md", "json"],
+        projects: [],
+        google: false,
+        baidu: { authorized: false },
+        quark: { authorized: false },
+      };
+    if (fields.op === "progress")
+      return {
+        ok: true,
+        paused: false,
+        counts: { queued: 0, uploading: 0, completed: 0, failed: 0 },
+        current: [],
+      };
+    if (fields.op === "list_file_versions") return { ok: true, versions: [] };
+    if (fields.op === "search_tiered_versions") return { ok: true, items: [] };
+    if (fields.op === "preview_file_version")
+      return { ok: true, preview: "预览模式暂无本地文件内容" };
+    if (fields.op === "diff_file_versions")
+      return { ok: true, unified_diff: "预览模式暂无版本差异" };
+    return {
+      ok: true,
+      total: 0,
+      files: [],
+      archives: [],
+      queue: [],
+      queued_count: 0,
+      message: "预览模式未连接本地引擎",
+    };
+  }
+  return { ok: true, message: "预览模式未连接本地引擎" };
+}
 async function api(action: string, fields = {}) {
   const body = { action, ...fields };
-  const data = native
-    ? await invoke<any>("request", { body })
-    : await (
-        await fetch("/preview", { method: "POST", body: JSON.stringify(body) })
-      ).json();
+  let data;
+  if (native) {
+    data = await invoke<any>("request", { body });
+  } else {
+    try {
+      const response = await fetch("/preview", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      const text = await response.text();
+      data = text.trim() ? JSON.parse(text) : previewFallback(action, fields);
+    } catch {
+      data = previewFallback(action, fields);
+    }
+  }
   if (data.error && !data.ok) throw Error(data.error + " " + (data.type || ""));
   return data;
 }
