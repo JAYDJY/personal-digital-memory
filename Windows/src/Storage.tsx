@@ -5,6 +5,7 @@ type Props = {
   api: (action: string, fields?: any) => Promise<any>;
   cloud: boolean;
   policyOnly?: boolean;
+  initialVersion?: string;
 };
 const providers: Record<string, string> = {
   gdrive_rclone: "Google Drive",
@@ -12,7 +13,7 @@ const providers: Record<string, string> = {
   quark: "夸克网盘",
 };
 const time = (value: string) => new Date(value).toLocaleString("zh-CN");
-export default function Storage({ api, cloud, policyOnly = false }: Props) {
+export default function Storage({ api, cloud, initialVersion, policyOnly = false }: Props) {
   const [s, S] = useState<any>(),
     [cfg, C] = useState<any>(),
     [list, L] = useState<any>(),
@@ -68,7 +69,14 @@ export default function Storage({ api, cloud, policyOnly = false }: Props) {
     }
   }
   useEffect(() => {
-    task(() => load(0), false);
+    task(async()=>{
+      await load(0);
+      if(initialVersion&&!cloud){
+        const r=await call("preview_file_version",{version_id:initialVersion});
+        setVisual({...r,version_id:initialVersion});V(r.preview||r.message||"没有可预览内容");
+        requestAnimationFrame(()=>document.querySelector(".storage-preview")?.scrollIntoView({block:"center"}));
+      }
+    }, false);
   }, [cloud]);
   useEffect(() => {
     if (!cloud || !s?.cloud.enabled || policyOnly) return;

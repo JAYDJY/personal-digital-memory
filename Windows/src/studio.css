@@ -48,3 +48,15 @@ body{margin:0}
 .reader{position:sticky;top:56px;max-height:calc(100vh - 80px);overflow:auto;border:1px solid var(--line);border-radius:14px;padding:20px;white-space:pre-wrap;overflow-wrap:anywhere}
 .splitEvidence .item time{display:none}
 .splitEvidence .entry{padding:10px}
+.reviewSplit{display:grid;grid-template-columns:minmax(0,var(--left)) 12px minmax(0,1fr);align-items:start;margin-top:12px}
+.reviewSplit>.review{position:sticky;top:54px;margin:0;max-height:calc(100vh - 74px);overflow:auto;padding:16px}
+.reviewSplit>.review h2{margin-bottom:12px}
+.reviewSplit .grip{align-self:stretch;min-height:205px;cursor:col-resize;touch-action:none;background:linear-gradient(var(--line),var(--line)) center/1px 100% no-repeat}
+.reviewSplit .grip:hover,.reviewSplit .grip:focus-visible{background-color:var(--soft)}
+.reviewSplit .entry{margin:0 0 8px;padding:9px}
+.reviewSplit .item{min-width:0;flex:1}
+.reviewSplit .item time,.reviewSplit .item .tile{display:none}
+.referenceActions{margin:8px 0;white-space:normal}
+.referenceActions button{font-size:12px;padding:5px 8px}
+@media(min-width:860px){.meter span{display:inline}}
+@media(max-width:1020px){.studio header>strong{display:none}}

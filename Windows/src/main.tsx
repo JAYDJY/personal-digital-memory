@@ -110,6 +110,8 @@ type Item = {
   source_file: string;
   verified: boolean;
   evidence_valid: boolean;
+  version_id?: string;
+  ref_code?: string;
 };
 type Provider = {
   id: string;
@@ -195,6 +197,15 @@ function App() {
     [raw, setRaw] = useState(false);
   const [cost, setCost] = useState(0),
     [tokens, setTokens] = useState(0);
+  const [version,setVersion]=useState("");
+  const [ratio,setRatio]=useState(54);
+  function citation(x:Item){
+    return <div className="row wrap referenceActions">
+      <button onClick={()=>navigator.clipboard.writeText([x.ref_code,x.title||x.project,x.display_time||x.timestamp,x.source_file,x.quote||x.snippet||x.full_text].filter(Boolean).join("\n")).then(()=>N("已复制引用")).catch(()=>N("无法复制，请选择原文手动复制"))}><Copy/>复制引用</button>
+      {x.version_id&&<button onClick={()=>{go(6);setVersion(x.version_id!)}}>查看文件版本</button>}
+      {page===0&&<button onClick={()=>{C([open]);P(2);E(-1);H(false);N("已选中这条证据，请核对后生成复盘")}}>仅复盘这条</button>}
+    </div>
+  }
   const [compact, collapse]=useState(false);
   const [home, homeSet]=useState(!settings);
   const [page, P] = useState(settings?section(parameter!):2),
@@ -374,7 +385,7 @@ function App() {
       return;
     }
     if(settings&&!sections.includes(p)){channel.postMessage(p);N("请返回主窗口查看");return}
-    const start=p===11;homeSet(start);if(start)p=2;
+    setVersion("");const start=p===11;homeSet(start);if(start)p=2;
     document.querySelector("main")?.scrollTo(0, 0);
     if (s) {
       M(s.model.mode);
@@ -430,7 +441,7 @@ function App() {
       A(
         r.answer_markdown
           .replace(/\n> 提示：可在左侧勾选.*$/, "")
-          .replace("已在左侧列表列出", "见下方列表"),
+          .replace("已在左侧列表列出", "见右侧证据列表"),
       );
       feedbackState("完成");
       setThinking(r.thinking_text || "");
@@ -573,7 +584,7 @@ function App() {
         <fieldset disabled={!!busy}>
           {s&&page===12&&<Storage api={api} cloud policyOnly/>}
           {s&&page===13&&<><h1>权限与关于</h1><div className="box grid"><h2>个人数字记忆 · 2.4.1 · M9.1</h2><p>已授权 {count} 个数据目录。撤销目录权限后原文件和已有索引会保留。</p><button onClick={()=>go(3)}>数据来源与授权</button><button onClick={()=>go(7)}>窗口、剪贴板与浏览器采集</button><button onClick={()=>go(5)}>MCP 跨工具共享</button><p>在线复盘会将问题和已选证据片段发送给配置的模型服务。离线模式无需密钥。</p></div></>}
-          {s && page === 6 && <Storage api={api} cloud={false} />}
+          {s && page === 6 && <Storage api={api} cloud={false} initialVersion={version}/>}
           {s && page === 7 && <Activity api={api} />}
           {s && page === 8 && <Storage api={api} cloud={true} />}
           {s && page === 9 && <Appearance a={appearance} api={api} />}
@@ -759,7 +770,7 @@ function App() {
                       reset();
                     }}
                   >
-                    {[0, 7, 30, 90].map((n) => (
+                    {[0, 1, 7, 30, 90].map((n) => (
                       <option key={n} value={n}>
                         {n ? "近 " + n + " 天" : "全部时间"}
                       </option>
@@ -824,19 +835,22 @@ function App() {
                       转到智能复盘
                     </button>
                   )}
+                  <div className={page===2&&results?.length?"reviewSplit":""} style={{"--left":ratio+"%"} as React.CSSProperties}>
                   {page === 2 && results && results.length > 0 && (
+                    <>
                     <div className="box review">
-                      <div className="row">
+                      <h2>结构化复盘</h2>
+                      <div className="row wrap">
                         <button
                           onClick={() => {
-                            C(selected.length ? [] : results.map((_, i) => i));
+                            C(selected.length === results.length ? [] : results.map((_, i) => i));
                             H(false);
                             A("");
                             setThinking("");
                             setStream("");
                           }}
                         >
-                          {selected.length ? "取消全选" : "全选"}
+                          {selected.length === results.length ? "取消全选" : "全选"}
                         </button>
                         已选 {selected.length} 条<div className="grow" />
                         <button
@@ -850,6 +864,7 @@ function App() {
                           生成复盘
                         </button>
                       </div>
+                      {!answer&&!stream&&!thinking&&<p>在右侧核对一手证据并勾选需要的记录，再生成复盘。</p>}
                       {tokens > 0 && cloud && (
                         <p>
                           全部证据预计 {tokens} tokens · 约 ¥{cost.toFixed(4)}
@@ -911,6 +926,11 @@ function App() {
                         </article>
                       )}
                     </div>
+                    <div className="grip" role="separator" aria-label="调整证据栏宽度" aria-orientation="vertical" aria-valuemin={42} aria-valuemax={65} aria-valuenow={ratio} tabIndex={0}
+                      onKeyDown={e=>{if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();setRatio(Math.max(42,Math.min(65,ratio+(e.key==="ArrowLeft"?-2:2))))}}}
+                      onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+                      onPointerMove={e=>{if(!e.currentTarget.hasPointerCapture(e.pointerId))return; const box=e.currentTarget.parentElement!.getBoundingClientRect();setRatio(Math.max(42,Math.min(65,100*(e.clientX-box.left)/box.width)))}}/>
+                    </>
                   )}
                   {!list.length && (
                     <p>
@@ -950,13 +970,14 @@ function App() {
                             x.full_text ||
                             x.snippet ||
                             "原文未通过核验"}
-                          <p>{x.source_file}</p>
+                          <p>{x.source_file}</p>{results&&citation(x)}
                         </article>
                       )}
                     </div>
                   ))}
                   </div>
-                  {results && page===0 && list[open] && <article className="reader"><h2>{list[open].title||list[open].project}</h2><p>{list[open].source_file}</p>{list[open].full_text||list[open].quote||list[open].snippet||"原文未通过核验"}</article>}</div>
+                  {results && page===0 && list[open] && <article className="reader"><h2>{list[open].title||list[open].project}</h2><p>{list[open].source_file}</p>{citation(list[open])}{list[open].full_text||list[open].quote||list[open].snippet||"原文未通过核验"}</article>}</div>
+                  </div>
                   {page === 1 && total > 25 && (
                     <div className="row">
                       <button
