@@ -509,7 +509,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         rail.sizingOptions = []
         rail.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(rail)
-        railWidth = rail.widthAnchor.constraint(equalToConstant:190)
+        railWidth = rail.widthAnchor.constraint(equalToConstant:PDMDesign.railWidth)
         railWidth.priority = .init(900)
         NSLayoutConstraint.activate([railWidth,rail.leadingAnchor.constraint(equalTo:contentView.leadingAnchor),
             rail.topAnchor.constraint(equalTo:contentView.topAnchor),rail.bottomAnchor.constraint(equalTo:contentView.bottomAnchor)])
@@ -517,15 +517,15 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         let rootStack = NSStackView()
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
-        rootStack.spacing = 8
+        rootStack.spacing = PDMDesign.contentSpacing
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
-            rootStack.leadingAnchor.constraint(equalTo: rail.trailingAnchor, constant: 18),
-            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
-            rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14)
+            rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: PDMDesign.contentVerticalInset),
+            rootStack.leadingAnchor.constraint(equalTo: rail.trailingAnchor, constant: PDMDesign.contentInset),
+            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -PDMDesign.contentInset),
+            rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -PDMDesign.contentVerticalInset)
         ])
 
         // 1. Header row
@@ -616,8 +616,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         let style = StudioStyle.shared
         window?.appearance = style.appearance
         window?.backgroundColor = .textBackgroundColor
-        resultCardBox.cornerRadius = 14
-        timelineBox.cornerRadius = 14
+        resultCardBox.cornerRadius = PDMDesign.cardRadius
+        timelineBox.cornerRadius = PDMDesign.cardRadius
         resultCardBox.borderColor = style.accent.withAlphaComponent(0.18)
         searchField.controlSize = .regular
         pageTitle.textColor = .labelColor
@@ -646,7 +646,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         cloudArchiveView.adaptStudioHeight(window?.frame.height ?? 820)
         let narrow = width < 820
         if studio.compact != (width < 1040) { studio.compact = width < 1040 }
-        railWidth.constant = narrow ? 0 : studio.compact ? 60 : 190
+        railWidth.constant = narrow ? 0 : studio.compact ? PDMDesign.railCompactWidth : PDMDesign.railWidth
         rail.isHidden = narrow
         narrowMenu.isHidden = !narrow
         narrowMenu.selectItem(at:studio.page)

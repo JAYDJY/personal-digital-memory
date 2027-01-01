@@ -893,12 +893,12 @@ private struct RailNavButton: View {
                 }
             }
             .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 38, alignment: compact ? .center : .leading)
+            .frame(maxWidth: .infinity, minHeight: PDMDesign.navigationRowHeight, alignment: compact ? .center : .leading)
             .background(
-                RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: PDMDesign.navigationRadius)
                     .fill(active ? accent.opacity(0.18) : (hovering ? accent.opacity(0.09) : .clear))
             )
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: PDMDesign.navigationRadius))
         }
         .buttonStyle(.plain)
         .onHover { over in
@@ -1000,9 +1000,9 @@ struct StudioRail: View {
             }
             .keyboardShortcut(",", modifiers: .command)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 14)
-        .background(color.opacity(0.075))
+        .background(Color(nsColor: PDMDesign.railTint).opacity(0.92))
     }
 }
 
