@@ -8,15 +8,15 @@ body {
   margin: 0;
 }
 .app {
-  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-columns: 202px minmax(0, 1fr);
 }
 .app.compact {
-  grid-template-columns: 62px minmax(0, 1fr);
+  grid-template-columns: 64px minmax(0, 1fr);
 }
 .app > aside {
   padding: 14px 10px;
   gap: 5px;
-  background: color-mix(in srgb, var(--tint) 8%, var(--back));
+  background: var(--pdm-rail);
   border: 0;
 }
 .app .logo {
@@ -29,6 +29,8 @@ body {
   gap: 11px;
   color: var(--ink);
   font-size: 14px;
+  height: var(--pdm-nav-height);
+  border-radius: var(--pdm-nav-radius);
 }
 .app > aside button svg {
   width: 17px;
@@ -36,7 +38,7 @@ body {
 }
 .app > aside button.active {
   box-shadow: none;
-  background: color-mix(in srgb, var(--tint) 18%, transparent);
+  background: var(--pdm-accent-soft);
   border-color: transparent;
 }
 .app > aside button.active svg {
@@ -101,7 +103,7 @@ body {
 }
 .home fieldset {
   max-width: 780px;
-  width: 87%;
+  width: calc(100% - 2 * var(--pdm-content-inset));
   padding-top: 24px;
 }
 .home .hero {
