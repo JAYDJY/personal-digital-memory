@@ -88,6 +88,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     // Search UI Elements
     private let searchField = NSTextField()
     private let searchButton = NSButton(title: "搜索", target: nil, action: nil)
+    private let searchBarBox = NSBox()
     private let projectPopup = NSPopUpButton()
     private let projectChipsStack = NSStackView()
     private let filterEngineBadge = NSTextField(labelWithString: "")
@@ -620,10 +621,14 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         resultCardBox.cornerRadius = PDMDesign.cardRadius
         timelineBox.cornerRadius = PDMDesign.cardRadius
         resultCardBox.borderColor = PDMDesign.line
+        searchBarBox.borderColor = style.accent.withAlphaComponent(0.42)
+        searchBarBox.layer?.shadowColor = style.accent.withAlphaComponent(0.16).cgColor
+        searchBarBox.layer?.shadowOpacity = 1
         searchField.controlSize = .regular
         pageTitle.textColor = .labelColor
-        searchField.focusRingType = .default
-        searchButton.bezelColor = style.accent
+        searchField.focusRingType = .none
+        searchButton.layer?.backgroundColor = style.accent.cgColor
+        searchButton.contentTintColor = .white
         aiSummaryButton.contentTintColor = style.accent
         deepAISearchButton.contentTintColor = style.accent
         jumpToReviewButton.contentTintColor = style.accent
@@ -662,36 +667,63 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private func setupSearchTab() {
         searchTabContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        // 1. Search row
+        // 1. Search bar. This intentionally follows the large rounded query box on the home page.
         let searchRow = NSStackView()
         searchRow.orientation = .horizontal
         searchRow.alignment = .centerY
-        searchRow.spacing = 8
+        searchRow.spacing = 12
         searchRow.translatesAutoresizingMaskIntoConstraints = false
 
+        searchBarBox.boxType = .custom
+        searchBarBox.cornerRadius = 20
+        searchBarBox.borderWidth = 1.5
+        searchBarBox.borderColor = PDMDesign.accentTint.withAlphaComponent(0.42)
+        searchBarBox.fillColor = .white
+        searchBarBox.contentViewMargins = NSSize(width: 14, height: 9)
+        searchBarBox.translatesAutoresizingMaskIntoConstraints = false
+        searchBarBox.wantsLayer = true
+        searchBarBox.layer?.masksToBounds = false
+        searchBarBox.layer?.shadowColor = PDMDesign.accentTint.withAlphaComponent(0.16).cgColor
+        searchBarBox.layer?.shadowOpacity = 1
+        searchBarBox.layer?.shadowRadius = 12
+        searchBarBox.layer?.shadowOffset = CGSize(width: 0, height: 3)
+
         searchField.placeholderString = "输入中文、拼音、项目名或关键词精准搜索原文…"
-        searchField.font = NSFont.systemFont(ofSize: 14)
+        searchField.font = NSFont.systemFont(ofSize: 15.5)
         searchField.delegate = self
         searchField.bezelStyle = .squareBezel
         searchField.isBordered = false
-        searchField.drawsBackground = true
-        searchField.backgroundColor = .white
+        searchField.drawsBackground = false
+        searchField.backgroundColor = .clear
         searchField.focusRingType = .none
         searchField.wantsLayer = true
-        searchField.layer?.cornerRadius = 9
-        searchField.layer?.borderWidth = 1
-        searchField.layer?.borderColor = PDMDesign.line.cgColor
-        searchField.focusRingType = .none
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        searchButton.bezelStyle = .rounded
+        searchButton.bezelStyle = .regularSquare
+        searchButton.isBordered = false
         searchButton.keyEquivalent = "\r"
         searchButton.target = self
         searchButton.action = #selector(handleSearchClicked)
+        searchButton.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        searchButton.contentTintColor = .white
+        searchButton.wantsLayer = true
+        searchButton.layer?.cornerRadius = 14
+        searchButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+        searchButton.layer?.masksToBounds = true
 
         searchRow.addArrangedSubview(searchField)
         searchRow.addArrangedSubview(searchButton)
-        searchButton.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        searchButton.widthAnchor.constraint(equalToConstant: 82).isActive = true
+        searchButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        if let content = searchBarBox.contentView {
+            content.addSubview(searchRow)
+            NSLayoutConstraint.activate([
+                searchRow.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                searchRow.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                searchRow.topAnchor.constraint(equalTo: content.topAnchor),
+                searchRow.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            ])
+        }
 
         // 2. Filter + Quick queries + Engine Badge row
         let filterRow = NSStackView()
@@ -1017,7 +1049,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         timelineBox.layer?.masksToBounds = true
 
         timelineInset = resultCardBox.bottomAnchor.constraint(equalTo:searchTabContainer.bottomAnchor,constant:-146)
-        searchTabContainer.addSubview(searchRow)
+        searchTabContainer.addSubview(searchBarBox)
         searchTabContainer.addSubview(filterRow)
         searchTabContainer.addSubview(projectChipsStack)
         searchTabContainer.addSubview(emptySourceCard)
@@ -1025,11 +1057,12 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         searchTabContainer.addSubview(timelineBox)
 
         NSLayoutConstraint.activate([
-            searchRow.topAnchor.constraint(equalTo: searchTabContainer.topAnchor),
-            searchRow.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
-            searchRow.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+            searchBarBox.topAnchor.constraint(equalTo: searchTabContainer.topAnchor),
+            searchBarBox.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
+            searchBarBox.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+            searchBarBox.heightAnchor.constraint(equalToConstant: 58),
 
-            filterRow.topAnchor.constraint(equalTo: searchRow.bottomAnchor, constant: 8),
+            filterRow.topAnchor.constraint(equalTo: searchBarBox.bottomAnchor, constant: 10),
             filterRow.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
             filterRow.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
 

@@ -167,6 +167,38 @@ body {
   width: 34px;
   height: 34px;
 }
+.app:not(.home) .hero form {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  padding: 9px 12px 9px 18px;
+  gap: 12px;
+  min-height: 58px;
+  border-radius: 20px;
+  border: 1.5px solid color-mix(in srgb, var(--tint) 42%, white);
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--tint) 12%, transparent);
+}
+.app:not(.home) .hero form:focus-within {
+  border-color: color-mix(in srgb, var(--tint) 68%, white);
+  box-shadow: 0 5px 24px color-mix(in srgb, var(--tint) 18%, transparent);
+}
+.app:not(.home) .hero form input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 0;
+  border: 0;
+  background: transparent;
+  font-size: 15px;
+}
+.app:not(.home) .hero form input:focus-visible {
+  outline: none;
+}
+.app:not(.home) .hero form .primary {
+  flex: 0 0 auto;
+  border-radius: 14px;
+  padding: 9px 18px;
+  box-shadow: none;
+}
 .home .filters,
 .home .item > svg {
   display: none;
