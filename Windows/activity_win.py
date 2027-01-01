@@ -1,5 +1,5 @@
 """Opt-in desktop activity adapters. Configuration is shared across IPC processes."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -90,6 +90,44 @@ def _sync(db, cfg):
         f"，{failed} 个配置读取失败，可退出浏览器后重试" if failed else "")
 
 
+def _visible_apps():
+    import win32gui
+    apps = set()
+    def visit(hwnd, _):
+        try:
+            if win32gui.IsWindowVisible(hwnd):
+                name = _app(hwnd)
+                if name and name != "pdm-desktop.exe":
+                    apps.add(name)
+        except Exception:
+            # Higher integrity processes can decline inspection.
+            pass
+        return True
+    win32gui.EnumWindows(visit, None)
+    return sorted(apps)
+
+
+def _event(db, event_id):
+    with closing(store._connect(db)) as conn:
+        row = conn.execute("SELECT title,content,url FROM activity_events WHERE event_id=?",
+                           (event_id,)).fetchone()
+    if row is None:
+        raise ValueError("记录已删除")
+    return dict(row)
+
+
+def _duration(db, generation, event_id, seconds):
+    if not event_id or seconds < 1:
+        return
+    with _locked(db):
+        cfg = _config(db)
+        if not cfg["windows"] or cfg["paused"] or cfg["generation"] != generation:
+            return
+        with closing(store._connect(db)) as conn, conn:
+            conn.execute("""UPDATE activity_events SET duration_sec=duration_sec+?
+                            WHERE event_id=? AND kind='window_focus'""", (seconds,event_id))
+
+
 def dispatch(db, req):
     db = Path(db)
     op = req["op"]
@@ -98,7 +136,20 @@ def dispatch(db, req):
             query=req.get("query"), limit=30, offset=req.get("offset", 0))
     if op == "sessions":
         return workflow_timeline.build_workflow_sessions(db, days=req.get("days", 7),
-            project=req.get("project"), gap_minutes=30)
+            project=req.get("project"), gap_minutes=30,
+            kind_filter=req.get("kind") or None, limit=500)
+    if op == "apps":
+        return {"apps": _visible_apps()}
+    if op == "full":
+        return _event(db, req["id"])
+    if op == "open":
+        url = str(_event(db, req["id"])["url"] or "")
+        parts = urlsplit(url)
+        if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username
+                or any(ord(c) < 32 for c in url) or "\\" in url):
+            raise ValueError("仅支持浏览器网页")
+        os.startfile(url)
+        return {"ok": True}
     if op == "profiles":
         return {"profiles": sorted(_profiles())}
     with _locked(db):
@@ -116,7 +167,7 @@ def dispatch(db, req):
             if not text or len(text) > 20000:
                 raise ValueError("手记长度不符")
             return store.record_activity_event(db, kind="quick_note", source_app="个人数字记忆",
-                content=text, project=req.get("project"), title=text.splitlines()[0][:50])
+                content=text, project=req.get("project"), title=str(req.get("title") or "").strip()[:200] or text.splitlines()[0][:48])
         if op == "delete":
             return store.delete_activity_event(db, req["id"])
         if op == "clear" and req.get("confirm") is True:
@@ -237,6 +288,8 @@ def run(db, stop):
     receiver = None
     sequence = last_window = None
     sync_at = 0
+    focused_id = None
+    since = 0
     try:
         while not stop.is_set():
             try:
@@ -247,6 +300,7 @@ def run(db, stop):
                         receiver.stop()
                         receiver = None
                     previous, sequence, last_window = generation, None, None
+                    focused_id = None
                     sync_at = time.monotonic()+10
                 if not cfg["paused"]:
                     if cfg["clipper"] and not receiver:
@@ -276,11 +330,19 @@ def run(db, stop):
                                 if channel == "clipboard":
                                     sequence = current
                             if channel == "windows":
+                                now = time.monotonic()
                                 if last_window == payload:
+                                    if focused_id and now - since >= 15:
+                                        elapsed = int(now - since)
+                                        _duration(db, generation, focused_id, min(elapsed, 16))
+                                        since = now
                                     continue
-                                last_window = payload
+                                _duration(db, generation, focused_id, min(int(now - since), 16))
+                                last_window, focused_id, since = payload, None, now
                             if payload and not stop.is_set():
-                                _record(db, channel, generation, payload)
+                                result = _record(db, channel, generation, payload)
+                                if channel == "windows":
+                                    focused_id = result.get("event_id")
                         except Exception:
                             # Access-denied or disappearing HWND. Never retry with broader permissions.
                             continue

@@ -21,6 +21,10 @@ def test_local():
         assert state["backend"]=="restic", state["backend"]
         assert cloud_archive.detect_cloud_tools()["ready"]
         assert call("scan")["ok"] is False
+        assert not call("progress")["paused"]
+        assert call("pause",paused=True)["paused"]
+        assert call("upload")["paused"]
+        assert not call("pause",paused=False)["paused"]
         call("watch",enabled=True,authorized_dirs=[str(docs)])
         for text in ("first", "second revision"):
             file.write_text(text, encoding="utf-8")
@@ -36,6 +40,18 @@ def test_local():
         output = call("restore_file_version",version_id=older,mode="copy")
         assert Path(output["restored_path"]).read_text()=="first"
         assert file.read_text()=="second revision"
+        target=root / "恢复"
+        target.mkdir()
+        copy=call("restore_file_version",version_id=older,destination=str(target))
+        assert Path(copy["restored_path"]).read_text()=="first"
+        try:
+            call("restore_file_version",version_id=older,destination=str(target))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Duplicate must not overwrite")
+        assert call("search_tiered_versions",query="蓝图",current=True)["items"]
+        assert not call("search_tiered_versions",query="蓝图",current=True,cloud=True)["items"]
         assert call("list_cloud_archives")["queued_count"]==0
         if os.name == "nt":
             import threading
@@ -65,3 +81,24 @@ def test_local():
 
 if __name__ == "__main__":
     test_local()
+
+
+def test_preview():
+    import io
+    from unittest.mock import patch
+    from pypdf import PdfWriter
+    output = io.BytesIO()
+    pdf = PdfWriter()
+    pdf.add_blank_page(width=100, height=100)
+    pdf.add_blank_page(width=300, height=200)
+    pdf.write(output)
+    with patch.object(storage_win.bridge, "_resolve_version_bytes_from_db",
+                      return_value=(output.getvalue(), "page.pdf", None)):
+        rendered = storage_win._preview(Path("unused"), "sample", 1)
+        assert rendered.get("pages") == 2 and rendered["page"] == 1, rendered.get("warning")
+        assert rendered["image"].startswith("data:image/png;base64,iVBOR")
+    print("PASS paginated PDF preview")
+
+
+if __name__ == "__main__":
+    test_preview()

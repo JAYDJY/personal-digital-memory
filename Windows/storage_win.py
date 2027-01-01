@@ -1,5 +1,8 @@
 """Windows storage actions. Explicit watch and upload scopes are independent."""
 import configparser
+import sqlite3
+from contextlib import closing
+import tier_search
 import os
 from pathlib import Path
 import tempfile
@@ -77,6 +80,67 @@ def _scan(db):
     return res
 
 
+def _preview(db, version_id, page):
+    import base64
+    import io
+    import source_plugins
+    import version_diff
+    raw, name, _ = bridge._resolve_version_bytes_from_db(db, version_id)
+    suffix = Path(name).suffix.lower()
+    result = version_diff.preview_file_version(raw, name)
+    if suffix == ".pdf":
+        try:
+            import pypdfium2 as pdf
+            with closing(pdf.PdfDocument(raw)) as doc:
+                page = max(0, min(int(page), len(doc)-1))
+                sheet = doc[page]
+                width, height = sheet.get_size()
+                bitmap = sheet.render(scale=min(2, 1650 / max(width, height, 1)))
+                stream = io.BytesIO()
+                bitmap.to_pil().save(stream, format="PNG")
+                result.update(page=page, pages=len(doc),
+                              image="data:image/png;base64," + base64.b64encode(stream.getvalue()).decode())
+        except Exception:
+            result["warning"] = "此 PDF 无法渲染，已尝试文本预览"
+    try:
+        if suffix in (".pdf", ".rtf", ".doc"):
+            text = source_plugins._windows_document_text(raw, suffix)
+        elif suffix == ".pptx":
+            data = source_plugins.parse_export(Path(name), raw, "documents", local_original=True)
+            text = "\n\n".join(r.text for r in data.records)
+        else:
+            return result
+        if text:
+            result.update(preview=text[:64000], truncated=len(text)>64000)
+    except Exception:
+        result["warning"] = "此文档未能提取文本"
+    return result
+
+
+def _shortcuts():
+    home = Path.home()
+    desktop, docs = home / "Desktop", home / "Documents"
+    if os.name == "nt":
+        import ctypes
+        def known(folder, fallback):
+            out = ctypes.create_unicode_buffer(260)
+            return Path(out.value) if ctypes.windll.shell32.SHGetFolderPathW(None, folder, None, 0, out) == 0 else fallback
+        desktop, docs = known(16, desktop), known(5, docs)
+    return {k:str(v) for k,v in {"桌面":desktop,"文档":docs,"微信接收文档":docs/"xwechat_files","旧版微信":docs/"WeChat Files"}.items() if v.is_dir()}
+
+
+def _progress(db):
+    counts = {}
+    current = []
+    if db.exists():
+        with closing(sqlite3.connect(db)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='cloud_archive_queue'").fetchone():
+                counts = dict(conn.execute("SELECT status,count(*) FROM cloud_archive_queue GROUP BY status"))
+                current = [{"name":Path(name).name,"provider":provider} for name,provider in conn.execute(
+                    "SELECT file_path,target_provider FROM cloud_archive_queue WHERE status='uploading' LIMIT 10")]
+    return dict(counts=counts,current=current,paused=(db.parent/".archive-paused").exists())
+
+
 def dispatch(db, req):
     db = Path(db)
     db.parent.mkdir(parents=True, exist_ok=True)
@@ -91,9 +155,46 @@ def dispatch(db, req):
         info["baidu"] = call("get_baidu_oauth_status")
         info["quark"] = call("get_quark_auth_status")
         info["google"] = (db.parent / "gdrive.dpapi").is_file()
-        info["wechat"] = [str(p) for p in [Path.home() / "Documents" / n for n in ("xwechat_files","WeChat Files")] if p.is_dir()]
+        info["shortcuts"] = _shortcuts()
+        info["projects"] = []
+        if db.exists():
+            with closing(sqlite3.connect(db)) as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name='file_versions'").fetchone():
+                    info["projects"] = sorted({str(Path(row[0]).parent) for row in conn.execute("SELECT DISTINCT file_path FROM file_versions")})
+        info["summary"] = tier_search.get_storage_tier_summary(db)
         info["power"] = cloud.get_power_status()
         return info
+    if op == "progress":
+        return _progress(db)
+    if op == "pause":
+        flag = db.parent / ".archive-paused"
+        if req["paused"]:
+            flag.touch()
+        else:
+            flag.unlink(missing_ok=True)
+        return _progress(db)
+    if op == "list_cloud_archives":
+        res = call(op,offset=req.get("offset",0))
+        if res["queue"]:
+            with closing(sqlite3.connect(db)) as conn:
+                targets = dict(conn.execute("SELECT queue_id,target_provider FROM cloud_archive_queue ORDER BY created_at DESC LIMIT 100"))
+            for row in res["queue"]:
+                row["target_provider"] = targets.get(row["queue_id"])
+        return res
+    if op == "search_tiered_versions":
+        scope = {}
+        if req.get("current"):
+            cfg = cloud.load_cloud_archive_config(db) if req.get("cloud") else versions.load_watch_config(db)
+            scope = dict(scope="current", allowed_dirs=cfg.get("allowed_upload_dirs",cfg.get("authorized_dirs",[])),
+                         allowed_projects=cfg.get("allowed_upload_projects",[]))
+        return tier_search.search_tiered_versions(db,req["query"],tier=req.get("tier") or None,**scope)
+    if op == "reveal":
+        import subprocess
+        path = Path(bridge._hot_version_row(db,req["version_id"])["file_path"])
+        if os.name != "nt" or not path.is_file() or path.resolve()!=path:
+            raise ValueError("原件已移动或不可用")
+        subprocess.Popen([str(Path(os.environ["WINDIR"])/"explorer.exe"),"/select,",str(path)])
+        return {"message":"已定位原件"}
     if op == "watch":
         cfg = {k:req[k] for k in ("enabled","authorized_dirs","excluded_dirs","allowed_extensions","include_code_files","max_file_size_mb") if k in req}
         old = versions.load_watch_config(db)
@@ -106,12 +207,14 @@ def dispatch(db, req):
         cfg = {k:req[k] for k in ("enabled","provider","remote_path","allowed_upload_dirs","only_on_ac_power","low_battery_threshold","sync_targets")}
         if cfg["provider"] not in PROVIDERS or not set(cfg["sync_targets"]).issubset(PROVIDERS):
             raise ValueError("未知云服务")
-        if cfg["enabled"] and not (cfg["allowed_upload_dirs"] and cfg["sync_targets"]):
+        cfg["allowed_upload_projects"] = [_folder(db,p) for p in req.get("allowed_upload_projects",[])] if cfg["enabled"] else []
+        if cfg["enabled"] and not ((cfg["allowed_upload_dirs"] or cfg["allowed_upload_projects"]) and cfg["sync_targets"]):
             raise ValueError("请选择上传目录和目标")
         cfg["allowed_upload_dirs"] = [_folder(db,p) for p in cfg["allowed_upload_dirs"]] if cfg["enabled"] else []
         cfg["remote_name"] = {"baidu":"baidu","quark":"quark","gdrive_rclone":"gdrive"}[cfg["provider"]]
         if ".." in cfg["remote_path"] or any(c in cfg["remote_path"] for c in "\\:\r\n"):
             raise ValueError("无效网盘目录")
+        cfg["pause_on_low_battery"] = bool(req.get("pause_on_low_battery", True))
         return cloud.save_cloud_archive_config(db,cfg,merge_existing=True)
     if op == "google":
         return _google(db)
@@ -120,11 +223,25 @@ def dispatch(db, req):
     with exclusive_lock(db.parent / ".storage.lock"):
         if op == "scan":
             return _scan(db)
+        if op == "preview_file_version":
+            return _preview(db,req["version_id"],req.get("page",0))
         if op == "upload":
+            if (db.parent/".archive-paused").exists():
+                return dict(paused=True,message="上传队列已暂停")
             return cloud.process_archive_queue(db,limit=1)
         if op not in FIELDS:
             raise ValueError("未知存储操作")
         params = {k:req[k] for k in FIELDS[op] if k in req}
+        if req.get("destination") and op in ("restore_file_version","retrieve_cloud_version"):
+            out = Path(_folder(db,req["destination"]))
+            if op == "restore_file_version":
+                row = bridge._hot_version_row(db, req["version_id"])
+                source = Path(row["file_path"])
+                out = out / f"{source.stem}_v{row['version_num']}{source.suffix}"
+                if out.exists() or out.is_symlink():
+                    raise ValueError("已存在同名副本，请选择其他目录")
+                params["mode"] = "copy"
+            params["target_path"] = str(out)
         if op == "restore_file_version" and params.get("mode") == "overwrite" and not req.get("confirm"):
             raise ValueError("覆盖前请确认")
         if op in ("release_local_copy","prune_untracked_versions","clear_quark_auth") and not req.get("confirm"):
@@ -180,7 +297,7 @@ def run(db, stop):
                     res = dispatch(db, dict(op="scan"))
                     if res.get("remaining_pending"):
                         next_scan = 0
-                if now >= next_upload and cloud.load_cloud_archive_config(db)["enabled"]:
+                if now >= next_upload and not (Path(db).parent / ".archive-paused").exists() and cloud.load_cloud_archive_config(db)["enabled"]:
                     next_upload = now + 30
                     if dispatch(db, dict(op="upload")).get("uploaded_count"):
                         next_upload = 0

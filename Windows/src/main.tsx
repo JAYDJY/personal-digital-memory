@@ -42,19 +42,27 @@ import { Appearance, Companion, useAppearance } from "./Companion";
 import Activity from "./Activity";
 import Storage from "./Storage";
 import "./style.css";
+import "./studio.css";
+import {Resources} from "./Resources";
+import {House, PanelLeft, CircleArrowUp, Info} from "lucide-react";
+const sections=[10,3,4,12,5,9,13];
+const parameter=new URLSearchParams(location.search).get("settings");
+const settings=parameter!==null;
+const section=(v:string)=>sections.includes(+v)?+v:10;
+const channel=new BroadcastChannel("pdm-navigation");
 
 const pages = [
   "记忆检索",
   "项目时间线",
   "智能复盘",
-  "数据来源",
-  "模型设置",
-  "MCP 共享",
+  "数据来源与授权",
+  "模型与预算",
+  "MCP 跨工具共享",
   "文件历史",
   "过程记忆",
   "云归档",
   "外观与个性化",
-  "通用与路径",
+  "通用与路径","首页","云归档策略","权限与关于",
 ];
 const icons = [
   Search,
@@ -187,12 +195,14 @@ function App() {
     [raw, setRaw] = useState(false);
   const [cost, setCost] = useState(0),
     [tokens, setTokens] = useState(0);
-  const [page, P] = useState(0),
+  const [compact, collapse]=useState(false);
+  const [home, homeSet]=useState(!settings);
+  const [page, P] = useState(settings?section(parameter!):2),
     [s, S] = useState<State>(),
     [busy, B] = useState(""),
     [notice, N] = useState("");
   const [q, Q] = useState(""),
-    [days, D] = useState(0),
+    [days, D] = useState(settings?0:30),
     [project, J] = useState(""),
     [items, I] = useState<Item[]>([]),
     [total, T] = useState(0),
@@ -240,7 +250,7 @@ function App() {
     return () => clearTimeout(timer);
   }, [feedback]);
   useEffect(() => {
-    if (!native) return;
+    if (!native || settings) return;
     const sub = listen<{ phase: string; delta: string }>(
       "review-progress",
       ({ payload: r }) => {
@@ -284,7 +294,7 @@ function App() {
       }
     }
     window.addEventListener("keydown", hotkey);
-    const sub = native
+    const sub = native && !settings
       ? listen<string>("navigate", (e) => navRef.current(e.payload))
       : undefined;
     return () => {
@@ -333,7 +343,7 @@ function App() {
     run("打开本地记忆库", refresh);
   }, []);
   useEffect(() => {
-    if (native && s && !busy)
+    if (native && !settings && s && !busy)
       invoke("ready").catch(() => N("无法确认窗口状态"));
   }, [s, busy]);
   function reset() {
@@ -348,7 +358,23 @@ function App() {
     E(-1);
     H(false);
   }
+  const homeRef=React.useRef(home);homeRef.current=home;
+  const goRef=React.useRef(go);goRef.current=go;
+  useEffect(()=>{
+    if(!settings)channel.onmessage=e=>{if([0,6,7,8].includes(e.data))goRef.current(e.data)};
+    if(!native)return;
+    const sub=settings?listen<string>("settings-section",e=>goRef.current(section(e.payload))):
+      listen<string>("settings-changed",()=>{api("state").then(S).catch(e=>N(String(e)));if(homeRef.current)timeline().catch(e=>N(String(e)));});
+    return ()=>{channel.onmessage=null;sub.then(f=>f())};
+  },[]);
   function go(p: number) {
+    if(!settings&&sections.includes(p)){
+      if(native)invoke("open_settings",{section:String(p)}).catch(e=>N(String(e)));
+      else window.open("?settings="+p,"pdm-settings");
+      return;
+    }
+    if(settings&&!sections.includes(p)){channel.postMessage(p);N("请返回主窗口查看");return}
+    const start=p===11;homeSet(start);if(start)p=2;
     document.querySelector("main")?.scrollTo(0, 0);
     if (s) {
       M(s.model.mode);
@@ -363,13 +389,14 @@ function App() {
     N("");
     reset();
     Q("");
-    D(0);
+    D(start?30:0);
     K("");
     J("");
     if (p < 3 || p === 3 || p === 4 || p === 5 || p === 10)
       run("读取本地记忆", refresh);
   }
   async function search() {
+    homeSet(false);
     await run("正在本地核验原文", async () => {
       reset();
       const r = await api("search", { query: q, days, project });
@@ -477,50 +504,26 @@ function App() {
     });
   }
   return (
-    <div className="app">
+    <div className={["app",settings?"prefs":"studio",compact?"compact":"",home?"home":""].join(" ")}>
       <aside>
-        <div className="logo">
-          <img src="/icon.png" />
-          个人数字记忆
-        </div>
-        {[0, 1, 2, 6, 7, 8, 3, 4, 5, 9, 10].map((i) => {
-          const p = pages[i];
-          const Icon = icons[i];
-          return (
-            <React.Fragment key={p}>
-              {(i === 0 || i === 3) && <small>{i ? "管理" : "工作台"}</small>}
-              <button
-                className={i === page ? "active" : ""}
-                disabled={!!busy}
-                onClick={() => go(i)}
-              >
-                <Icon />
-                {p}
-              </button>
-            </React.Fragment>
-          );
+        {!compact&&<div className="logo">{settings?"设置":"个人数字记忆"}</div>}
+        {(settings?sections:[11,0,2,7,6,8]).map(i=>{
+          const Icon=[...icons,House,Cloud,Info][i];
+          return <button key={i} title={pages[i]} aria-label={pages[i]} className={(home?11:page)===i?"active":""} disabled={!!busy} onClick={()=>go(i)}><Icon/>{!compact&&pages[i]}</button>
         })}
-        <button className="mini" onClick={() => go(9)} disabled={!!busy}>
-          <Companion pet={appearance.pet} state={petState} />
-          <span>
-            {busy
-              ? "正在" + petState
-              : petState === "空闲"
-                ? "记忆伴侣"
-                : petState}
-          </span>
-        </button>
-        <div className="foot">
-          <div>
-            <Lock />
-            本地存储
-          </div>
-          <span>Windows · M9</span>
-        </div>
+        <div className="grow"/>
+        {!settings&&<>
+          {!home&&<button className="mini" onClick={()=>go(9)}><Companion pet={appearance.pet} state={petState}/>{!compact&&<span>{appearance.displayName}<small>{petState}</small></span>}</button>}
+          <hr/>
+          <button title="外观与个性化" onClick={()=>go(9)}><Palette/>{!compact&&"外观与个性化"}</button>
+          <button title="设置" onClick={()=>go(10)}><Settings/>{!compact&&"设置"}</button>
+        </>}
       </aside>
       <main>
         <header>
-          <strong>{pages[page]}</strong>
+          <button title="切换侧栏" onClick={()=>collapse(!compact)}><PanelLeft/></button>
+          <strong>{home?"个人数字记忆":pages[page]}</strong>
+          {!settings&&<>
           <div className="grow" />
           <button
             disabled={!!busy}
@@ -542,6 +545,7 @@ function App() {
           >
             <SunMoon />
           </button>
+          <Resources cost={s?.usage?.monthly_cost_cny}/>
           <span className="status">
             <i />
             {modes[s?.model.mode || "offline"]}
@@ -550,7 +554,7 @@ function App() {
             <RefreshCw />
             同步
           </button>
-        </header>
+        </>} </header>
         {busy && (
           <div className="bar">
             <LoaderCircle />
@@ -567,6 +571,8 @@ function App() {
           <button onClick={() => run("重试", refresh)}>重新加载</button>
         )}
         <fieldset disabled={!!busy}>
+          {s&&page===12&&<Storage api={api} cloud policyOnly/>}
+          {s&&page===13&&<><h1>权限与关于</h1><div className="box grid"><h2>个人数字记忆 · 2.4.1 · M9.1</h2><p>已授权 {count} 个数据目录。撤销目录权限后原文件和已有索引会保留。</p><button onClick={()=>go(3)}>数据来源与授权</button><button onClick={()=>go(7)}>窗口、剪贴板与浏览器采集</button><button onClick={()=>go(5)}>MCP 跨工具共享</button><p>在线复盘会将问题和已选证据片段发送给配置的模型服务。离线模式无需密钥。</p></div></>}
           {s && page === 6 && <Storage api={api} cloud={false} />}
           {s && page === 7 && <Activity api={api} />}
           {s && page === 8 && <Storage api={api} cloud={true} />}
@@ -611,12 +617,12 @@ function App() {
                 <div className="row wrap">
                   <button onClick={() => go(3)}>来源管理</button>
                   <button onClick={() => go(7)}>采集权限</button>
-                  <button onClick={() => go(8)}>云归档策略</button>
+                  <button onClick={() => go(12)}>云归档策略</button>
                 </div>
               </div>
               <div className="box">
-                <h2>个人数字记忆 · 2.4.0</h2>
-                <p>Windows x64 · M9</p>
+                <h2>个人数字记忆 · 2.4.1</h2>
+                <p>Windows x64 · M9.1</p>
                 <p>
                   安装版与便携版共用当前用户的数据目录。卸载前请确认本地记录已备份。
                 </p>
@@ -627,36 +633,8 @@ function App() {
             <>
               {page !== 1 && (
                 <section className="hero">
-                  <div className="art" aria-hidden="true">
-                    {Array.from({ length: 17 }, (_, i) => (
-                      <b
-                        key={i}
-                        style={{
-                          transform:
-                            "rotate(" +
-                            (i * 6 - 48) +
-                            "deg) translateX(" +
-                            i * 3 +
-                            "px)",
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <button
-                    className="heroPet"
-                    onClick={() => go(9)}
-                    title="调整外观与伴侣"
-                  >
-                    <Companion pet={appearance.pet} state={petState} />
-                  </button>
-                  <h1>
-                    {page === 0 ? "想找回哪段记忆？" : "回顾这段时间的进展"}
-                  </h1>
-                  <p>
-                    {page === 0
-                      ? "从你的文档和对话中检索，每条结果都回到原文核验。"
-                      : "先选出本地证据，再决定用哪些内容生成复盘。"}
-                  </p>
+                  {home&&<><button className="heroPet" onClick={()=>go(9)} title="调整外观与伴侣"><Companion pet={appearance.pet} state={petState}/></button>
+                  <h1>{["夜深了","上午好","下午好","晚上好"][Math.floor(new Date().getHours()/6)]}，今天想回忆什么？</h1></>}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -674,6 +652,7 @@ function App() {
                       <option value="0">记忆检索</option>
                       <option value="2">智能复盘</option>
                     </select>
+                    {home&&<select aria-label="时间范围" value={days} onChange={e=>D(+e.target.value)}>{[1,7,30,90,0].map(n=><option key={n} value={n}>{n?"近 "+n+" 天":"全部时间"}</option>)}</select>}
                     <input
                       aria-label="检索关键词"
                       value={q}
@@ -684,15 +663,14 @@ function App() {
                       placeholder={
                         page === 0
                           ? "搜索项目、关键词或对话内容"
-                          : "输入复盘主题，留空查看近期记录"
+                          : "向你的个人记忆提问，例如「这两天我做了什么」…"
                       }
                     />
                     <button
                       className="primary"
-                      disabled={!q.trim() && page === 0}
+                      aria-label={page===0?"检索":"查找证据"} disabled={!q.trim() && page === 0}
                     >
-                      {page === 0 ? "检索" : "查找证据"}
-                      <ArrowRight />
+                      {home?<CircleArrowUp/>:page===0?"检索":"查找证据"}
                     </button>
                   </form>
                   <div className="row wrap chips">
@@ -705,7 +683,7 @@ function App() {
                           <button
                             key={title}
                             onClick={() => {
-                              Q(title === "本周文档变化" ? "文档变化" : "");
+                              homeSet(false);Q(title === "本周文档变化" ? "文档变化" : "");
                               D(Number(n));
                               reset();
                               J("");
@@ -939,6 +917,7 @@ function App() {
                       当前范围内没有可显示的记忆。请检查来源、时间范围或关键词。
                     </p>
                   )}
+                  <div className={results && page===0?"splitEvidence":""}><div>
                   {list.map((x, i) => (
                     <div key={x.id || x.evidence_id} className="box entry">
                       <div className="row">
@@ -958,16 +937,14 @@ function App() {
                           </div>
                           <div className="grow">
                             <strong>{x.title || x.project}</strong>
-                            <p>
-                              {labels[x.source] || x.source}　·　
-                              {x.display_time || friendlyTime(x.timestamp)}
-                            </p>
+                            <p>{labels[x.source] || x.source}</p>
                           </div>
+                          <time>{x.display_time || friendlyTime(x.timestamp)}</time>
                           {(x.verified || x.evidence_valid) && <ShieldCheck />}
                           <ChevronRight />
                         </button>
                       </div>
-                      {open === i && (
+                      {open === i && !(results && page===0) && (
                         <article>
                           {x.quote ||
                             x.full_text ||
@@ -978,6 +955,8 @@ function App() {
                       )}
                     </div>
                   ))}
+                  </div>
+                  {results && page===0 && list[open] && <article className="reader"><h2>{list[open].title||list[open].project}</h2><p>{list[open].source_file}</p>{list[open].full_text||list[open].quote||list[open].snippet||"原文未通过核验"}</article>}</div>
                   {page === 1 && total > 25 && (
                     <div className="row">
                       <button

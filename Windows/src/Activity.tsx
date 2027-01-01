@@ -31,6 +31,7 @@ type Entry = {
   title: string;
   occurred_at: string;
   url?: string;
+  duration_sec?: number;
 };
 type Session = {
   session_id: string;
@@ -38,7 +39,15 @@ type Session = {
   display_start: string;
   duration_minutes: number;
   item_count: number;
-  items: { title: string; display_time: string; snippet: string }[];
+  ended_at: string;
+  display_end: string;
+  counts: Record<string, number>;
+  items: (Entry & {
+    display_time: string;
+    snippet: string;
+    source_table: string;
+    kind_label: string;
+  })[];
 };
 const kinds: Record<string, string> = {
   quick_note: "快速手记",
@@ -69,6 +78,62 @@ export default function Activity({ api }: { api: API }) {
     [confirm, Confirm] = useState(false);
   const [text, Text] = useState(""),
     [project, J] = useState("");
+  const [title, Title] = useState(""),
+    [flowType, FlowType] = useState(""),
+    [flowIndex, FlowIndex] = useState(0);
+  const [from, From] = useState(""),
+    [to, To] = useState(""),
+    [ascending, Ascending] = useState(false),
+    [oldest, Oldest] = useState(false);
+  const [apps, Apps] = useState<string[]>([]),
+    [appSearch, AppSearch] = useState("");
+  const [edits, Edits] = useState<Record<string, string>>({});
+  const visible = flows.filter((f) => {
+    const end = new Date(f.ended_at);
+    const date = new Date(end.getTime() - end.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 10);
+    return (!from || date >= from) && (!to || date <= to);
+  });
+  if (ascending) visible.reverse();
+  const flow = visible[flowIndex] || visible[0];
+  function copy(x: Entry) {
+    task(async () => {
+      const detail = x.content ? x : await call("full", { id: x.event_id });
+      await navigator.clipboard.writeText(detail.content || detail.title);
+      Msg("已复制到剪贴板");
+    });
+  }
+  function link(x: Entry) {
+    return (
+      x.url &&
+      /^https?:\/\//i.test(x.url) && (
+        <button
+          title={x.url}
+          onClick={() => task(() => call("open", { id: x.event_id }))}
+        >
+          打开网页
+        </button>
+      )
+    );
+  }
+  function saveNote() {
+    if (!text.trim()) return;
+    task(async () => {
+      const r = await call("note", { title, text, project });
+      if (r.recorded) {
+        Text("");
+        Title("");
+        Q("");
+        K("");
+        await load("记录", 0, "", days, "");
+        Msg("手记已保存");
+      } else
+        Msg(
+          r.deduplicated ? "近期已有相同手记" : "内容可能包含敏感信息，未保存",
+        );
+    });
+  }
   const input = useRef<HTMLTextAreaElement>(null);
   const call = (op: string, args = {}) => api("activity", { op, ...args });
   async function task(fn: () => Promise<void>) {
@@ -87,10 +152,11 @@ export default function Activity({ api }: { api: API }) {
   async function load(next = tab, off = 0, k = kind, d = days, q = query) {
     if (next === "采集设置") {
       setDraft(cfg);
+      Edits({});
       return;
     }
     if (next === "工作流") {
-      Flows((await call("sessions", { days: d })).sessions);
+      Flows((await call("sessions", { days: d, kind: flowType })).sessions);
       return;
     }
     const r = await call("list", { kind: k, days: d, query: q, offset: off });
@@ -139,7 +205,7 @@ export default function Activity({ api }: { api: API }) {
             task(async () => {
               const r = await call("pause", { paused: !cfg?.paused });
               setCfg(r.config);
-              if (draft) setDraft({...draft,paused:r.config.paused});
+              if (draft) setDraft({ ...draft, paused: r.config.paused });
             })
           }
         >
@@ -198,7 +264,29 @@ export default function Activity({ api }: { api: API }) {
       {message && <p role="status">{message}</p>}
       {tab === "记录" && (
         <>
-          <div className="box">
+          <div
+            className="box"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter" && e.ctrlKey) {
+                e.preventDefault();
+                saveNote();
+              }
+              if (e.key === "Escape") {
+                Title("");
+                Text("");
+                input.current?.blur();
+              }
+            }}
+          >
+            <input
+              className="note-title"
+              placeholder="标题（可选，留空取正文首行）"
+              aria-label="手记标题"
+              maxLength={200}
+              value={title}
+              onChange={(e) => Title(e.target.value)}
+            />
             <textarea
               aria-label="手记正文"
               ref={input}
@@ -219,28 +307,15 @@ export default function Activity({ api }: { api: API }) {
               <button
                 className="primary"
                 disabled={busy || !text.trim()}
-                onClick={() =>
-                  task(async () => {
-                    const r = await call("note", { text, project });
-                    if (r.recorded) {
-                      Text("");
-                      Q("");
-                      K("");
-                      await load("记录", 0, "", days, "");
-                      Msg("手记已保存");
-                    } else
-                      Msg(
-                        r.deduplicated
-                          ? "近期已有相同手记"
-                          : "内容可能包含敏感信息，未保存",
-                      );
-                  })
-                }
+                onClick={saveNote}
               >
                 <NotebookPen />
                 保存手记
               </button>
             </div>
+            <p>
+              {text.trim().length} / 20000 字 · Ctrl + Enter 保存 · Esc 取消
+            </p>
           </div>
           <div className="row">
             <select
@@ -309,8 +384,11 @@ export default function Activity({ api }: { api: API }) {
                   </strong>
                   <p>
                     {new Date(x.occurred_at).toLocaleString()}　{x.project}
+                    {!!x.duration_sec && " · " + x.duration_sec + " 秒"}
                   </p>
                 </div>
+                <button onClick={() => copy(x)}>复制</button>
+                {link(x)}
                 <button
                   disabled={busy}
                   onClick={() =>
@@ -354,26 +432,137 @@ export default function Activity({ api }: { api: API }) {
       )}
       {tab === "工作流" && (
         <>
-          <p>按 30 分钟间隔划分，显示最近 50 段工作流。</p>
-          {!flows.length && <p>当前范围没有记录。</p>}
-          {flows.map((f) => (
-            <details className="box" key={f.session_id}>
-              <summary>
-                {f.headline} · {f.item_count} 条
-              </summary>
-              <p>
-                {f.display_start} · {f.duration_minutes} 分钟
-              </p>
-              {f.items.map((x, i) => (
-                <section key={i}>
-                  <strong>
-                    {x.display_time}　{x.title}
-                  </strong>
-                  <p>{x.snippet}</p>
-                </section>
+          <div className="row">
+            <select
+              aria-label="工作流类型"
+              value={flowType}
+              disabled={busy}
+              onChange={(e) => {
+                const k = e.target.value;
+                FlowType(k);
+                FlowIndex(0);
+                task(async () =>
+                  Flows((await call("sessions", { days, kind: k })).sessions),
+                );
+              }}
+            >
+              <option value="">全部类型</option>
+              {Object.entries({
+                ...kinds,
+                file_version: "文档演变",
+                document: "文档资料",
+                ai_chat: "AI 对话",
+                chat: "聊天记录",
+              }).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
               ))}
-            </details>
-          ))}
+            </select>
+            <input
+              type="date"
+              aria-label="开始日期"
+              value={from}
+              max={to}
+              onChange={(e) => {
+                From(e.target.value);
+                FlowIndex(0);
+              }}
+            />
+            至
+            <input
+              type="date"
+              aria-label="结束日期"
+              value={to}
+              min={from}
+              onChange={(e) => {
+                To(e.target.value);
+                FlowIndex(0);
+              }}
+            />
+            <button
+              onClick={() => {
+                From("");
+                To("");
+                FlowIndex(0);
+              }}
+            >
+              清除日期
+            </button>
+          </div>
+          <p>
+            按 30 分钟间隔聚合，按结束日期筛选最近 500
+            段会话。查看更早记录可选择全部时间。
+          </p>
+          {!flow && <p>当前范围没有记录。</p>}
+          {flow && (
+            <div className="act-split">
+              <div>
+                <div className="row">
+                  <strong className="grow">{visible.length} 个工作流</strong>
+                  <button
+                    onClick={() => {
+                      Ascending(!ascending);
+                      FlowIndex(0);
+                    }}
+                  >
+                    {ascending ? "升序 ↑" : "倒序 ↓"}
+                  </button>
+                </div>
+                {visible.map((f, i) => (
+                  <button
+                    key={f.session_id}
+                    className={"act-session " + (f === flow ? "active" : "")}
+                    onClick={() => FlowIndex(i)}
+                  >
+                    <span>
+                      {f.display_start} · {f.item_count} 条
+                    </span>
+                    <strong>{f.headline}</strong>
+                    <span>{f.duration_minutes} 分钟</span>
+                  </button>
+                ))}
+              </div>
+              <div>
+                <div className="row">
+                  <strong className="grow">会话详情</strong>
+                  <button onClick={() => Oldest(!oldest)}>
+                    {oldest ? "升序 ↑" : "倒序 ↓"}
+                  </button>
+                </div>
+                <p>
+                  {flow.display_start} 至 {flow.display_end}
+                </p>
+                {(oldest ? flow.items : [...flow.items].reverse()).map((x) => (
+                  <section className="box" key={x.source_table + x.event_id}>
+                    <p>
+                      {x.display_time} · {x.kind_label} · {x.source_app}
+                      {!!x.duration_sec && " · " + x.duration_sec + " 秒"}
+                    </p>
+                    <strong>{x.title}</strong>
+                    <p>{x.snippet}</p>
+                    {x.source_table === "activity_events" && (
+                      <div className="row">
+                        <button onClick={() => copy(x)}>复制</button>
+                        {link(x)}
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            task(async () => {
+                              await call("delete", { id: x.event_id });
+                              await load();
+                            })
+                          }
+                        >
+                          删除
+                        </button>
+                      </div>
+                    )}
+                  </section>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
       {tab === "采集设置" && draft && (
@@ -402,6 +591,20 @@ export default function Activity({ api }: { api: API }) {
             剪藏需在 Chrome 或 Edge 扩展页加载程序目录中的
             ChromeExtension。自动来源每秒检查一次，不采集截图。
           </p>
+          <details>
+            <summary>如何加载网页剪藏扩展？</summary>
+            <ol>
+              <li>打开 chrome://extensions 或 edge://extensions。</li>
+              <li>开启开发者模式，选择“加载已解压的扩展程序”。</li>
+              <li>
+                选中应用程序同级的 ChromeExtension
+                目录，保存本页设置并保持应用运行。
+              </li>
+              <li>
+                打开网页，点击扩展图标保存正文或选段。剪藏发往本机端口，不经过外部服务。
+              </li>
+            </ol>
+          </details>
           <h2>应用与隐私</h2>
           <select
             value={draft.mode}
@@ -411,6 +614,62 @@ export default function Activity({ api }: { api: API }) {
             <option value="whitelist">窗口仅白名单</option>
             <option value="blacklist">窗口除排除应用外全部记录</option>
           </select>
+          <div className="row">
+            <button
+              onClick={() => task(async () => Apps((await call("apps")).apps))}
+            >
+              列出打开的应用
+            </button>
+            <label>
+              选择其他 EXE
+              <input
+                type="file"
+                accept=".exe"
+                onChange={(e) => {
+                  const name = e.target.files?.[0]?.name;
+                  if (name && name.toLowerCase().endsWith(".exe"))
+                    Apps(Array.from(new Set([...apps, name.toLowerCase()])));
+                }}
+              />
+            </label>
+          </div>
+          {!!apps.length && (
+            <>
+              <input
+                placeholder="筛选应用名称"
+                value={appSearch}
+                onChange={(e) => AppSearch(e.target.value)}
+              />
+              <div className="act-apps">
+                {apps
+                  .filter((name) => name.includes(appSearch.toLowerCase()))
+                  .map((name) => (
+                    <div className="row" key={name}>
+                      <span className="grow">{name}</span>
+                      {(["allow", "exclude"] as const).map((k) => (
+                        <label key={k}>
+                          <input
+                            type="checkbox"
+                            checked={draft[k].some(
+                              (x) => x.toLowerCase() === name,
+                            )}
+                            onChange={(e) => {
+                              const arr = draft[k].filter(
+                                (x) => x.toLowerCase() !== name,
+                              );
+                              if (e.target.checked) arr.push(name);
+                              setDraft({ ...draft, [k]: arr });
+                              Edits({ ...edits, [k]: arr.join(", ") });
+                            }}
+                          />
+                          {k === "allow" ? "允许" : "排除"}
+                        </label>
+                      ))}
+                    </div>
+                  ))}
+              </div>
+            </>
+          )}
           {Object.entries(lists).map(([k, v]) => (
             <label key={k}>
               {v}
@@ -418,10 +677,11 @@ export default function Activity({ api }: { api: API }) {
                 placeholder={
                   k === "domains" ? "example.org" : "notepad.exe, Code.exe"
                 }
-                defaultValue={draft[k as keyof typeof lists].join(", ")}
-                onChange={(e) =>
-                  setDraft({ ...draft, [k]: parse(e.target.value) })
-                }
+                value={edits[k] ?? draft[k as keyof typeof lists].join(", ")}
+                onChange={(e) => {
+                  Edits({ ...edits, [k]: e.target.value });
+                  setDraft({ ...draft, [k]: parse(e.target.value) });
+                }}
               />
             </label>
           ))}

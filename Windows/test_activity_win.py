@@ -50,7 +50,16 @@ def verify():
             call("pause",paused=False)
             assert not a._record(db,"clipboard",cfg["generation"],dict(payload,content="过期"))["recorded"]
 
-        assert call("note", text="蓝鲸样例")["recorded"]
+        assert call("note", text="蓝鲸样例", title="独立标题")["recorded"]
+        filtered = call("sessions",kind="quick_note")
+        assert filtered["total_items"] == 1
+        note = filtered["sessions"][0]["items"][0]
+        assert note["title"] == "独立标题"
+        assert call("full",id=note["event_id"])["content"] == "蓝鲸样例"
+        with patch.object(os,"startfile",create=True) as opener:
+            target = call("list",kind="web_clip")["items"][0]
+            call("open", id=target["event_id"])
+            opener.assert_called_once_with("https://example.org/")
         assert call("list",query="蓝鲸")["total"]==3
         assert call("sessions")["total_items"]==3
         event = call("list",kind="quick_note")["items"][0]
@@ -69,6 +78,17 @@ def verify():
             assert history["total"]==1 and "edge" in history["items"][0]["url"]
             assert call("clear",confirm=True)["deleted_count"]==3
             assert not call("list")["items"]
+        sample = dict(kind="window_focus",source_app="notepad.exe",title="窗口样本")
+        event = a._record(db,"windows",cfg["generation"],sample)
+        # Saving preferences invalidates outstanding samples.
+        assert not event["recorded"]
+        gen = call("state")["config"]["generation"]
+        event = a._record(db,"windows",gen,sample)
+        assert event["recorded"]
+        a._duration(db,gen,event["event_id"],5)
+        call("pause",paused=True)
+        a._duration(db,gen,event["event_id"],10)
+        assert call("list")["items"][0]["duration_sec"] == 5
     print("PASS Windows activity: opt-in, privacy, browser isolation, notes, clipper, workflow, pause and deletion")
 
 

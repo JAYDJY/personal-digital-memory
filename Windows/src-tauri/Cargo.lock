@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "pdm-desktop"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "rfd",
  "serde_json",
@@ -2286,6 +2286,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

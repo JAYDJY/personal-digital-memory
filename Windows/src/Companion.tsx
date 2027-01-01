@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useId } from "react";
 import { Upload, PawPrint, Sun, Moon, Monitor } from "lucide-react";
 
 export type Pet = { name: string; url: string; sheet?: boolean };
@@ -41,20 +41,51 @@ function store(pet?: Pet | null): Promise<Pet | null> {
 }
 export function useAppearance() {
   const [pet, setPet] = useState<Pet | null>(null);
-  const [mode, setMode] = useState(
-    localStorage.getItem("theme-mode") || "system",
+  const [mode, updateMode] = useState(
+    () => localStorage.getItem("theme-mode") || "system",
   );
-  const [accent, setAccent] = useState(
-    localStorage.getItem("theme-accent") || "#245ed6",
+  const [accent, updateAccent] = useState(
+    () => localStorage.getItem("theme-accent") || "#7951da",
   );
+  const [nickname, updateNickname] = useState(
+    () => localStorage.getItem("pet-nickname") || "",
+  );
+  function setMode(value: string) {
+    localStorage.setItem("theme-mode", value);
+    updateMode(value);
+  }
+  function setAccent(value: string) {
+    localStorage.setItem("theme-accent", value);
+    updateAccent(value);
+  }
+  function setNickname(value: string) {
+    localStorage.setItem("pet-nickname", value);
+    updateNickname(value);
+  }
   useEffect(() => {
-    store()
-      .then(setPet)
-      .catch(() => {});
+    let generation = 0;
+    function reload() {
+      const current = ++generation;
+      store()
+        .then((value) => {
+          if (current === generation) setPet(value);
+        })
+        .catch(() => {});
+    }
+    function sync(e: StorageEvent) {
+      if (e.key === "pet-avatar") reload();
+      if (e.key === "theme-mode") updateMode(e.newValue || "system");
+      if (e.key === "theme-accent") updateAccent(e.newValue || "#7951da");
+      if (e.key === "pet-nickname") updateNickname(e.newValue || "");
+    }
+    window.addEventListener("storage", sync);
+    reload();
+    return () => {
+      generation++;
+      window.removeEventListener("storage", sync);
+    };
   }, []);
   useEffect(() => {
-    localStorage.setItem("theme-mode", mode);
-    localStorage.setItem("theme-accent", accent);
     const mq = window.matchMedia("(prefers-color-scheme:dark)");
     function apply() {
       const root = document.documentElement;
@@ -75,7 +106,13 @@ export function useAppearance() {
   }, [mode, accent]);
   return {
     pet,
-    save: async (next: Pet | null) => setPet(await store(next)),
+    nickname,
+    setNickname,
+    displayName: nickname.trim() || pet?.name || "记忆伴侣",
+    save: async (next: Pet | null) => {
+      setPet(await store(next));
+      localStorage.setItem("pet-avatar", String(Date.now()));
+    },
     mode,
     setMode,
     accent,
@@ -89,6 +126,7 @@ export function Companion({
   pet: Pet | null;
   state?: string;
 }) {
+  const gradient = useId();
   const [frame, setFrame] = useState(0),
     [hover, onHover] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
@@ -136,52 +174,58 @@ export function Companion({
         ) : pet ? (
           <img alt={pet.name} src={pet.url} />
         ) : (
-          <svg viewBox="0 0 104 98" aria-hidden="true">
+          <svg
+            viewBox="0 0 104 104"
+            aria-hidden="true"
+            style={{ overflow: "visible" }}
+          >
             <defs>
-              <linearGradient id={"shell" + state} x2="0" y2="1">
-                <stop stopColor="#fff" />
-                <stop offset="1" stopColor="#bedbff" />
+              <linearGradient id={gradient}>
+                <stop stopColor="var(--tint)" stopOpacity=".4" />
+                <stop offset=".3" stopColor="#6fc3eb" stopOpacity=".66" />
+                <stop offset=".74" stopColor="var(--tint)" stopOpacity=".96" />
+                <stop offset="1" stopColor="var(--tint)" stopOpacity=".43" />
               </linearGradient>
             </defs>
-            <path d="M52 28V12" stroke="#779edc" strokeWidth="4" />
-            <circle cx="52" cy="10" r="6" fill="var(--accent)" />
-            <rect x="2" y="42" rx="8" width="100" height="22" fill="#83a6ea" />
-            <rect
-              x="11"
-              y="21"
-              width="82"
-              height="64"
-              rx="29"
-              fill={"url(#shell" + state + ")"}
-            />
-            <rect x="19" y="33" width="66" height="39" rx="17" fill="#172e59" />
-            <g fill="#86f9f3" className="blink">
-              <rect
-                x="33"
-                y="44"
-                width="7"
-                height={state === "完成" ? 6 : 14}
-                rx="4"
-              />
-              <rect
-                x="64"
-                y="44"
-                width="7"
-                height={state === "完成" ? 6 : 14}
-                rx="4"
-              />
-            </g>
-            <path
-              d={
-                state === "空结果"
-                  ? "M47 61 Q52 54 57 61"
-                  : "M47 58 Q52 65 57 58"
-              }
+            <g
               fill="none"
-              stroke="#86f9f3"
-              strokeLinecap="round"
-              strokeWidth="3"
-            />
+              stroke={"url(#" + gradient + ")"}
+              strokeWidth={state === "完成" ? 10 : 8.5}
+              opacity={state === "空结果" ? 0.58 : 1}
+            >
+              {[-4, 56, 116].map((angle) => (
+                <ellipse
+                  key={angle}
+                  cx="52"
+                  cy="52"
+                  rx="44"
+                  ry="19"
+                  transform={"rotate(" + angle + " 52 52)"}
+                />
+              ))}
+              {visible &&
+                !matchMedia("(prefers-reduced-motion:reduce)").matches && (
+                  <animateTransform
+                    key={state}
+                    attributeName="transform"
+                    type="rotate"
+                    from="0 52 52"
+                    to="360 52 52"
+                    dur={
+                      state === "工作"
+                        ? "3s"
+                        : state === "复盘"
+                          ? "5s"
+                          : state === "完成"
+                            ? "8s"
+                            : hover || state === "招手"
+                              ? "10s"
+                              : "60s"
+                    }
+                    repeatCount="indefinite"
+                  />
+                )}
+            </g>
           </svg>
         ))}
     </span>
@@ -247,7 +291,7 @@ export function Appearance({
             "#245ed6",
             "#0a7965",
             "#53658e",
-            "#864bbc",
+            "#7951da",
             "#aa4663",
             "#b45826",
             "#2f6688",
@@ -276,10 +320,20 @@ export function Appearance({
       </section>
       <section className="box">
         <h2>记忆伴侣</h2>
+        <label style={{ display: "block", marginTop: 12 }}>
+          伴侣昵称
+          <input
+            type="text"
+            placeholder={a.pet?.name || "记忆伴侣"}
+            maxLength={20}
+            value={a.nickname}
+            onChange={(e) => a.setNickname(e.target.value)}
+          />
+        </label>
         <div className="row preferences">
           <Companion pet={a.pet} state={preview} />
           <div className="grow">
-            <strong>{a.pet?.name || "默认伴侣"}</strong>
+            <strong>{a.displayName}</strong>
             <div className="row wrap preferences">
               {Object.keys(frames).map((s) => (
                 <button

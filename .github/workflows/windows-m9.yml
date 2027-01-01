@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - run: python -m pip install pyinstaller==6.22.3 tzdata==2026.6 pywin32==312 pypdf==7.4.2 striprtf==0.0.35 zstandard==0.26.0
+      - run: python -m pip install pyinstaller==6.22.3 tzdata==2026.6 pywin32==312 pypdf==7.4.2 striprtf==0.0.35 zstandard==0.26.0 pypdfium2==4.30.0 Pillow==12.2.0
       - run: python Windows/test_documents.py
       - run: python Windows/test_activity_win.py
       - run: python Windows/test_engine.py
@@ -39,6 +39,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: |
-            Windows/dist/PDM-M9-*.zip
-            Windows/dist/PDM-M9-*.exe
+            Windows/dist/PDM-M9.1-*.zip
+            Windows/dist/PDM-M9.1-*.exe
             Windows/dist/SHA256SUMS.txt

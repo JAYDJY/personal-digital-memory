@@ -1,6 +1,6 @@
 {
   "productName": "个人数字记忆",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "identifier": "io.github.jaydjy.pdm",
   "build": {
     "frontendDist": "../dist",

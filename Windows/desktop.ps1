@@ -9,7 +9,7 @@ python Windows/test_storage_win.py
 Confirm-Step
 New-Item -ItemType Directory -Force Windows/src-tauri/ChromeExtension | Out-Null
 Copy-Item ChromeExtension/* Windows/src-tauri/ChromeExtension -Recurse -Force
-python -m PyInstaller --copy-metadata pypdf --copy-metadata striprtf --copy-metadata zstandard --hidden-import win32timezone --hidden-import win32com.shell.shell --clean --noconfirm --onedir --noupx --copy-metadata tzdata --name pdm-engine --paths Backend @imports Windows/engine.py
+python -m PyInstaller --collect-all pypdfium2_raw --copy-metadata pypdf --copy-metadata striprtf --copy-metadata zstandard --hidden-import win32timezone --hidden-import win32com.shell.shell --clean --noconfirm --onedir --noupx --copy-metadata tzdata --name pdm-engine --paths Backend @imports Windows/engine.py
 Confirm-Step
 New-Item -ItemType Directory -Force Windows/src-tauri/engine | Out-Null
 Copy-Item dist/pdm-engine/* Windows/src-tauri/engine -Recurse -Force
@@ -21,11 +21,11 @@ Confirm-Step
 npm run tauri -- build --bundles nsis -- --locked
 Confirm-Step
 $release = 'src-tauri/target/release'
-$name = 'PDM-M9-Portable-x64'
+$name = 'PDM-M9.1-Portable-x64'
 New-Item -ItemType Directory -Path "dist/$name" | Out-Null
 Copy-Item "$release/pdm-desktop.exe",../LICENSE,Desktop.txt "dist/$name/"
 Copy-Item src-tauri/engine,src-tauri/bin,src-tauri/ChromeExtension "dist/$name/" -Recurse
-Copy-Item "$release/bundle/nsis/*setup.exe" dist/PDM-M9-Setup-x64.exe
+Copy-Item "$release/bundle/nsis/*setup.exe" dist/PDM-M9.1-Setup-x64.exe
 Compress-Archive "dist/$name" "dist/$name.zip"
 $test = Join-Path ([IO.Path]::GetTempPath()) ("PDM 桌面 " + [guid]::NewGuid())
 Expand-Archive "dist/$name.zip" -DestinationPath $test
@@ -57,9 +57,9 @@ try {
 if ($env:GITHUB_ACTIONS -eq "true") {
     Test-Desktop "$test/$name"
     $installed = Join-Path $env:RUNNER_TEMP ("Installed-" + [guid]::NewGuid())
-    $setup = Start-Process "dist/PDM-M9-Setup-x64.exe" -ArgumentList "/S /D=$installed" -PassThru -Wait
+    $setup = Start-Process "dist/PDM-M9.1-Setup-x64.exe" -ArgumentList "/S /D=$installed" -PassThru -Wait
     if ($setup.ExitCode -ne 0) { throw "Setup failed" }
     Test-Desktop $installed
 }
-$lines = Get-FileHash "dist/$name.zip",dist/PDM-M9-Setup-x64.exe | ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + (Split-Path $_.Path -Leaf) }
+$lines = Get-FileHash "dist/$name.zip",dist/PDM-M9.1-Setup-x64.exe | ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + (Split-Path $_.Path -Leaf) }
 ($lines -join "`n") + "`n" | Set-Content dist/SHA256SUMS.txt -Encoding ascii -NoNewline

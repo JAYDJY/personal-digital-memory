@@ -1,0 +1,50 @@
+:root:not([data-mode=dark]){--ink:#222126;--muted:#68666d;--line:#e7e5eb;--back:#fff}
+body{margin:0}
+.app{grid-template-columns:190px minmax(0,1fr)}
+.app.compact{grid-template-columns:62px minmax(0,1fr)}
+.app>aside{padding:14px 10px;gap:5px;background:color-mix(in srgb,var(--tint) 8%,var(--back));border:0}
+.app .logo{padding:4px 12px 9px;color:var(--ink)}
+.app>aside button{margin:0;padding:0 10px;gap:11px;color:var(--ink);font-size:14px}
+.app>aside button svg{width:17px;color:var(--muted)}
+.app>aside button.active{box-shadow:none;background:color-mix(in srgb,var(--tint) 18%,transparent);border-color:transparent}
+.app>aside button.active svg{color:var(--accent)}
+.app>aside hr{width:100%;border:0;border-top:1px solid var(--line)}
+.app>aside .mini{overflow:hidden;text-align:left}
+.mini span{overflow:hidden;text-overflow:ellipsis}
+.mini small{display:block;padding:0;margin:0}
+.compact>aside button{justify-content:center;padding:0}
+.app main>header{height:44px;font-size:14px;padding:0 15px;gap:6px;white-space:nowrap}
+.app header>button{border:none;background:none;padding:4px 6px;color:var(--muted)}
+.app header .status{display:none}
+.meter{display:block;font-size:12px;font-variant-numeric:tabular-nums;padding:4px 11px;background:var(--soft);border-radius:20px;color:var(--ink);order:2}
+.app .hero{background:none;border:0;padding:0;overflow:visible}
+.app .hero form{margin:0}
+.home fieldset{max-width:780px;width:87%;padding-top:24px}
+.home .hero{text-align:center;margin-bottom:22px}
+.home .hero button.heroPet{position:static;margin:auto}
+.home .heroPet .companion{width:90px;height:90px}
+.home .hero h1{font-size:25px;margin:14px 0}
+.home .hero form{display:flex;flex-wrap:wrap;padding:9px 16px 12px;gap:7px;border-radius:19px;border:1.5px solid color-mix(in srgb,var(--tint) 58%,white);box-shadow:0 4px 26px color-mix(in srgb,var(--tint) 13%,transparent)}
+.home .hero form input{order:-1;flex:0 0 100%;padding:5px 0 10px;font-size:16px}
+.home .hero form select,.home .chips button{padding:4px 11px;border-radius:18px;font-size:13px;background:var(--soft);color:var(--accent);border:none;font-weight:500}
+.home .chips{justify-content:center;margin-top:18px}
+.home .chips button{color:var(--ink);padding:6px 15px}
+.home .hero form .primary{margin-left:auto;background:none;border:0;color:var(--accent);padding:0;box-shadow:none}
+.home .hero form .primary svg{width:34px;height:34px}
+.home .filters,.home .item>svg{display:none}
+.home .entry{margin:0;background:color-mix(in srgb,var(--tint) 3%,var(--back));border:0;border-radius:0;border-bottom:1px solid var(--line);box-shadow:none;padding:0 13px}
+.home .entry .item{padding:9px 0}
+.home .entry .item p{margin:0;font-size:12px;line-height:1.45}
+.home .entry .tile{width:28px;height:28px;border-radius:7px}
+.item time{color:var(--muted);font-size:12px}
+.home fieldset>.row button{background:none;color:var(--accent);border:none;font-size:13px}
+.home fieldset>.row{margin-bottom:8px}
+.prefs fieldset{max-width:840px;padding:18px 0}
+.prefs h1{font-size:21px}
+@media(max-width:1020px){.meter span{display:none}.app:not(.compact){grid-template-columns:172px minmax(0,1fr)}.app main>header{padding:0 7px}.app>aside button{gap:7px}.meter{font-size:11px}}
+@media(max-width:900px){.studio header>strong{display:none}.home fieldset{width:93%}}
+.home .entry .item{background:none}
+.splitEvidence:has(.reader){display:grid;grid-template-columns:minmax(0,40%) minmax(0,1fr);gap:16px}
+.reader{position:sticky;top:56px;max-height:calc(100vh - 80px);overflow:auto;border:1px solid var(--line);border-radius:14px;padding:20px;white-space:pre-wrap;overflow-wrap:anywhere}
+.splitEvidence .item time{display:none}
+.splitEvidence .entry{padding:10px}

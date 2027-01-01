@@ -1,4 +1,4 @@
-个人数字记忆 · Windows 11 x64 · 2.4.0 M9 测试版
+个人数字记忆 · Windows 11 x64 · 2.4.1 M9.1 测试版
 请先从系统托盘退出旧版。安装版和便携版共用 %LOCALAPPDATA%\个人数字记忆\Windows，请先备份旧库。
 便携版完整解压，保留 engine、bin、ChromeExtension 文件夹，再启动 pdm-desktop.exe。需要 WebView2。
 自动采集默认关闭。只添加明确授权的测试子目录。手记、剪藏、快照、云归档、MCP 共享分别管理。

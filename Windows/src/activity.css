@@ -37,3 +37,58 @@
 .pdm-activity .row {
   flex-wrap: wrap;
 }
+.pdm-activity .note-title {
+  display: block;
+  width: 100%;
+  margin-bottom: 10px;
+}
+.pdm-activity .act-split {
+  display: grid;
+  grid-template-columns: minmax(210px, 35%) minmax(0, 1fr);
+  gap: 18px;
+}
+.pdm-activity .act-split > div {
+  overflow: auto;
+  max-height: 60vh;
+  padding: 0 6px;
+}
+.pdm-activity .act-split .box {
+  padding: 14px;
+}
+.pdm-activity .act-session {
+  margin: 10px 0;
+  display: grid;
+  justify-content: stretch;
+  gap: 3px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+.pdm-activity .act-session span {
+  font-size: 12px;
+  opacity: 0.8;
+}
+.pdm-activity .act-session.active {
+  border-color: #699bf6;
+  background: #6294ff20;
+}
+.pdm-activity .act-apps {
+  overflow: auto;
+  max-height: 230px;
+  margin: 12px 0;
+}
+.pdm-activity .act-apps label {
+  margin: 6px;
+}
+.pdm-activity label > input[type="file"] {
+  max-width: 270px;
+}
+@media (max-width: 910px) {
+  .pdm-activity .act-split {
+    grid-template-columns: 1fr;
+  }
+  .pdm-activity .act-split > div:first-child {
+    max-height: 220px;
+  }
+}

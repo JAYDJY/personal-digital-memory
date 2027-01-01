@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod resource;
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Write},
@@ -28,9 +29,14 @@ async fn choose() -> Option<String> {
 }
 
 #[tauri::command]
-async fn request(app: tauri::AppHandle, body: Value) -> Result<Value, String> {
+async fn request(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    body: Value,
+) -> Result<Value, String> {
+    let action = body["action"].as_str().unwrap_or_default().to_string();
     let path = engine(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = Command::new(path);
         #[cfg(windows)]
         {
@@ -66,7 +72,24 @@ async fn request(app: tauri::AppHandle, body: Value) -> Result<Value, String> {
         serde_json::from_slice::<Value>(&output.stdout).map_err(|_| "引擎返回格式异常".to_string())
     })
     .await
-    .map_err(|_| "任务中断".to_string())?
+    .map_err(|_| "任务中断".to_string())??;
+    if window.label() == "settings"
+        && result.get("error").is_none()
+        && matches!(
+            action.as_str(),
+            "settings"
+                | "mcp"
+                | "add"
+                | "remove"
+                | "sync"
+                | "autoSync"
+                | "autostart"
+                | "clearIndex"
+        )
+    {
+        let _ = window.emit_to("main", "settings-changed", action);
+    }
+    Ok(result)
 }
 
 fn show(app: &tauri::AppHandle) {
@@ -80,8 +103,54 @@ fn show(app: &tauri::AppHandle) {
 #[tauri::command]
 fn ready(window: tauri::WebviewWindow) -> Result<(), String> {
     window
-        .set_title("个人数字记忆 · v2.4.0 · M9")
+        .set_title(if window.label() == "settings" {
+            "个人数字记忆 · 设置"
+        } else {
+            "个人数字记忆 · v2.4.1 · M9.1"
+        })
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn resource_stats() -> Result<Value, String> {
+    resource::sample().await
+}
+
+#[tauri::command]
+async fn open_settings(app: tauri::AppHandle, section: String) -> Result<(), String> {
+    static OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if section.is_empty()
+        || section.len() > 32
+        || !section
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return Err("无效设置页面".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || -> tauri::Result<()> {
+        let _guard = OPEN.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(window) = app.get_webview_window("settings") {
+            window.show()?;
+            window.unminimize()?;
+            window.set_focus()?;
+            window.emit_to("settings", "settings-section", section)?;
+        } else {
+            tauri::WebviewWindowBuilder::new(
+                &app,
+                "settings",
+                tauri::WebviewUrl::App(format!("index.html?settings={section}").into()),
+            )
+            .title("个人数字记忆 · 设置")
+            .inner_size(960.0, 720.0)
+            .min_inner_size(860.0, 560.0)
+            .center()
+            .build()?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 fn main() {
@@ -89,7 +158,13 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .invoke_handler(tauri::generate_handler![request, choose, ready])
+        .invoke_handler(tauri::generate_handler![
+            request,
+            choose,
+            ready,
+            resource_stats,
+            open_settings
+        ])
         .setup(|app| {
             if std::env::args().any(|arg| arg == "--background") {
                 if let Some(w) = app.get_webview_window("main") {
@@ -106,7 +181,7 @@ fn main() {
                     .on_shortcut(keys, move |app, _, event| {
                         if event.state() == ShortcutState::Pressed {
                             show(app);
-                            let _ = app.emit("navigate", page);
+                            let _ = app.emit_to("main", "navigate", page);
                         }
                     });
             }
@@ -128,7 +203,7 @@ fn main() {
             let menu = Menu::with_items(app, &[&open, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("个人数字记忆 · M9")
+                .tooltip("个人数字记忆 · v2.4.1 · M9.1")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),
@@ -139,6 +214,12 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, event| {
+            if w.label() == "settings" {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    let _ = w.app_handle().emit_to("main", "settings-changed", "closed");
+                }
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if w.hide().is_ok() {
                     api.prevent_close();
