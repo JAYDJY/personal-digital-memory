@@ -615,10 +615,10 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private func applyStudioStyle() {
         let style = StudioStyle.shared
         window?.appearance = style.appearance
-        window?.backgroundColor = .textBackgroundColor
+        window?.backgroundColor = PDMDesign.surface
         resultCardBox.cornerRadius = PDMDesign.cardRadius
         timelineBox.cornerRadius = PDMDesign.cardRadius
-        resultCardBox.borderColor = style.accent.withAlphaComponent(0.18)
+        resultCardBox.borderColor = PDMDesign.line
         searchField.controlSize = .regular
         pageTitle.textColor = .labelColor
         searchField.focusRingType = .default

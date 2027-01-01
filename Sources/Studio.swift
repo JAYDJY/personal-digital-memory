@@ -887,7 +887,7 @@ private struct RailNavButton: View {
                     .foregroundColor(active ? accent : (hovering ? .primary : .secondary))
                 if !compact {
                     Text(title)
-                        .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                        .font(.system(size: 14, weight: active ? .semibold : .medium))
                         .foregroundColor(active ? .primary : (hovering ? .primary : .primary.opacity(0.86)))
                         .lineLimit(1)
                 }
@@ -896,7 +896,7 @@ private struct RailNavButton: View {
             .frame(maxWidth: .infinity, minHeight: PDMDesign.navigationRowHeight, alignment: compact ? .center : .leading)
             .background(
                     RoundedRectangle(cornerRadius: PDMDesign.navigationRadius)
-                    .fill(active ? accent.opacity(0.18) : (hovering ? accent.opacity(0.09) : .clear))
+                    .fill(active ? accent.opacity(0.16) : (hovering ? accent.opacity(0.08) : .clear))
             )
             .contentShape(RoundedRectangle(cornerRadius: PDMDesign.navigationRadius))
         }
@@ -920,7 +920,7 @@ struct StudioRail: View {
         VStack(alignment: .leading, spacing: 5) {
             if !state.compact {
                 Text("个人数字记忆")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 17, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
                     .padding(.bottom, 10)
@@ -1002,7 +1002,7 @@ struct StudioRail: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 14)
-        .background(Color(nsColor: PDMDesign.railTint).opacity(0.92))
+        .background(Color(nsColor: PDMDesign.railTint))
     }
 }
 
