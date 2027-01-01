@@ -204,7 +204,19 @@ final class StudioStyle: ObservableObject {
     init(_ defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let p = defaults.dictionary(forKey: "PDMStudio") ?? [:]
-        theme = min(7, max(0, p["theme"] as? Int ?? 0))
+        // M9.1 跨平台基线使用薰衣草紫。旧版本可能保存了冰川蓝等主题，
+        // 首次迁移只归一化一次，之后仍保留用户在外观页主动选择的主题。
+        let m91MigrationRevision = defaults.integer(forKey: "PDMStudioM91PurpleRevision")
+        if m91MigrationRevision >= 2 {
+            theme = min(7, max(0, p["theme"] as? Int ?? 0))
+        } else {
+            theme = 0
+            var normalized = p
+            normalized["theme"] = 0
+            defaults.set(normalized, forKey: "PDMStudio")
+            defaults.set(true, forKey: "PDMStudioM91PurpleMigrated")
+            defaults.set(2, forKey: "PDMStudioM91PurpleRevision")
+        }
         custom = p["color"] as? Int ?? 0x7741dd
         avatar = min(8, max(0, p["avatar"] as? Int ?? 0))
         round = p["round"] as? Bool ?? true
