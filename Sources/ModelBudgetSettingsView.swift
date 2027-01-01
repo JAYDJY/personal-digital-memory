@@ -765,7 +765,7 @@ public final class ModelBudgetSettingsView: NSView {
     private func makeCardBox(fillColor: NSColor = NSColor.controlBackgroundColor) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
-        box.cornerRadius = 10
+        box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 1
         box.borderColor = NSColor.separatorColor
         box.fillColor = fillColor

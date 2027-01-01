@@ -2773,7 +2773,7 @@ public final class CloudArchiveView: NSView {
 
     private func configureCardBox(_ box: NSBox, fillColor: NSColor) {
         box.boxType = .custom
-        box.cornerRadius = 8
+        box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 1
         box.borderColor = NSColor.separatorColor
         box.fillColor = fillColor

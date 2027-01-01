@@ -599,7 +599,7 @@ public final class SettingsWindowController: NSWindowController {
     private func makeCard() -> NSBox {
         let box = NSBox()
         box.boxType = .custom
-        box.cornerRadius = 8
+        box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 1
         box.borderColor = NSColor.separatorColor
         box.fillColor = NSColor.controlBackgroundColor

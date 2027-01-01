@@ -1067,11 +1067,11 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     private func makeCardBox(fillColor: NSColor = NSColor.controlBackgroundColor) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
-        box.cornerRadius = 10
+        box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 1
         box.borderColor = NSColor.separatorColor
         box.fillColor = fillColor
-        box.contentViewMargins = NSSize(width: 10, height: 8)
+        box.contentViewMargins = NSSize(width: 12, height: 10)
         return box
     }
 

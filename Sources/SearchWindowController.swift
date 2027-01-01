@@ -723,11 +723,11 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
         // 4. Result card (硬约束钉死在项目标签与时间线之间，数学上永不重叠、永不留白)
         resultCardBox.boxType = .custom
-        resultCardBox.cornerRadius = 10
+        resultCardBox.cornerRadius = PDMDesign.cardRadius
         resultCardBox.borderWidth = 1
         resultCardBox.borderColor = NSColor.separatorColor
         resultCardBox.fillColor = NSColor.controlBackgroundColor
-        resultCardBox.contentViewMargins = NSSize(width: 14, height: 10)
+        resultCardBox.contentViewMargins = NSSize(width: 16, height: 12)
         resultCardBox.translatesAutoresizingMaskIntoConstraints = false
         resultCardBox.wantsLayer = true
         resultCardBox.layer?.masksToBounds = true
@@ -988,11 +988,11 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     private func setupTimelineBox() {
         timelineBox.boxType = .custom
-        timelineBox.cornerRadius = 10
+        timelineBox.cornerRadius = PDMDesign.cardRadius
         timelineBox.borderWidth = 1
         timelineBox.borderColor = NSColor.separatorColor
         timelineBox.fillColor = NSColor.windowBackgroundColor
-        timelineBox.contentViewMargins = NSSize(width: 12, height: 10)
+        timelineBox.contentViewMargins = NSSize(width: 16, height: 12)
 
         let outerStack = NSStackView()
         outerStack.orientation = .vertical
@@ -1071,11 +1071,11 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     private func setupConfigBox() {
         bridgeConfigBox.boxType = .custom
-        bridgeConfigBox.cornerRadius = 8
+        bridgeConfigBox.cornerRadius = PDMDesign.cardRadius
         bridgeConfigBox.borderWidth = 1
         bridgeConfigBox.borderColor = NSColor.separatorColor
         bridgeConfigBox.fillColor = NSColor.windowBackgroundColor
-        bridgeConfigBox.contentViewMargins = NSSize(width: 12, height: 10)
+        bridgeConfigBox.contentViewMargins = NSSize(width: 16, height: 12)
 
         let stack = NSStackView()
         stack.orientation = .vertical
