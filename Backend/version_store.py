@@ -670,7 +670,7 @@ def _ensure_restic_repo_initialized(restic_bin: str, repo_root: Path) -> Path:
 def _stage_file_copy(
     source_path: Path,
     staging_dir: Path,
-) -> tuple[Path, str, int, int, int, bool]:
+) -> tuple[Path, str, int, int, int | str, bool]:
     """立即保留独立暂存副本，返回 (staged_path, sha256, size_bytes, mtime_ns, inode, concurrent_modified)。"""
     staging_dir.mkdir(parents=True, exist_ok=True)
     stat_before = os.stat(source_path)
@@ -704,7 +704,7 @@ def _stage_file_copy(
     except OSError:
         concurrent_modified = True
 
-    return staged_path, digest.hexdigest(), total, stat_before.st_mtime_ns, stat_before.st_ino, concurrent_modified
+    return staged_path, digest.hexdigest(), total, stat_before.st_mtime_ns, collector.sqlite_file_id(stat_before.st_ino), concurrent_modified
 
 
 def _store_in_local_cas(staged_path: Path, sha256_hex: str, repo_root: Path) -> tuple[str, Path]:
@@ -1779,7 +1779,7 @@ def list_file_versions(
             "sha256": str(r["sha256"]),
             "size_bytes": int(r["size_bytes"]),
             "mtime_ns": int(r["mtime_ns"]),
-            "inode": int(r["inode"]) if r["inode"] is not None else None,
+            "inode": int(str(r["inode"]).removeprefix("id:")) if r["inode"] is not None else None,
             "captured_at": str(r["captured_at"]),
             "backend": str(r["backend"]),
             "snapshot_id": str(r["snapshot_id"]),

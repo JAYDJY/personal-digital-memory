@@ -13,7 +13,12 @@ const providers: Record<string, string> = {
   quark: "夸克网盘",
 };
 const time = (value: string) => new Date(value).toLocaleString("zh-CN");
-export default function Storage({ api, cloud, initialVersion, policyOnly = false }: Props) {
+export default function Storage({
+  api,
+  cloud,
+  initialVersion,
+  policyOnly = false,
+}: Props) {
   const [s, S] = useState<any>(),
     [cfg, C] = useState<any>(),
     [list, L] = useState<any>(),
@@ -69,12 +74,19 @@ export default function Storage({ api, cloud, initialVersion, policyOnly = false
     }
   }
   useEffect(() => {
-    task(async()=>{
+    task(async () => {
       await load(0);
-      if(initialVersion&&!cloud){
-        const r=await call("preview_file_version",{version_id:initialVersion});
-        setVisual({...r,version_id:initialVersion});V(r.preview||r.message||"没有可预览内容");
-        requestAnimationFrame(()=>document.querySelector(".storage-preview")?.scrollIntoView({block:"center"}));
+      if (initialVersion && !cloud) {
+        const r = await call("preview_file_version", {
+          version_id: initialVersion,
+        });
+        setVisual({ ...r, version_id: initialVersion });
+        V(r.preview || r.message || "没有可预览内容");
+        requestAnimationFrame(() =>
+          document
+            .querySelector(".storage-preview")
+            ?.scrollIntoView({ block: "center" }),
+        );
       }
     }, false);
   }, [cloud]);

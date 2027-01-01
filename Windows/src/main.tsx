@@ -43,13 +43,13 @@ import Activity from "./Activity";
 import Storage from "./Storage";
 import "./style.css";
 import "./studio.css";
-import {Resources} from "./Resources";
-import {House, PanelLeft, CircleArrowUp, Info} from "lucide-react";
-const sections=[10,3,4,12,5,9,13];
-const parameter=new URLSearchParams(location.search).get("settings");
-const settings=parameter!==null;
-const section=(v:string)=>sections.includes(+v)?+v:10;
-const channel=new BroadcastChannel("pdm-navigation");
+import { Resources } from "./Resources";
+import { House, PanelLeft, CircleArrowUp, Info } from "lucide-react";
+const sections = [10, 3, 4, 12, 5, 9, 13];
+const parameter = new URLSearchParams(location.search).get("settings");
+const settings = parameter !== null;
+const section = (v: string) => (sections.includes(+v) ? +v : 10);
+const channel = new BroadcastChannel("pdm-navigation");
 
 const pages = [
   "记忆检索",
@@ -62,7 +62,10 @@ const pages = [
   "过程记忆",
   "云归档",
   "外观与个性化",
-  "通用与路径","首页","云归档策略","权限与关于",
+  "通用与路径",
+  "首页",
+  "云归档策略",
+  "权限与关于",
 ];
 const icons = [
   Search,
@@ -197,23 +200,66 @@ function App() {
     [raw, setRaw] = useState(false);
   const [cost, setCost] = useState(0),
     [tokens, setTokens] = useState(0);
-  const [version,setVersion]=useState("");
-  const [ratio,setRatio]=useState(54);
-  function citation(x:Item){
-    return <div className="row wrap referenceActions">
-      <button onClick={()=>navigator.clipboard.writeText([x.ref_code,x.title||x.project,x.display_time||x.timestamp,x.source_file,x.quote||x.snippet||x.full_text].filter(Boolean).join("\n")).then(()=>N("已复制引用")).catch(()=>N("无法复制，请选择原文手动复制"))}><Copy/>复制引用</button>
-      {x.version_id&&<button onClick={()=>{go(6);setVersion(x.version_id!)}}>查看文件版本</button>}
-      {page===0&&<button onClick={()=>{C([open]);P(2);E(-1);H(false);N("已选中这条证据，请核对后生成复盘")}}>仅复盘这条</button>}
-    </div>
+  const [version, setVersion] = useState("");
+  const [ratio, setRatio] = useState(54);
+  function citation(x: Item) {
+    return (
+      <div className="row wrap referenceActions">
+        <button
+          onClick={() =>
+            navigator.clipboard
+              .writeText(
+                [
+                  x.ref_code,
+                  x.title || x.project,
+                  x.display_time || x.timestamp,
+                  x.source_file,
+                  x.quote || x.snippet || x.full_text,
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+              )
+              .then(() => N("已复制引用"))
+              .catch(() => N("无法复制，请选择原文手动复制"))
+          }
+        >
+          <Copy />
+          复制引用
+        </button>
+        {x.version_id && (
+          <button
+            onClick={() => {
+              go(6);
+              setVersion(x.version_id!);
+            }}
+          >
+            查看文件版本
+          </button>
+        )}
+        {page === 0 && (
+          <button
+            onClick={() => {
+              C([open]);
+              P(2);
+              E(-1);
+              H(false);
+              N("已选中这条证据，请核对后生成复盘");
+            }}
+          >
+            仅复盘这条
+          </button>
+        )}
+      </div>
+    );
   }
-  const [compact, collapse]=useState(false);
-  const [home, homeSet]=useState(!settings);
-  const [page, P] = useState(settings?section(parameter!):2),
+  const [compact, collapse] = useState(false);
+  const [home, homeSet] = useState(!settings);
+  const [page, P] = useState(settings ? section(parameter!) : 2),
     [s, S] = useState<State>(),
     [busy, B] = useState(""),
     [notice, N] = useState("");
   const [q, Q] = useState(""),
-    [days, D] = useState(settings?0:30),
+    [days, D] = useState(settings ? 0 : 30),
     [project, J] = useState(""),
     [items, I] = useState<Item[]>([]),
     [total, T] = useState(0),
@@ -305,9 +351,10 @@ function App() {
       }
     }
     window.addEventListener("keydown", hotkey);
-    const sub = native && !settings
-      ? listen<string>("navigate", (e) => navRef.current(e.payload))
-      : undefined;
+    const sub =
+      native && !settings
+        ? listen<string>("navigate", (e) => navRef.current(e.payload))
+        : undefined;
     return () => {
       window.removeEventListener("keydown", hotkey);
       sub?.then((f) => f());
@@ -369,23 +416,49 @@ function App() {
     E(-1);
     H(false);
   }
-  const homeRef=React.useRef(home);homeRef.current=home;
-  const goRef=React.useRef(go);goRef.current=go;
-  useEffect(()=>{
-    if(!settings)channel.onmessage=e=>{if([0,6,7,8].includes(e.data))goRef.current(e.data)};
-    if(!native)return;
-    const sub=settings?listen<string>("settings-section",e=>goRef.current(section(e.payload))):
-      listen<string>("settings-changed",()=>{api("state").then(S).catch(e=>N(String(e)));if(homeRef.current)timeline().catch(e=>N(String(e)));});
-    return ()=>{channel.onmessage=null;sub.then(f=>f())};
-  },[]);
+  const homeRef = React.useRef(home);
+  homeRef.current = home;
+  const goRef = React.useRef(go);
+  goRef.current = go;
+  useEffect(() => {
+    if (!settings)
+      channel.onmessage = (e) => {
+        if ([0, 6, 7, 8].includes(e.data)) goRef.current(e.data);
+      };
+    if (!native) return;
+    const sub = settings
+      ? listen<string>("settings-section", (e) =>
+          goRef.current(section(e.payload)),
+        )
+      : listen<string>("settings-changed", () => {
+          api("state")
+            .then(S)
+            .catch((e) => N(String(e)));
+          if (homeRef.current) timeline().catch((e) => N(String(e)));
+        });
+    return () => {
+      channel.onmessage = null;
+      sub.then((f) => f());
+    };
+  }, []);
   function go(p: number) {
-    if(!settings&&sections.includes(p)){
-      if(native)invoke("open_settings",{section:String(p)}).catch(e=>N(String(e)));
-      else window.open("?settings="+p,"pdm-settings");
+    if (!settings && sections.includes(p)) {
+      if (native)
+        invoke("open_settings", { section: String(p) }).catch((e) =>
+          N(String(e)),
+        );
+      else window.open("?settings=" + p, "pdm-settings");
       return;
     }
-    if(settings&&!sections.includes(p)){channel.postMessage(p);N("请返回主窗口查看");return}
-    setVersion("");const start=p===11;homeSet(start);if(start)p=2;
+    if (settings && !sections.includes(p)) {
+      channel.postMessage(p);
+      N("请返回主窗口查看");
+      return;
+    }
+    setVersion("");
+    const start = p === 11;
+    homeSet(start);
+    if (start) p = 2;
     document.querySelector("main")?.scrollTo(0, 0);
     if (s) {
       M(s.model.mode);
@@ -400,7 +473,7 @@ function App() {
     N("");
     reset();
     Q("");
-    D(start?30:0);
+    D(start ? 30 : 0);
     K("");
     J("");
     if (p < 3 || p === 3 || p === 4 || p === 5 || p === 10)
@@ -515,57 +588,101 @@ function App() {
     });
   }
   return (
-    <div className={["app",settings?"prefs":"studio",compact?"compact":"",home?"home":""].join(" ")}>
+    <div
+      className={[
+        "app",
+        settings ? "prefs" : "studio",
+        compact ? "compact" : "",
+        home ? "home" : "",
+      ].join(" ")}
+    >
       <aside>
-        {!compact&&<div className="logo">{settings?"设置":"个人数字记忆"}</div>}
-        {(settings?sections:[11,0,2,7,6,8]).map(i=>{
-          const Icon=[...icons,House,Cloud,Info][i];
-          return <button key={i} title={pages[i]} aria-label={pages[i]} className={(home?11:page)===i?"active":""} disabled={!!busy} onClick={()=>go(i)}><Icon/>{!compact&&pages[i]}</button>
+        {!compact && (
+          <div className="logo">{settings ? "设置" : "个人数字记忆"}</div>
+        )}
+        {(settings ? sections : [11, 0, 2, 7, 6, 8]).map((i) => {
+          const Icon = [...icons, House, Cloud, Info][i];
+          return (
+            <button
+              key={i}
+              title={pages[i]}
+              aria-label={pages[i]}
+              className={(home ? 11 : page) === i ? "active" : ""}
+              disabled={!!busy}
+              onClick={() => go(i)}
+            >
+              <Icon />
+              {!compact && pages[i]}
+            </button>
+          );
         })}
-        <div className="grow"/>
-        {!settings&&<>
-          {!home&&<button className="mini" onClick={()=>go(9)}><Companion pet={appearance.pet} state={petState}/>{!compact&&<span>{appearance.displayName}<small>{petState}</small></span>}</button>}
-          <hr/>
-          <button title="外观与个性化" onClick={()=>go(9)}><Palette/>{!compact&&"外观与个性化"}</button>
-          <button title="设置" onClick={()=>go(10)}><Settings/>{!compact&&"设置"}</button>
-        </>}
+        <div className="grow" />
+        {!settings && (
+          <>
+            {!home && (
+              <button className="mini" onClick={() => go(9)}>
+                <Companion pet={appearance.pet} state={petState} />
+                {!compact && (
+                  <span>
+                    {appearance.displayName}
+                    <small>{petState}</small>
+                  </span>
+                )}
+              </button>
+            )}
+            <hr />
+            <button title="外观与个性化" onClick={() => go(9)}>
+              <Palette />
+              {!compact && "外观与个性化"}
+            </button>
+            <button title="设置" onClick={() => go(10)}>
+              <Settings />
+              {!compact && "设置"}
+            </button>
+          </>
+        )}
       </aside>
       <main>
         <header>
-          <button title="切换侧栏" onClick={()=>collapse(!compact)}><PanelLeft/></button>
-          <strong>{home?"个人数字记忆":pages[page]}</strong>
-          {!settings&&<>
-          <div className="grow" />
-          <button
-            disabled={!!busy}
-            title="快速手记 · Ctrl+N"
-            onClick={() => navigate("note")}
-          >
-            <NotebookPen />
-            手记
+          <button title="切换侧栏" onClick={() => collapse(!compact)}>
+            <PanelLeft />
           </button>
-          <button
-            title="切换深浅模式"
-            onClick={() =>
-              appearance.setMode(
-                document.documentElement.dataset.mode === "dark"
-                  ? "light"
-                  : "dark",
-              )
-            }
-          >
-            <SunMoon />
-          </button>
-          <Resources cost={s?.usage?.monthly_cost_cny}/>
-          <span className="status">
-            <i />
-            {modes[s?.model.mode || "offline"]}
-          </span>
-          <button disabled={!!busy || !count} onClick={() => sync("sync")}>
-            <RefreshCw />
-            同步
-          </button>
-        </>} </header>
+          <strong>{home ? "个人数字记忆" : pages[page]}</strong>
+          {!settings && (
+            <>
+              <div className="grow" />
+              <button
+                disabled={!!busy}
+                title="快速手记 · Ctrl+N"
+                onClick={() => navigate("note")}
+              >
+                <NotebookPen />
+                手记
+              </button>
+              <button
+                title="切换深浅模式"
+                onClick={() =>
+                  appearance.setMode(
+                    document.documentElement.dataset.mode === "dark"
+                      ? "light"
+                      : "dark",
+                  )
+                }
+              >
+                <SunMoon />
+              </button>
+              <Resources cost={s?.usage?.monthly_cost_cny} />
+              <span className="status">
+                <i />
+                {modes[s?.model.mode || "offline"]}
+              </span>
+              <button disabled={!!busy || !count} onClick={() => sync("sync")}>
+                <RefreshCw />
+                同步
+              </button>
+            </>
+          )}{" "}
+        </header>
         {busy && (
           <div className="bar">
             <LoaderCircle />
@@ -582,9 +699,28 @@ function App() {
           <button onClick={() => run("重试", refresh)}>重新加载</button>
         )}
         <fieldset disabled={!!busy}>
-          {s&&page===12&&<Storage api={api} cloud policyOnly/>}
-          {s&&page===13&&<><h1>权限与关于</h1><div className="box grid"><h2>个人数字记忆 · 2.4.1 · M9.1</h2><p>已授权 {count} 个数据目录。撤销目录权限后原文件和已有索引会保留。</p><button onClick={()=>go(3)}>数据来源与授权</button><button onClick={()=>go(7)}>窗口、剪贴板与浏览器采集</button><button onClick={()=>go(5)}>MCP 跨工具共享</button><p>在线复盘会将问题和已选证据片段发送给配置的模型服务。离线模式无需密钥。</p></div></>}
-          {s && page === 6 && <Storage api={api} cloud={false} initialVersion={version}/>}
+          {s && page === 12 && <Storage api={api} cloud policyOnly />}
+          {s && page === 13 && (
+            <>
+              <h1>权限与关于</h1>
+              <div className="box grid">
+                <h2>个人数字记忆 · 2.4.1 · M9.1</h2>
+                <p>
+                  已授权 {count}{" "}
+                  个数据目录。撤销目录权限后原文件和已有索引会保留。
+                </p>
+                <button onClick={() => go(3)}>数据来源与授权</button>
+                <button onClick={() => go(7)}>窗口、剪贴板与浏览器采集</button>
+                <button onClick={() => go(5)}>MCP 跨工具共享</button>
+                <p>
+                  在线复盘会将问题和已选证据片段发送给配置的模型服务。离线模式无需密钥。
+                </p>
+              </div>
+            </>
+          )}
+          {s && page === 6 && (
+            <Storage api={api} cloud={false} initialVersion={version} />
+          )}
           {s && page === 7 && <Activity api={api} />}
           {s && page === 8 && <Storage api={api} cloud={true} />}
           {s && page === 9 && <Appearance a={appearance} api={api} />}
@@ -644,8 +780,25 @@ function App() {
             <>
               {page !== 1 && (
                 <section className="hero">
-                  {home&&<><button className="heroPet" onClick={()=>go(9)} title="调整外观与伴侣"><Companion pet={appearance.pet} state={petState}/></button>
-                  <h1>{["夜深了","上午好","下午好","晚上好"][Math.floor(new Date().getHours()/6)]}，今天想回忆什么？</h1></>}
+                  {home && (
+                    <>
+                      <button
+                        className="heroPet"
+                        onClick={() => go(9)}
+                        title="调整外观与伴侣"
+                      >
+                        <Companion pet={appearance.pet} state={petState} />
+                      </button>
+                      <h1>
+                        {
+                          ["夜深了", "上午好", "下午好", "晚上好"][
+                            Math.floor(new Date().getHours() / 6)
+                          ]
+                        }
+                        ，今天想回忆什么？
+                      </h1>
+                    </>
+                  )}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -663,7 +816,19 @@ function App() {
                       <option value="0">记忆检索</option>
                       <option value="2">智能复盘</option>
                     </select>
-                    {home&&<select aria-label="时间范围" value={days} onChange={e=>D(+e.target.value)}>{[1,7,30,90,0].map(n=><option key={n} value={n}>{n?"近 "+n+" 天":"全部时间"}</option>)}</select>}
+                    {home && (
+                      <select
+                        aria-label="时间范围"
+                        value={days}
+                        onChange={(e) => D(+e.target.value)}
+                      >
+                        {[1, 7, 30, 90, 0].map((n) => (
+                          <option key={n} value={n}>
+                            {n ? "近 " + n + " 天" : "全部时间"}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <input
                       aria-label="检索关键词"
                       value={q}
@@ -679,9 +844,16 @@ function App() {
                     />
                     <button
                       className="primary"
-                      aria-label={page===0?"检索":"查找证据"} disabled={!q.trim() && page === 0}
+                      aria-label={page === 0 ? "检索" : "查找证据"}
+                      disabled={!q.trim() && page === 0}
                     >
-                      {home?<CircleArrowUp/>:page===0?"检索":"查找证据"}
+                      {home ? (
+                        <CircleArrowUp />
+                      ) : page === 0 ? (
+                        "检索"
+                      ) : (
+                        "查找证据"
+                      )}
                     </button>
                   </form>
                   <div className="row wrap chips">
@@ -694,7 +866,8 @@ function App() {
                           <button
                             key={title}
                             onClick={() => {
-                              homeSet(false);Q(title === "本周文档变化" ? "文档变化" : "");
+                              homeSet(false);
+                              Q(title === "本周文档变化" ? "文档变化" : "");
                               D(Number(n));
                               reset();
                               J("");
@@ -835,148 +1008,227 @@ function App() {
                       转到智能复盘
                     </button>
                   )}
-                  <div className={page===2&&results?.length?"reviewSplit":""} style={{"--left":ratio+"%"} as React.CSSProperties}>
-                  {page === 2 && results && results.length > 0 && (
-                    <>
-                    <div className="box review">
-                      <h2>结构化复盘</h2>
-                      <div className="row wrap">
-                        <button
-                          onClick={() => {
-                            C(selected.length === results.length ? [] : results.map((_, i) => i));
-                            H(false);
-                            A("");
-                            setThinking("");
-                            setStream("");
-                          }}
-                        >
-                          {selected.length === results.length ? "取消全选" : "全选"}
-                        </button>
-                        已选 {selected.length} 条<div className="grow" />
-                        <button
-                          className="primary"
-                          disabled={
-                            !selected.length || (cloud && !confirmCloud)
-                          }
-                          onClick={review}
-                        >
-                          <Sparkles />
-                          生成复盘
-                        </button>
-                      </div>
-                      {!answer&&!stream&&!thinking&&<p>在右侧核对一手证据并勾选需要的记录，再生成复盘。</p>}
-                      {tokens > 0 && cloud && (
-                        <p>
-                          全部证据预计 {tokens} tokens · 约 ¥{cost.toFixed(4)}
-                        </p>
-                      )}
-                      {cloud && (
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={confirmCloud}
-                            onChange={(e) => H(e.target.checked)}
-                          />
-                          同意将问题和已选证据的脱敏片段发送给{" "}
-                          {s.model.cloud.provider === "custom"
-                            ? s.model.cloud.base_url
-                            : s.model.cloud.provider}
-                          ，可能产生费用
-                        </label>
-                      )}
-                      {thinking && (
-                        <details>
-                          <summary>模型思考 · {thinking.length} 字</summary>
-                          <pre>{thinking}</pre>
-                        </details>
-                      )}
-                      {stream && !answer && <article>{stream}</article>}
-                      {answer && (
-                        <div className="row wrap preferences">
-                          <button onClick={() => setRaw(!raw)}>
-                            {raw ? <Eye /> : <CodeXml />}
-                            {raw ? "预览" : "Markdown 源码"}
-                          </button>
-                          <button
-                            onClick={() =>
-                              navigator.clipboard
-                                .writeText(answer)
-                                .then(() => N("已复制复盘"))
-                                .catch(() => N("请切换源码后手动复制"))
-                            }
-                          >
-                            <Copy />
-                            复制
-                          </button>
-                        </div>
-                      )}
-                      {answer && (
-                        <article>
-                          {raw ? (
-                            <pre>{answer}</pre>
-                          ) : (
-                            <Markdown
-                              skipHtml
-                              disallowedElements={["img", "a"]}
-                              unwrapDisallowed
+                  <div
+                    className={
+                      page === 2 && results?.length ? "reviewSplit" : ""
+                    }
+                    style={{ "--left": ratio + "%" } as React.CSSProperties}
+                  >
+                    {page === 2 && results && results.length > 0 && (
+                      <>
+                        <div className="box review">
+                          <h2>结构化复盘</h2>
+                          <div className="row wrap">
+                            <button
+                              onClick={() => {
+                                C(
+                                  selected.length === results.length
+                                    ? []
+                                    : results.map((_, i) => i),
+                                );
+                                H(false);
+                                A("");
+                                setThinking("");
+                                setStream("");
+                              }}
                             >
-                              {answer}
-                            </Markdown>
+                              {selected.length === results.length
+                                ? "取消全选"
+                                : "全选"}
+                            </button>
+                            已选 {selected.length} 条<div className="grow" />
+                            <button
+                              className="primary"
+                              disabled={
+                                !selected.length || (cloud && !confirmCloud)
+                              }
+                              onClick={review}
+                            >
+                              <Sparkles />
+                              生成复盘
+                            </button>
+                          </div>
+                          {!answer && !stream && !thinking && (
+                            <p>
+                              在右侧核对一手证据并勾选需要的记录，再生成复盘。
+                            </p>
                           )}
-                        </article>
-                      )}
-                    </div>
-                    <div className="grip" role="separator" aria-label="调整证据栏宽度" aria-orientation="vertical" aria-valuemin={42} aria-valuemax={65} aria-valuenow={ratio} tabIndex={0}
-                      onKeyDown={e=>{if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();setRatio(Math.max(42,Math.min(65,ratio+(e.key==="ArrowLeft"?-2:2))))}}}
-                      onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
-                      onPointerMove={e=>{if(!e.currentTarget.hasPointerCapture(e.pointerId))return; const box=e.currentTarget.parentElement!.getBoundingClientRect();setRatio(Math.max(42,Math.min(65,100*(e.clientX-box.left)/box.width)))}}/>
-                    </>
-                  )}
-                  {!list.length && (
-                    <p>
-                      当前范围内没有可显示的记忆。请检查来源、时间范围或关键词。
-                    </p>
-                  )}
-                  <div className={results && page===0?"splitEvidence":""}><div>
-                  {list.map((x, i) => (
-                    <div key={x.id || x.evidence_id} className="box entry">
-                      <div className="row">
-                        {page === 2 && results && (
-                          <input
-                            type="checkbox"
-                            checked={selected.includes(i)}
-                            onChange={() => toggle(i)}
-                          />
-                        )}
-                        <button
-                          className="item"
-                          onClick={() => E(open === i ? -1 : i)}
-                        >
-                          <div className="tile">
-                            <FileText />
+                          {tokens > 0 && cloud && (
+                            <p>
+                              全部证据预计 {tokens} tokens · 约 ¥
+                              {cost.toFixed(4)}
+                            </p>
+                          )}
+                          {cloud && (
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={confirmCloud}
+                                onChange={(e) => H(e.target.checked)}
+                              />
+                              同意将问题和已选证据的脱敏片段发送给{" "}
+                              {s.model.cloud.provider === "custom"
+                                ? s.model.cloud.base_url
+                                : s.model.cloud.provider}
+                              ，可能产生费用
+                            </label>
+                          )}
+                          {thinking && (
+                            <details>
+                              <summary>模型思考 · {thinking.length} 字</summary>
+                              <pre>{thinking}</pre>
+                            </details>
+                          )}
+                          {stream && !answer && <article>{stream}</article>}
+                          {answer && (
+                            <div className="row wrap preferences">
+                              <button onClick={() => setRaw(!raw)}>
+                                {raw ? <Eye /> : <CodeXml />}
+                                {raw ? "预览" : "Markdown 源码"}
+                              </button>
+                              <button
+                                onClick={() =>
+                                  navigator.clipboard
+                                    .writeText(answer)
+                                    .then(() => N("已复制复盘"))
+                                    .catch(() => N("请切换源码后手动复制"))
+                                }
+                              >
+                                <Copy />
+                                复制
+                              </button>
+                            </div>
+                          )}
+                          {answer && (
+                            <article>
+                              {raw ? (
+                                <pre>{answer}</pre>
+                              ) : (
+                                <Markdown
+                                  skipHtml
+                                  disallowedElements={["img", "a"]}
+                                  unwrapDisallowed
+                                >
+                                  {answer}
+                                </Markdown>
+                              )}
+                            </article>
+                          )}
+                        </div>
+                        <div
+                          className="grip"
+                          role="separator"
+                          aria-label="调整证据栏宽度"
+                          aria-orientation="vertical"
+                          aria-valuemin={42}
+                          aria-valuemax={65}
+                          aria-valuenow={ratio}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (
+                              e.key === "ArrowLeft" ||
+                              e.key === "ArrowRight"
+                            ) {
+                              e.preventDefault();
+                              setRatio(
+                                Math.max(
+                                  42,
+                                  Math.min(
+                                    65,
+                                    ratio + (e.key === "ArrowLeft" ? -2 : 2),
+                                  ),
+                                ),
+                              );
+                            }
+                          }}
+                          onPointerDown={(e) =>
+                            e.currentTarget.setPointerCapture(e.pointerId)
+                          }
+                          onPointerMove={(e) => {
+                            if (!e.currentTarget.hasPointerCapture(e.pointerId))
+                              return;
+                            const box =
+                              e.currentTarget.parentElement!.getBoundingClientRect();
+                            setRatio(
+                              Math.max(
+                                42,
+                                Math.min(
+                                  65,
+                                  (100 * (e.clientX - box.left)) / box.width,
+                                ),
+                              ),
+                            );
+                          }}
+                        />
+                      </>
+                    )}
+                    {!list.length && (
+                      <p>
+                        当前范围内没有可显示的记忆。请检查来源、时间范围或关键词。
+                      </p>
+                    )}
+                    <div
+                      className={results && page === 0 ? "splitEvidence" : ""}
+                    >
+                      <div>
+                        {list.map((x, i) => (
+                          <div
+                            key={x.id || x.evidence_id}
+                            className="box entry"
+                          >
+                            <div className="row">
+                              {page === 2 && results && (
+                                <input
+                                  type="checkbox"
+                                  checked={selected.includes(i)}
+                                  onChange={() => toggle(i)}
+                                />
+                              )}
+                              <button
+                                className="item"
+                                onClick={() => E(open === i ? -1 : i)}
+                              >
+                                <div className="tile">
+                                  <FileText />
+                                </div>
+                                <div className="grow">
+                                  <strong>{x.title || x.project}</strong>
+                                  <p>{labels[x.source] || x.source}</p>
+                                </div>
+                                <time>
+                                  {x.display_time || friendlyTime(x.timestamp)}
+                                </time>
+                                {(x.verified || x.evidence_valid) && (
+                                  <ShieldCheck />
+                                )}
+                                <ChevronRight />
+                              </button>
+                            </div>
+                            {open === i && !(results && page === 0) && (
+                              <article>
+                                {x.quote ||
+                                  x.full_text ||
+                                  x.snippet ||
+                                  "原文未通过核验"}
+                                <p>{x.source_file}</p>
+                                {results && citation(x)}
+                              </article>
+                            )}
                           </div>
-                          <div className="grow">
-                            <strong>{x.title || x.project}</strong>
-                            <p>{labels[x.source] || x.source}</p>
-                          </div>
-                          <time>{x.display_time || friendlyTime(x.timestamp)}</time>
-                          {(x.verified || x.evidence_valid) && <ShieldCheck />}
-                          <ChevronRight />
-                        </button>
+                        ))}
                       </div>
-                      {open === i && !(results && page===0) && (
-                        <article>
-                          {x.quote ||
-                            x.full_text ||
-                            x.snippet ||
+                      {results && page === 0 && list[open] && (
+                        <article className="reader">
+                          <h2>{list[open].title || list[open].project}</h2>
+                          <p>{list[open].source_file}</p>
+                          {citation(list[open])}
+                          {list[open].full_text ||
+                            list[open].quote ||
+                            list[open].snippet ||
                             "原文未通过核验"}
-                          <p>{x.source_file}</p>{results&&citation(x)}
                         </article>
                       )}
                     </div>
-                  ))}
-                  </div>
-                  {results && page===0 && list[open] && <article className="reader"><h2>{list[open].title||list[open].project}</h2><p>{list[open].source_file}</p>{citation(list[open])}{list[open].full_text||list[open].quote||list[open].snippet||"原文未通过核验"}</article>}</div>
                   </div>
                   {page === 1 && total > 25 && (
                     <div className="row">

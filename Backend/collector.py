@@ -34,6 +34,16 @@ from source_plugins import (
 
 HEAD_HASH_BYTES = 4096
 
+
+def sqlite_file_id(value: int) -> int | str:
+    """Keep existing cursor IDs compatible and wide Windows IDs lossless.
+
+    A nonnumeric prefix prevents INTEGER affinity from coercing large
+    decimal strings to floating point and losing low bits.
+    """
+    return value if -(1 << 63) <= value < (1 << 63) else f"id:{value}"
+
+
 EVIDENCE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("source_file", "TEXT"),
     ("byte_start", "INTEGER"),
@@ -306,8 +316,8 @@ def import_events(path: str | os.PathLike[str], db_path: str | os.PathLike[str])
             stat = os.fstat(f.fileno())
             file_size = stat.st_size
             mtime_ns = stat.st_mtime_ns
-            inode = stat.st_ino
-            dev = stat.st_dev
+            inode = sqlite_file_id(stat.st_ino)
+            dev = sqlite_file_id(stat.st_dev)
 
             if cursor_row is not None:
                 prev_offset, prev_inode, prev_dev, prev_head_len, prev_head_hash, prev_line = cursor_row
@@ -1192,8 +1202,8 @@ def import_from_sources(
 
                     file_size = stat.st_size
                     mtime_ns = stat.st_mtime_ns
-                    inode = stat.st_ino
-                    dev = stat.st_dev
+                    inode = sqlite_file_id(stat.st_ino)
+                    dev = sqlite_file_id(stat.st_dev)
 
                     cursor_row = conn.execute(
                         """
