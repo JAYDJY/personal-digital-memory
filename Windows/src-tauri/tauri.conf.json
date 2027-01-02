@@ -10,11 +10,13 @@
   "app": {
     "windows": [
       {
-        "title": "个人数字记忆 · 启动中",
-        "width": 1200,
-        "height": 790,
+        "title": "个人数字记忆 · v2.4.1 · M9.1.1.2",
+        "width": 1240,
+        "height": 800,
         "minWidth": 860,
-        "minHeight": 600
+        "minHeight": 600,
+        "titleBarStyle": "Visible",
+        "hiddenTitle": false
       }
     ],
     "security": {
@@ -24,8 +26,14 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/icon.png", "icons/icon.ico"],
-    "resources": ["engine/", "bin/", "ChromeExtension/"],
+    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
+    "resources": {
+      "engine/": "",
+      "bin/": "",
+      "ChromeExtension/": "",
+      "../*.py": "engine/",
+      "../../Backend/*.py": "Backend/"
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",

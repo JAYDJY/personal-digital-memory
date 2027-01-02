@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import "./design-tokens.css";
 import { invoke } from "@tauri-apps/api/core";
 import Markdown from "react-markdown";
 import {
@@ -180,6 +181,11 @@ function friendlyTime(value: string) {
       });
 }
 const native = "__TAURI_INTERNALS__" in window;
+const macOS =
+  native &&
+  (navigator.platform === "MacIntel" ||
+    navigator.platform === "MacPPC" ||
+    /Mac OS X|Macintosh/.test(navigator.userAgent));
 function previewFallback(action: string, fields: Record<string, any> = {}) {
   const config = {
     authorized_dirs: [],
@@ -728,9 +734,11 @@ function App() {
         settings ? "prefs" : "studio",
         compact ? "compact" : "",
         home ? "home" : "",
+        `page-${page}`,
       ].join(" ")}
+      style={macOS ? { paddingTop: 16 } : undefined}
     >
-      <aside>
+      <aside className="app-sidebar" aria-label="主导航">
         {!compact && (
           <div className="logo">{settings ? "设置" : "个人数字记忆"}</div>
         )}
@@ -776,8 +784,8 @@ function App() {
           </>
         )}
       </aside>
-      <main>
-        <header>
+      <main className="app-main">
+        <header className="unified-toolbar">
           <button title="切换侧栏" onClick={() => collapse(!compact)}>
             <PanelLeft />
           </button>
@@ -838,7 +846,7 @@ function App() {
             <>
               <h1>权限与关于</h1>
               <div className="box grid">
-                <h2>个人数字记忆 · 2.4.1 · M9.1</h2>
+                <h2>个人数字记忆 · 2.4.1 · M9.1.1.2</h2>
                 <p>
                   已授权 {count}{" "}
                   个数据目录。撤销目录权限后原文件和已有索引会保留。
@@ -903,7 +911,7 @@ function App() {
               </div>
               <div className="box">
                 <h2>个人数字记忆 · 2.4.1</h2>
-                <p>Windows x64 · M9.1</p>
+                <p>{macOS ? "macOS" : "Windows x64"} · M9.1.1.2</p>
                 <p>
                   安装版与便携版共用当前用户的数据目录。卸载前请确认本地记录已备份。
                 </p>

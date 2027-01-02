@@ -12,12 +12,51 @@ use tauri::{
     Emitter, Manager,
 };
 
+#[cfg(windows)]
 fn engine(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app
         .path()
         .resource_dir()
         .map_err(|e| e.to_string())?
         .join("engine/pdm-engine.exe"))
+}
+
+#[cfg(not(windows))]
+fn engine(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
+    let bundled = resource_dir.join("engine/engine.py");
+    if bundled.is_file() {
+        return Ok(bundled);
+    }
+
+    let development = PathBuf::from(
+        "/Users/dingjinyu/Desktop/毕设/M7_Work/PersonalDigitalMemory/Windows/engine.py",
+    );
+    if development.is_file() {
+        return Ok(development);
+    }
+    Err("找不到本地引擎，请完整解压程序。".to_owned())
+}
+
+#[cfg(windows)]
+fn engine_command(path: PathBuf) -> Command {
+    Command::new(path)
+}
+
+#[cfg(not(windows))]
+fn engine_command(path: PathBuf) -> Command {
+    let mut command = Command::new("python3");
+    command
+        .arg("-B")
+        .arg(path)
+        .env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("all_proxy")
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("ALL_PROXY")
+        .env("PYTHONDONTWRITEBYTECODE", "1");
+    command
 }
 
 #[tauri::command]
@@ -37,7 +76,7 @@ async fn request(
     let action = body["action"].as_str().unwrap_or_default().to_string();
     let path = engine(&app)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = Command::new(path);
+        let mut cmd = engine_command(path);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -92,6 +131,38 @@ async fn request(
     Ok(result)
 }
 
+#[cfg(windows)]
+fn start_background_engine(app: &tauri::AppHandle) {
+    let path = match engine(app) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("PDM background engine unavailable: {error}");
+            return;
+        }
+    };
+    let mut command = engine_command(path);
+    use std::os::windows::process::CommandExt;
+    command
+        .creation_flags(0x08004000)
+        .arg("--background")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match command.spawn() {
+        Ok(child) => {
+            app.manage(std::sync::Mutex::new(child));
+        }
+        Err(error) => eprintln!("PDM background engine unavailable: {error}"),
+    }
+}
+
+#[cfg(not(windows))]
+fn start_background_engine(_app: &tauri::AppHandle) {
+    // The Windows-only monitor and storage watcher use Win32 APIs. macOS
+    // requests launch the Python engine on demand, so skipping this optional
+    // worker is the safe fallback when those APIs are unavailable.
+}
+
 fn show(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -106,7 +177,7 @@ fn ready(window: tauri::WebviewWindow) -> Result<(), String> {
         .set_title(if window.label() == "settings" {
             "个人数字记忆 · 设置"
         } else {
-            "个人数字记忆 · v2.4.1 · M9.1"
+            "个人数字记忆 · v2.4.1 · M9.1.1.2"
         })
         .map_err(|e| e.to_string())
 }
@@ -185,25 +256,13 @@ fn main() {
                         }
                     });
             }
-            let mut bg = Command::new(engine(app.handle()).map_err(std::io::Error::other)?);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                bg.creation_flags(0x08004000);
-            }
-            let child = bg
-                .arg("--background")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
-            app.manage(std::sync::Mutex::new(child));
+            start_background_engine(app.handle());
             let open = MenuItem::with_id(app, "open", "打开个人数字记忆", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("个人数字记忆 · v2.4.1 · M9.1")
+                .tooltip("个人数字记忆 · v2.4.1 · M9.1.1.2")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),

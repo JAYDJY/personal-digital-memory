@@ -96,8 +96,80 @@ fn process() -> Result<(u64, usize), String> {
 }
 
 #[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn process() -> Result<(u64, usize), String> {
-    Err("仅 Windows 版提供运行监测".into())
+    use std::process::Command;
+
+    // `ps` exposes cumulative CPU time and resident memory without requiring
+    // private macOS APIs or an additional native dependency. The cumulative
+    // value feeds Samples::cpu, which keeps the same per-process percentage
+    // semantics as the Windows implementation.
+    let output = Command::new("/bin/ps")
+        .args(["-o", "time=", "-o", "rss=", "-p"])
+        .arg(std::process::id().to_string())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err("无法读取 macOS 进程资源".to_owned());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut fields = text.split_whitespace();
+    let cpu_time = fields.next().ok_or("无法读取 macOS CPU 数据")?;
+    let rss_kib = fields
+        .next()
+        .ok_or("无法读取 macOS 内存数据")?
+        .parse::<u64>()
+        .map_err(|_| "macOS 内存数据格式异常")?;
+    let ticks = parse_cpu_time(cpu_time).ok_or("macOS CPU 数据格式异常")?;
+    Ok((ticks, rss_kib.saturating_mul(1024) as usize))
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn process() -> Result<(u64, usize), String> {
+    Err("当前平台未提供运行监测".into())
+}
+
+#[cfg(target_os = "macos")]
+fn parse_cpu_time(value: &str) -> Option<u64> {
+    let parts: Vec<_> = value.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let seconds = parts.last()?.parse::<f64>().ok()?;
+    let minutes = parts[parts.len() - 2].parse::<f64>().ok()?;
+    let hours = if parts.len() == 3 {
+        parts[0].parse::<f64>().ok()?
+    } else {
+        0.0
+    };
+    let total = hours * 3600.0 + minutes * 60.0 + seconds;
+    if !total.is_finite() || total < 0.0 {
+        return None;
+    }
+    Some((total * 100_000.0).round() as u64)
+}
+
+#[cfg(windows)]
+fn data_root() -> Result<PathBuf, String> {
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("没有本地数据目录")?);
+    if !base.is_absolute() {
+        return Err("无效的本地目录".to_owned());
+    }
+    Ok(base.join("个人数字记忆").join("Windows"))
+}
+
+#[cfg(target_os = "macos")]
+fn data_root() -> Result<PathBuf, String> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("没有本地数据目录")?);
+    if !home.is_absolute() {
+        return Err("无效的本地目录".to_owned());
+    }
+    Ok(home.join("Library/Application Support/个人数字记忆/Windows"))
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn data_root() -> Result<PathBuf, String> {
+    Err("当前平台未提供本地数据目录".to_owned())
 }
 
 pub async fn sample() -> Result<Value, String> {
@@ -109,11 +181,7 @@ pub async fn sample() -> Result<Value, String> {
         let mut state = SAMPLES.lock().map_err(|_| "资源监测不可用")?;
         let (ticks, memory) = process()?;
         let cpu = state.cpu(Instant::now(), ticks);
-        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("没有本地数据目录")?);
-        if !base.is_absolute() {
-            return Err("无效的本地目录".to_owned());
-        }
-        let disk = state.disk(&base.join("个人数字记忆").join("Windows"));
+        let disk = state.disk(&data_root()?);
         Ok(json!({"cpu": cpu, "memory": memory, "disk": disk}))
     })
     .await

@@ -138,7 +138,7 @@ export default function Storage({
     const add = (p: string) => set(k, Array.from(new Set([...cfg[k], p])));
     return (
       <div>
-        <div className="row">
+        <div className="row storage-directory-head">
           <strong>{title}</strong>
           <button
             onClick={async () => {
@@ -160,7 +160,7 @@ export default function Storage({
             ))}
         </div>
         {cfg[k].map((p: string) => (
-          <div className="row" key={p}>
+          <div className="row storage-directory-item" key={p}>
             <span className="grow">{p}</span>
             <button
               onClick={() =>
@@ -179,7 +179,7 @@ export default function Storage({
   }
   function check(k: string, label: string) {
     return (
-      <label>
+      <label className="storage-check">
         <input
           type="checkbox"
           checked={!!cfg[k]}
@@ -191,7 +191,7 @@ export default function Storage({
   }
   function action(label: string, op: string, args: any = {}, warning = "") {
     return (
-      <button
+      <button className="storage-action"
         onClick={() => {
           if (warning && !window.confirm(warning)) return;
           task(async () => {
@@ -221,16 +221,62 @@ export default function Storage({
   }
   const next = () => task(() => load(offset + 100), false);
   return (
-    <section className="pdm-storage">
-      <h1>{cloud ? "云归档" : "文件历史"}</h1>
-      <p>
-        {cloud
-          ? "仅归档已授权范围中的历史快照。首次使用请先授权网盘，再保存上传范围。"
-          : "按目录追踪文档变化，按批次创建本地快照。历史版本不会随原件变化。"}
-      </p>
+    <section
+      className={`pdm-storage ${cloud ? "storage-cloud" : "storage-history"} ${
+        policyOnly ? "storage-policy" : ""
+      }`}
+    >
+      {!cloud && !policyOnly ? (
+        <header className="storage-history-toolbar" aria-label="文件历史工具栏">
+          <div className="storage-breadcrumb">
+            <span>工作台</span><i>/</i><strong>文件历史</strong>
+          </div>
+          <div className="storage-filter-set">
+            <button className="storage-filter" type="button">
+              <strong>当前监听目录</strong><span>⌄</span>
+            </button>
+            <button className="storage-filter" type="button">
+              <strong>全部文档</strong><span>⌄</span>
+            </button>
+            <span className="storage-filter storage-filter-folder">
+              {s?.config?.authorized_dirs?.length || 0} 个目录已监听
+            </span>
+          </div>
+          <div className="storage-toolbar-right">
+            <label className="storage-search">
+              <span aria-hidden="true">⌕</span>
+              <input
+                aria-label="筛选文件名或正文"
+                placeholder="筛选文件名或正文…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            <span className="storage-watch-state">
+              <i className={s?.config?.enabled ? "is-live" : ""} />
+              {s?.config?.enabled ? "实时监听中" : "监听已暂停"}
+            </span>
+            {action("立即快照", "scan")}
+          </div>
+        </header>
+      ) : (
+        <div className="storage-page-heading">
+          <div>
+            <span className="storage-eyebrow">PERSONAL DIGITAL MEMORY</span>
+            <h1>{cloud ? "云归档" : "云归档策略"}</h1>
+            <p>仅归档已授权范围中的历史快照。连接网盘后可按策略保存与恢复。</p>
+          </div>
+          <span className="storage-heading-mark" aria-hidden="true">☁</span>
+        </div>
+      )}
+      {!cloud && !policyOnly && (
+        <p className="storage-history-caption">
+          按目录追踪文档变化，按批次创建本地快照。历史版本不会随原件变化。
+        </p>
+      )}
       {s && !policyOnly && (
-        <div className="box">
-          <div className="row">
+        <div className="box storage-summary-box">
+          <div className="row storage-summary-head">
             <strong>{s.summary?.total_versions || 0} 个历史版本</strong>
             <span className="grow">
               本地占用{" "}
@@ -266,16 +312,17 @@ export default function Storage({
           {cloud && (
             <>
               <progress
+                className="storage-progress"
                 aria-label="队列完成进度"
                 value={done}
                 max={Math.max(1, done + remaining + failed)}
               />
-              <p>
+              <p className="storage-progress-copy">
                 {prog.paused ? "已暂停后续上传 · " : ""}累计完成 {done} · 排队{" "}
                 {c.queued || 0} · 上传中 {c.uploading || 0} · 失败 {failed}
               </p>
               {prog.current.map((x: any, i: number) => (
-                <p key={i}>
+                <p className="storage-progress-copy" key={i}>
                   {providers[x.provider]} · {x.name}
                 </p>
               ))}
@@ -283,20 +330,49 @@ export default function Storage({
           )}
         </div>
       )}
+      {cloud && s && (
+        <div className="storage-provider-grid" aria-label="云端连接状态">
+          {Object.entries(providers).map(([provider, label]) => {
+            const authorized =
+              provider === "quark"
+                ? !!s.quark?.authorized
+                : provider === "baidu"
+                  ? !!s.baidu?.authorized
+                  : !!s.google;
+            const active = cfg?.sync_targets?.includes(provider);
+            return (
+              <article className={`storage-provider-card ${authorized ? "is-ready" : ""}`} key={provider}>
+                <div className={`storage-provider-icon storage-provider-${provider}`} aria-hidden="true">
+                  {provider === "baidu" ? "度" : provider === "quark" ? "夸" : "G"}
+                </div>
+                <div className="storage-provider-copy">
+                  <strong>{label}</strong>
+                  <span>{authorized ? "已连接" : "等待授权"}</span>
+                </div>
+                <span className={`storage-provider-pill ${authorized ? "is-ready" : ""}`}>
+                  {active ? "同步中" : authorized ? "可用" : "未连接"}
+                </span>
+              </article>
+            );
+          })}
+        </div>
+      )}
       {(busy || msg) && (
-        <div role="status" className="box">
+        <div role="status" className="box storage-status-box">
           {busy ? "正在处理，请稍候…" : msg}
         </div>
       )}
       {!s && !busy && (
-        <button onClick={() => task(() => load(), false)}>重新加载</button>
+        <button className="storage-action" onClick={() => task(() => load(), false)}>
+          重新加载
+        </button>
       )}
       {s && cfg && (
-        <fieldset disabled={busy}>
-          <div className="box">
+        <fieldset className="storage-fieldset" disabled={busy}>
+          <div className={`box storage-config-card ${cloud ? "storage-cloud-config" : "storage-history-config"}`}>
             {cloud ? (
               <>
-                <div className="row">
+                <div className="row storage-provider-head">
                   <strong>网盘授权</strong>
                   <select
                     value={cfg.provider}
@@ -331,7 +407,7 @@ export default function Storage({
                       : "待授权"}
                   </span>
                 </div>
-                <div className="row">
+                <div className="row storage-provider-actions">
                   {cfg.provider === "gdrive_rclone" ? (
                     action("浏览器授权", "google")
                   ) : (
@@ -385,17 +461,17 @@ export default function Storage({
                     </>
                   )}
                 </div>
-                <label>
+                <label className="storage-field-label">
                   远端目录
                   <input
                     value={cfg.remote_path}
                     onChange={(e) => set("remote_path", e.target.value)}
                   />
                 </label>
-                <div className="row">
+                <div className="row storage-check-group">
                   同步到{" "}
                   {Object.entries(providers).map(([k, v]) => (
-                    <label key={k}>
+                    <label className="storage-check" key={k}>
                       <input
                         type="checkbox"
                         checked={cfg.sync_targets.includes(k)}
@@ -413,7 +489,7 @@ export default function Storage({
                   ))}
                 </div>
                 {dir("allowed_upload_dirs", "允许上传的目录")}
-                <details>
+                <details className="storage-details">
                   <summary>
                     按项目授权 · 仅该项目目录直属文件（已选{" "}
                     {cfg.allowed_upload_projects.length} 项）
@@ -425,7 +501,7 @@ export default function Storage({
                       ...cfg.allowed_upload_projects,
                     ]),
                   ).map((project) => (
-                    <label className="row" key={project}>
+                    <label className="row storage-check" key={project}>
                       <input
                         type="checkbox"
                         checked={cfg.allowed_upload_projects.includes(project)}
@@ -444,7 +520,7 @@ export default function Storage({
                     </label>
                   ))}
                 </details>
-                <div className="row">
+                <div className="row storage-check-group">
                   {check("enabled", "自动归档")}
                   {check("only_on_ac_power", "仅插电上传")}
                   {check("pause_on_low_battery", "低电量暂停")}阈值 %
@@ -459,7 +535,7 @@ export default function Storage({
               </>
             ) : (
               <>
-                <div className="row">
+                <div className="row storage-repository-head">
                   <strong>
                     {s.backend === "restic"
                       ? "Restic 加密仓库"
@@ -469,7 +545,7 @@ export default function Storage({
                 </div>
                 {dir("authorized_dirs", "跟踪目录")}
                 {dir("excluded_dirs", "排除目录")}
-                <div className="row">
+                <div className="row storage-check-group">
                   {check("enabled", "自动快照")}
                   {check("include_code_files", "包含代码")}大小上限 MB
                   <input
@@ -478,11 +554,11 @@ export default function Storage({
                     onChange={(e) => set("max_file_size_mb", +e.target.value)}
                   />
                 </div>
-                <details>
+                <details className="storage-details">
                   <summary>文件类型</summary>
-                  <div className="row">
+                    <div className="row storage-check-group">
                     {s.default_extensions.map((ext: string) => (
-                      <label key={ext}>
+                      <label className="storage-check" key={ext}>
                         <input
                           type="checkbox"
                           checked={cfg.allowed_extensions.includes(ext)}
@@ -505,7 +581,7 @@ export default function Storage({
               </>
             )}
             <button
-              className="primary"
+              className="primary storage-save-button"
               onClick={() => task(() => call(cloud ? "cloud" : "watch", cfg))}
             >
               保存{cloud ? "归档策略" : "跟踪设置"}
@@ -514,7 +590,7 @@ export default function Storage({
           {!policyOnly && (
             <>
               {" "}
-              <div className="row">
+              <div className="row storage-quick-actions">
                 {cloud ? (
                   <>
                     {action("测试已保存网盘", "test")}
@@ -551,7 +627,7 @@ export default function Storage({
                   </>
                 )}
               </div>
-              <details className="box">
+              <details className="box storage-search-details">
                 <summary>查找历史版本 · 本地与云端</summary>
                 <div className="row">
                   <input
@@ -615,7 +691,7 @@ export default function Storage({
                 ))}
               </details>
               {cloud && list?.queue?.length > 0 && (
-                <details>
+                <details className="storage-queue-details">
                   <summary>任务详情</summary>
                   {list.queue.map((x: any) => (
                     <p key={x.queue_id}>
@@ -630,7 +706,7 @@ export default function Storage({
                 ? list?.archives?.map((x: any) => {
                     const p = { version_id: x.version_id };
                     return (
-                      <div className="box" key={x.version_id}>
+                      <div className="box storage-archive-card" key={x.version_id}>
                         <strong>
                           {x.file_name} · v{x.version_num}
                         </strong>
@@ -640,7 +716,7 @@ export default function Storage({
                           .join(" + ")}{" "}
                         · {x.verified ? "已校验" : "待校验"} ·{" "}
                         {x.local_released ? "仅云端" : "本地与云端"}
-                        <div className="row">
+                        <div className="row storage-archive-actions">
                           {x.remote_providers.map((k: string) => (
                             <span key={k}>
                               {action(
@@ -673,72 +749,136 @@ export default function Storage({
                       </div>
                     );
                   })
-                : list?.files?.map((x: any) => (
-                    <div className="box" key={x.file_path}>
-                      <button
-                        className="file-link"
-                        onClick={() =>
-                          task(async () => {
-                            R(
-                              (
-                                await call("list_file_versions", {
-                                  file_path: x.file_path,
-                                })
-                              ).versions,
-                            );
-                            P(x.file_path);
-                            D("");
-                          }, false)
-                        }
-                      >
-                        {x.file_name} · {x.version_count} 个版本
-                      </button>
-                      <p>{x.file_path}</p>
-                      {x.file_path === path &&
-                        rows.map((r: any, i: number) => {
-                          const p = { version_id: r.version_id };
-                          return (
-                            <div className="row" key={r.version_id}>
-                              <label>
-                                <input
-                                  type="radio"
-                                  name="baseline"
-                                  checked={left === r.version_id}
-                                  onChange={() => D(r.version_id)}
-                                />
-                                基准 v{r.version_num}
-                              </label>
-                              {time(r.captured_at)}
-                              {r.gap_detected ? " · 缺口" : ""}
-                              {action("预览", "preview_file_version", p)}
-                              {(left ? left !== r.version_id : rows[i + 1]) &&
-                                action("对比", "diff_file_versions", {
-                                  old_version_id:
-                                    left || rows[i + 1]?.version_id,
-                                  new_version_id: r.version_id,
-                                })}
-                              {action("另存副本", "restore_file_version", p)}
-                              {action("另存到…", "restore_file_version", {
-                                ...p,
-                                pick: true,
-                              })}
-                              {action("定位原件", "reveal", p)}
-                              {action(
-                                "覆盖",
-                                "restore_file_version",
-                                { ...p, mode: "overwrite" },
-                                "将先备份当前文件，确认覆盖原件？",
-                              )}
+                : (
+                    <div className="storage-history-grid">
+                      <div className="storage-history-list">
+                        <div className="storage-history-list-head">
+                          <strong>文档历史</strong>
+                          <span>{list?.files?.length || 0} 个文档</span>
+                        </div>
+                        <div className="storage-history-list-scroll">
+                          {list?.files?.map((x: any) => (
+                            <article
+                              className={`box storage-file-card ${x.file_path === path ? "is-selected" : ""}`}
+                              key={x.file_path}
+                            >
+                              <button
+                                className="file-link"
+                                onClick={() =>
+                                  task(async () => {
+                                    R(
+                                      (
+                                        await call("list_file_versions", {
+                                          file_path: x.file_path,
+                                        })
+                                      ).versions,
+                                    );
+                                    P(x.file_path);
+                                    D("");
+                                  }, false)
+                                }
+                              >
+                                <span className="storage-file-icon" aria-hidden="true">▤</span>
+                                <span className="storage-file-name">{x.file_name}</span>
+                                <span className="storage-file-version">v{x.version_count}</span>
+                              </button>
+                              <p>{x.file_path}</p>
+                              <div className="storage-file-badges">
+                                <span>本地热仓</span>
+                                {x.remote_providers?.length ? (
+                                  <span className="is-cloud">
+                                    {x.remote_providers.map((provider: string) => providers[provider] || provider).join(" + ")}
+                                  </span>
+                                ) : x.version_count > 1 ? (
+                                  <span className="is-cloud">历史快照</span>
+                                ) : null}
+                                {String(x.file_name).includes("微信") && <span className="is-wechat">微信文档</span>}
+                              </div>
+                            </article>
+                          ))}
+                        </div>
+                      </div>
+                      <section className="storage-paper" aria-label="文档预览与版本差异">
+                        <header className="storage-paper-head">
+                          <div className="storage-paper-title">
+                            <span className="storage-paper-kicker">DOCUMENT HISTORY</span>
+                            <h2>{path ? path.split(/[\\/]/).pop() : "选择一个文档"}</h2>
+                            <p>{path || "从左侧列表选择文档以查看版本时间轴"}</p>
+                          </div>
+                          <div className="storage-paper-segmented" role="tablist" aria-label="文档视图">
+                            <button className={!visual?.unified_diff ? "is-active" : ""} type="button">原版预览</button>
+                            <button className={visual?.unified_diff ? "is-active" : ""} type="button">版本差异</button>
+                            <button type="button">历史时间轴</button>
+                          </div>
+                        </header>
+                        <div className="storage-paper-body">
+                          {path ? (
+                            <>
+                              <div className="storage-paper-note">
+                                <span className="storage-note-mark">✦</span>
+                                <span>本地热仓 · {rows.length} 个可恢复版本</span>
+                              </div>
+                              <h3>版本变更与来源</h3>
+                              <p className="storage-paper-lead">保留原文版本和变更依据，让每一次判断都能回到来源。</p>
+                              <div className="storage-paper-rule" />
+                              <div className="storage-version-stack">
+                                {rows.length ? rows.map((r: any, i: number) => {
+                                  const p = { version_id: r.version_id };
+                                  return (
+                                    <article className={`storage-paper-version ${i === 0 ? "is-current" : ""}`} key={r.version_id}>
+                                      <div className="storage-paper-version-rail"><span>{String(r.version_num).padStart(2, "0")}</span></div>
+                                      <div className="storage-paper-version-main">
+                                        <div className="storage-paper-version-heading">
+                                          <strong>版本 v{r.version_num}</strong>
+                                          <time>{time(r.captured_at)}</time>
+                                        </div>
+                                        <p>{r.gap_detected ? "检测到版本缺口，请先校验仓库。" : "已保存于本地热仓，可安全预览或恢复。"}</p>
+                                        <div className="storage-paper-version-actions">
+                                          <label className="storage-check storage-baseline">
+                                            <input type="radio" name="baseline" checked={left === r.version_id} onChange={() => D(r.version_id)} />
+                                            基准
+                                          </label>
+                                          {action("预览", "preview_file_version", p)}
+                                          {(left ? left !== r.version_id : rows[i + 1]) && action("对比", "diff_file_versions", { old_version_id: left || rows[i + 1]?.version_id, new_version_id: r.version_id })}
+                                          {action("另存副本", "restore_file_version", p)}
+                                          {action("另存到…", "restore_file_version", { ...p, pick: true })}
+                                          {action("定位原件", "reveal", p)}
+                                          {action("覆盖", "restore_file_version", { ...p, mode: "overwrite" }, "将先备份当前文件，确认覆盖原件？")}
+                                        </div>
+                                      </div>
+                                    </article>
+                                  );
+                                }) : <p className="storage-paper-empty">选择左侧文档后，这里会显示它的版本时间轴。</p>}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="storage-paper-empty storage-paper-empty-large">
+                              <span className="storage-empty-icon">▤</span>
+                              <strong>选择一个文档开始查看</strong>
+                              <p>文档预览、版本差异和恢复操作会在这里呈现。</p>
                             </div>
-                          );
-                        })}
+                          )}
+                        </div>
+                        <footer className="storage-paper-footer">
+                          <span>版本时间轴</span>
+                          <div className="storage-timeline">
+                            {(rows.length ? rows.slice(0, 4) : []).map((r: any, i: number) => (
+                              <span className={`storage-timeline-node ${i === 0 ? "is-current" : ""}`} key={r.version_id}>
+                                <i />
+                                <b>v{r.version_num}</b>
+                                <em>{i === 0 ? "当前" : time(r.captured_at)}</em>
+                              </span>
+                            ))}
+                          </div>
+                        </footer>
+                      </section>
                     </div>
-                  ))}
+                  )}
               {list && !list.total && (
                 <p>暂无{cloud ? "归档" : "文件快照"}。</p>
               )}
               {list && list.total > 100 && (
-                <div className="row">
+                <div className="row storage-pagination">
                   <button
                     disabled={!offset}
                     onClick={() => task(() => load(offset - 100), false)}
@@ -753,7 +893,7 @@ export default function Storage({
             </>
           )}{" "}
           {preview && (
-            <div className="storage-preview box">
+            <div className="storage-preview box" role="dialog" aria-label="版本预览">
               <div className="row storage-tools">
                 <strong className="grow">
                   {visual?.filename || "版本详情"}{" "}
@@ -774,17 +914,17 @@ export default function Storage({
                         version_id: visual.version_id,
                         page: visual.page + 1,
                       })}
-                    <button onClick={() => setSplit(!split)}>
+                    <button className="storage-action" onClick={() => setSplit(!split)}>
                       {split ? "原版预览" : "纯文本"}
                     </button>
                   </>
                 )}
                 {visual?.unified_diff && (
-                  <button onClick={() => setSplit(!split)}>
+                  <button className="storage-action" onClick={() => setSplit(!split)}>
                     {split ? "合并" : "并排"}
                   </button>
                 )}
-                <button
+                <button className="storage-action storage-close"
                   onClick={() => {
                     V("");
                     setVisual(null);

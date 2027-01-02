@@ -1,94 +1,943 @@
-.pdm-activity .tabs {
-  margin: 18px 0;
-  flex-wrap: wrap;
+/* B+C gold fusion surface for process memory. Keep this page scoped so the
+   host settings shell can keep its own layout and interactions. */
+.pdm-activity {
+  --act-canvas: var(--bc-paper-soft, var(--back, #f8f9fb));
+  --act-paper: var(--bc-paper, var(--surface, #ffffff));
+  --act-glass: var(--bc-glass, rgba(255, 255, 255, 0.74));
+  --act-blur: var(--bc-glass-blur, saturate(180%) blur(22px));
+  --act-ink: var(--bc-ink, var(--ink, #1d1d1f));
+  --act-muted: var(--bc-muted, var(--muted, #6e6e73));
+  --act-line: var(--bc-line, rgba(15, 23, 42, 0.07));
+  --act-accent: var(--bc-accent, var(--accent, #0071e3));
+  --act-accent-soft: var(--bc-accent-soft, rgba(0, 113, 227, 0.1));
+  --act-shadow-glass: var(--bc-shadow-glass, 0 14px 38px -26px rgba(15, 23, 42, 0.24));
+  --act-shadow-paper: var(--bc-shadow-paper, 0 12px 28px -22px rgba(15, 23, 42, 0.22));
+  --act-ease: var(--bc-ease, cubic-bezier(0.22, 0.61, 0.36, 1));
+  --act-fade-bottom: var(--bc-fade-bottom, linear-gradient(to bottom, #000 calc(100% - 36px), transparent));
+  --act-gold: var(--bc-gold, #b38a49);
+  --act-gold-soft: var(--bc-gold-soft, #f7f1e6);
+  --act-panel: color-mix(in srgb, var(--act-canvas) 78%, var(--act-paper));
+  color: var(--act-ink);
+  min-width: 0;
+  padding-bottom: 28px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
+
+:root[data-mode="dark"] .pdm-activity {
+  --act-canvas: var(--bc-paper-soft, #151821);
+  --act-paper: var(--bc-paper, #20242e);
+  --act-glass: var(--bc-glass, rgba(31, 35, 45, 0.82));
+  --act-ink: var(--bc-ink, #f3f5f8);
+  --act-muted: var(--bc-muted, #aeb4c0);
+  --act-line: var(--bc-line, rgba(255, 255, 255, 0.11));
+  --act-accent: var(--bc-accent, var(--accent, #70a7ff));
+  --act-accent-soft: var(--bc-accent-soft, rgba(112, 167, 255, 0.16));
+  --act-shadow-glass: var(--bc-shadow-glass, 0 18px 38px -24px rgba(0, 0, 0, 0.5));
+  --act-shadow-paper: var(--bc-shadow-paper, 0 14px 30px -22px rgba(0, 0, 0, 0.46));
+  --act-gold: var(--bc-gold, #d3aa6b);
+  --act-gold-soft: var(--bc-gold-soft, rgba(211, 170, 107, 0.16));
+  --act-panel: color-mix(in srgb, var(--act-canvas) 82%, var(--act-paper));
+}
+
+.pdm-activity,
+.pdm-activity * {
+  box-sizing: border-box;
+}
+
+.pdm-activity button,
+.pdm-activity input,
+.pdm-activity select,
 .pdm-activity textarea {
-  display: block;
-  width: 100%;
-  padding: 12px;
-  border: 1px solid #afbdd066;
-  background: transparent;
-  color: inherit;
-  min-height: 85px;
-  resize: vertical;
   font: inherit;
+  color: var(--act-ink);
+}
+
+.pdm-activity button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  gap: 7px;
+  min-height: 30px;
+  border: 1px solid var(--act-line);
   border-radius: 10px;
-  margin-bottom: 12px;
+  padding: 0 11px;
+  color: var(--act-muted);
+  background: color-mix(in srgb, var(--act-paper) 82%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--act-paper) 92%, transparent);
+  transition: background 160ms var(--act-ease), border-color 160ms var(--act-ease), color 160ms var(--act-ease), transform 160ms var(--act-ease), box-shadow 160ms var(--act-ease);
 }
-.pdm-activity summary {
-  cursor: pointer;
-  overflow-wrap: anywhere;
+
+.pdm-activity button:hover:enabled {
+  color: var(--act-ink);
+  border-color: color-mix(in srgb, var(--act-accent) 24%, var(--act-line));
+  background: color-mix(in srgb, var(--act-accent-soft) 70%, var(--act-paper));
 }
-.pdm-activity .body {
-  white-space: pre-wrap;
-  max-height: 260px;
-  overflow: auto;
+
+.pdm-activity button:active:enabled {
+  transform: translateY(1px);
 }
-.pdm-activity label {
-  display: block;
-  margin: 12px 0;
+
+.pdm-activity button:focus-visible,
+.pdm-activity input:focus-visible,
+.pdm-activity select:focus-visible,
+.pdm-activity textarea:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--act-accent) 34%, transparent);
+  outline-offset: 2px;
 }
-.pdm-activity h2 {
-  margin: 20px 0 10px;
+
+.pdm-activity button:disabled {
+  cursor: default;
 }
-.pdm-activity .box > .primary {
-  margin-top: 20px;
+
+.pdm-activity svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  stroke-width: 1.8;
 }
-.pdm-activity .row {
-  flex-wrap: wrap;
+
+.pdm-activity .act-heading {
+  align-items: flex-end;
+  gap: 14px;
+  margin: 1px 0 13px;
 }
+
+.pdm-activity .act-heading-copy {
+  min-width: 0;
+}
+
+.pdm-activity .act-eyebrow {
+  margin: 0 0 5px;
+  color: var(--act-muted);
+  font-size: 9px;
+  font-weight: 680;
+  letter-spacing: 0.12em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.pdm-activity .act-heading h1 {
+  margin: 0;
+  color: var(--act-ink);
+  font-size: clamp(23px, 2.4vw, 30px);
+  font-weight: 680;
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+}
+
+.pdm-activity .act-collection-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  padding: 7px 10px;
+  color: var(--act-muted);
+  border: 1px solid var(--act-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--act-paper) 60%, transparent);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pdm-activity .act-collection-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--act-gold);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--act-gold) 16%, transparent);
+}
+
+.pdm-activity .act-pause {
+  min-height: 32px;
+  border-color: color-mix(in srgb, var(--act-gold) 28%, var(--act-line));
+  color: color-mix(in srgb, var(--act-gold) 76%, var(--act-ink));
+  background: color-mix(in srgb, var(--act-gold-soft) 64%, var(--act-paper));
+  box-shadow: none;
+}
+
+.pdm-activity .act-toolbar {
+  min-height: 52px;
+  gap: 11px;
+  margin: 0 0 15px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--act-paper) 76%, var(--act-line));
+  border-radius: 16px;
+  background: var(--act-glass);
+  box-shadow: var(--act-shadow-glass), inset 0 0 0 1px color-mix(in srgb, var(--act-paper) 38%, transparent);
+  -webkit-backdrop-filter: var(--act-blur);
+  backdrop-filter: var(--act-blur);
+}
+
+.pdm-activity .act-tab {
+  min-height: 31px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--act-muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.pdm-activity .act-tab svg {
+  width: 15px;
+  height: 15px;
+}
+
+.pdm-activity .act-tab.active {
+  color: var(--act-ink);
+  background: var(--act-paper);
+  box-shadow: 0 4px 11px -8px rgba(15, 23, 42, 0.34), inset 0 0 0 1px var(--act-line);
+  font-weight: 680;
+}
+
+.pdm-activity .act-select,
+.pdm-activity .act-search-input,
+.pdm-activity .act-date-input,
+.pdm-activity .act-note-title,
+.pdm-activity .note-title,
+.pdm-activity .act-field-label input,
+.pdm-activity .act-mode-select,
+.pdm-activity .act-app-picker > input {
+  min-height: 33px;
+  border: 1px solid var(--act-line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--act-paper) 84%, transparent);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--act-ink) 3%, transparent);
+}
+
+.pdm-activity .act-select,
+.pdm-activity .act-date-input {
+  padding: 0 10px;
+  color: var(--act-muted);
+  font-size: 11px;
+}
+
+.pdm-activity .act-range-select {
+  min-width: 104px;
+  margin-left: auto;
+}
+
+.pdm-activity .act-button {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.pdm-activity .act-refresh {
+  min-width: 66px;
+}
+
+.pdm-activity .act-live-message {
+  margin: 0 0 11px;
+  padding: 8px 12px;
+  color: var(--act-muted);
+  border: 1px solid var(--act-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--act-paper) 72%, transparent);
+  font-size: 11px;
+}
+
+.pdm-activity .box {
+  margin: 0;
+  border: 0;
+  border-radius: 18px;
+  background: var(--act-paper);
+  box-shadow: var(--act-shadow-paper), inset 0 0 0 1px color-mix(in srgb, var(--act-ink) 3.5%, transparent);
+}
+
+.pdm-activity .act-note-card {
+  padding: 18px 20px 14px;
+  margin-bottom: 13px;
+}
+
 .pdm-activity .note-title {
   display: block;
   width: 100%;
-  margin-bottom: 10px;
+  min-height: 37px;
+  margin: 0 0 9px;
+  padding: 0 11px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--act-canvas) 74%, var(--act-paper));
+  color: var(--act-ink);
+  font-size: 14px;
+  font-weight: 620;
 }
+
+.pdm-activity textarea {
+  display: block;
+  width: 100%;
+  min-height: 102px;
+  margin: 0 0 11px;
+  padding: 12px;
+  resize: vertical;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--act-canvas) 74%, var(--act-paper));
+  color: var(--act-ink);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.pdm-activity .act-note-footer {
+  gap: 8px;
+}
+
+.pdm-activity .act-note-footer input {
+  min-height: 34px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--act-canvas) 74%, var(--act-paper));
+  padding: 0 11px;
+}
+
+.pdm-activity .act-note-card > p {
+  margin: 9px 1px 0;
+  color: var(--act-muted);
+  font-size: 10px;
+}
+
+.pdm-activity .act-save-button,
+.pdm-activity .act-settings-save {
+  color: #fff;
+  border-color: color-mix(in srgb, var(--act-accent) 82%, #000 8%);
+  background: var(--act-accent);
+  box-shadow: 0 7px 17px -12px color-mix(in srgb, var(--act-accent) 68%, transparent);
+}
+
+.pdm-activity .act-save-button:hover:enabled,
+.pdm-activity .act-settings-save:hover:enabled {
+  color: #fff;
+  background: color-mix(in srgb, var(--act-accent) 88%, #000 12%);
+}
+
+.pdm-activity .act-filterbar,
+.pdm-activity .act-flow-toolbar {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.pdm-activity .act-filterbar .act-search-input {
+  min-width: 160px;
+  flex: 1 1 260px;
+  padding: 0 12px;
+}
+
+.pdm-activity .act-kind-select {
+  min-width: 112px;
+}
+
+.pdm-activity .act-clear-button,
+.pdm-activity .act-danger-button {
+  color: color-mix(in srgb, #b35f55 78%, var(--act-ink));
+  border-color: color-mix(in srgb, #b35f55 18%, var(--act-line));
+  background: color-mix(in srgb, #b35f55 5%, var(--act-paper));
+}
+
+.pdm-activity .act-confirm-card {
+  margin: 0 0 13px;
+  padding: 14px 17px;
+  border: 1px solid color-mix(in srgb, #b35f55 17%, var(--act-line));
+  background: color-mix(in srgb, #b35f55 4%, var(--act-paper));
+}
+
+.pdm-activity .act-confirm-card p {
+  margin: 0 0 10px;
+  color: var(--act-muted);
+  font-size: 11px;
+}
+
+.pdm-activity .act-confirm-actions {
+  gap: 7px;
+  justify-content: flex-end;
+}
+
+.pdm-activity .act-count,
+.pdm-activity .act-flow-hint {
+  margin: 9px 0 10px 4px;
+  color: var(--act-muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.pdm-activity .act-record-stream,
+.pdm-activity .act-flow-list,
+.pdm-activity .act-detail-stream {
+  position: relative;
+  overflow: hidden;
+  padding: 3px 6px 30px 27px;
+  -webkit-mask-image: var(--act-fade-bottom);
+  mask-image: var(--act-fade-bottom);
+}
+
+.pdm-activity .act-record-stream::before,
+.pdm-activity .act-flow-list::before,
+.pdm-activity .act-detail-stream::before {
+  position: absolute;
+  top: 16px;
+  bottom: 39px;
+  left: 11px;
+  width: 1px;
+  content: "";
+  background: color-mix(in srgb, var(--act-muted) 27%, transparent);
+}
+
+.pdm-activity .act-event-card,
+.pdm-activity .act-session,
+.pdm-activity .act-flow-event {
+  position: relative;
+  border: 1px solid color-mix(in srgb, var(--act-ink) 5%, transparent);
+  background: color-mix(in srgb, var(--act-paper) 96%, transparent);
+  box-shadow: var(--act-shadow-paper), inset 0 1px 0 color-mix(in srgb, var(--act-paper) 96%, transparent);
+}
+
+.pdm-activity .act-event-card::before,
+.pdm-activity .act-session::before,
+.pdm-activity .act-flow-event::before {
+  position: absolute;
+  top: 22px;
+  left: -23px;
+  width: 8px;
+  height: 8px;
+  content: "";
+  border: 1.5px solid var(--act-muted);
+  border-radius: 50%;
+  background: var(--act-paper);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--act-paper) 78%, transparent);
+}
+
+.pdm-activity .act-event-card:first-child::before,
+.pdm-activity .act-session.active::before {
+  border-color: var(--act-gold);
+  background: var(--act-gold-soft);
+}
+
+.pdm-activity .act-event-card {
+  margin: 0 0 10px;
+  padding: 14px 15px;
+}
+
+.pdm-activity .act-event-head {
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.pdm-activity .act-event-meta {
+  min-width: 0;
+}
+
+.pdm-activity .act-event-meta strong {
+  display: block;
+  overflow: hidden;
+  color: var(--act-ink);
+  font-size: 12px;
+  font-weight: 680;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdm-activity .act-event-meta p,
+.pdm-activity .act-flow-event > p {
+  margin: 4px 0 0;
+  color: var(--act-muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.pdm-activity .act-event-details {
+  margin-top: 9px;
+  border-top: 1px solid var(--act-line);
+  padding-top: 9px;
+}
+
+.pdm-activity .act-event-details summary {
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  color: var(--act-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.pdm-activity .act-event-details .body {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--act-canvas) 80%, var(--act-paper));
+  color: var(--act-ink);
+  font-size: 11px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.pdm-activity .act-event-details > p:last-child {
+  margin: 7px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--act-muted);
+  font-size: 10px;
+}
+
+.pdm-activity .act-pagination {
+  justify-content: flex-end;
+  gap: 7px;
+  margin: 3px 4px 0;
+}
+
+.pdm-activity .act-flow-toolbar {
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.pdm-activity .act-flow-toolbar > .act-date-input {
+  width: 140px;
+}
+
 .pdm-activity .act-split {
   display: grid;
-  grid-template-columns: minmax(210px, 35%) minmax(0, 1fr);
-  gap: 18px;
+  grid-template-columns: minmax(240px, 35%) minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  margin-top: 14px;
 }
-.pdm-activity .act-split > div {
-  overflow: auto;
-  max-height: 60vh;
-  padding: 0 6px;
+
+.pdm-activity .act-flow-list-pane,
+.pdm-activity .act-flow-detail-pane {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 13px 12px 0;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--act-panel) 82%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--act-paper) 62%, var(--act-line));
 }
-.pdm-activity .act-split .box {
-  padding: 14px;
+
+.pdm-activity .act-section-head {
+  gap: 8px;
+  min-height: 31px;
+  margin-bottom: 4px;
 }
-.pdm-activity .act-session {
-  margin: 10px 0;
-  display: grid;
-  justify-content: stretch;
-  gap: 3px;
-  white-space: normal;
-  text-align: left;
-  overflow-wrap: anywhere;
-  width: 100%;
-}
-.pdm-activity .act-session span {
+
+.pdm-activity .act-section-head > strong {
+  color: var(--act-ink);
   font-size: 12px;
-  opacity: 0.8;
+  font-weight: 680;
 }
+
+.pdm-activity .act-sort-button {
+  min-height: 27px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 10px;
+}
+
+.pdm-activity .act-flow-list,
+.pdm-activity .act-detail-stream {
+  max-height: 57vh;
+  padding-left: 25px;
+  padding-right: 4px;
+}
+
+.pdm-activity .act-flow-list::before,
+.pdm-activity .act-detail-stream::before {
+  left: 9px;
+  top: 20px;
+}
+
+.pdm-activity .act-session {
+  width: 100%;
+  min-height: 78px;
+  display: inline-flex;
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 9px;
+  padding: 11px 12px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.pdm-activity .act-session::before,
+.pdm-activity .act-flow-event::before {
+  top: 19px;
+  left: -21px;
+}
+
+.pdm-activity .act-session span {
+  color: var(--act-muted);
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.pdm-activity .act-session strong {
+  color: var(--act-ink);
+  font-size: 11px;
+  font-weight: 680;
+  line-height: 1.4;
+}
+
 .pdm-activity .act-session.active {
-  border-color: #699bf6;
-  background: #6294ff20;
+  border-color: color-mix(in srgb, var(--act-gold) 35%, var(--act-line));
+  background: color-mix(in srgb, var(--act-gold-soft) 47%, var(--act-paper));
+  box-shadow: 0 12px 25px -20px color-mix(in srgb, var(--act-gold) 62%, transparent), inset 3px 0 0 var(--act-gold);
 }
-.pdm-activity .act-apps {
-  overflow: auto;
-  max-height: 230px;
-  margin: 12px 0;
+
+.pdm-activity .act-flow-range {
+  margin: 0 0 5px;
+  color: var(--act-muted);
+  font-size: 10px;
 }
-.pdm-activity .act-apps label {
-  margin: 6px;
+
+.pdm-activity .act-detail-stream {
+  padding-top: 3px;
 }
-.pdm-activity label > input[type="file"] {
+
+.pdm-activity .act-flow-event {
+  margin: 0 0 10px;
+  padding: 12px 14px;
+}
+
+.pdm-activity .act-flow-event > strong {
+  display: block;
+  margin-top: 5px;
+  color: var(--act-ink);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pdm-activity .act-flow-event > p:nth-of-type(2) {
+  margin-top: 6px;
+  color: var(--act-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.pdm-activity .act-flow-event-actions {
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.pdm-activity .act-settings {
+  display: grid;
+  gap: 14px;
+}
+
+.pdm-activity .act-setting-section {
+  min-width: 0;
+  padding: 20px 21px;
+  border-radius: 18px;
+  background: var(--act-paper);
+  box-shadow: var(--act-shadow-paper), inset 0 0 0 1px color-mix(in srgb, var(--act-ink) 3.5%, transparent);
+}
+
+.pdm-activity .act-setting-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+
+.pdm-activity .act-setting-heading h2 {
+  margin: 0;
+  color: var(--act-ink);
+  font-size: 16px;
+  font-weight: 680;
+  letter-spacing: -0.025em;
+}
+
+.pdm-activity .act-setting-note {
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: var(--act-gold-soft);
+  color: color-mix(in srgb, var(--act-gold) 76%, var(--act-ink));
+  font-size: 9px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pdm-activity .act-setting-section > p {
+  margin: 7px 0 11px;
+  color: var(--act-muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.pdm-activity .act-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 13px;
+}
+
+.pdm-activity .act-toggle-row,
+.pdm-activity .act-check-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  color: var(--act-ink);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.pdm-activity .act-toggle-row {
+  min-height: 42px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--act-canvas) 78%, var(--act-paper));
+}
+
+.pdm-activity .act-toggle-row input,
+.pdm-activity .act-check-label input,
+.pdm-activity .act-profile-list input {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  margin: 0;
+  accent-color: var(--act-accent);
+}
+
+.pdm-activity .act-toggle-row span {
+  min-width: 0;
+}
+
+.pdm-activity .act-help-details {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--act-canvas) 78%, var(--act-paper));
+}
+
+.pdm-activity .act-help-details summary {
+  cursor: pointer;
+  color: var(--act-ink);
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.pdm-activity .act-help-details ol {
+  margin: 9px 0 1px 19px;
+  padding: 0;
+  color: var(--act-muted);
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+.pdm-activity .act-mode-select {
+  width: min(100%, 330px);
+  margin: 6px 0 12px;
+  padding: 0 10px;
+}
+
+.pdm-activity .act-app-actions {
+  gap: 8px;
+  margin-bottom: 11px;
+}
+
+.pdm-activity .act-file-label,
+.pdm-activity .act-field-label {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  color: var(--act-muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.pdm-activity .act-file-label {
+  min-width: 190px;
+  padding: 0 2px;
+}
+
+.pdm-activity .act-file-label input[type="file"] {
   max-width: 270px;
+  min-height: 29px;
+  padding: 4px 7px;
+  border: 1px solid var(--act-line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--act-canvas) 78%, var(--act-paper));
+  color: var(--act-muted);
+  font-size: 10px;
 }
-@media (max-width: 910px) {
+
+.pdm-activity .act-app-picker {
+  margin: 4px 0 14px;
+  padding: 11px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--act-canvas) 78%, var(--act-paper));
+}
+
+.pdm-activity .act-app-picker > input {
+  width: min(100%, 340px);
+  padding: 0 10px;
+}
+
+.pdm-activity .act-apps {
+  max-height: 230px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding-right: 3px;
+}
+
+.pdm-activity .act-app-row {
+  min-height: 36px;
+  gap: 12px;
+  padding: 5px 3px;
+  border-bottom: 1px solid var(--act-line);
+}
+
+.pdm-activity .act-app-row:last-child {
+  border-bottom: 0;
+}
+
+.pdm-activity .act-app-row > .grow {
+  overflow: hidden;
+  color: var(--act-ink);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdm-activity .act-list-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.pdm-activity .act-field-label input {
+  width: 100%;
+  margin: 0;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.pdm-activity .act-profile-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 2px;
+}
+
+.pdm-activity .act-profile-list .act-toggle-row {
+  min-height: 34px;
+  padding: 7px 10px;
+}
+
+.pdm-activity .act-settings-save {
+  justify-self: start;
+  min-height: 36px;
+  padding: 0 15px;
+}
+
+@media (max-width: 920px) {
+  .pdm-activity .act-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .pdm-activity .act-toolbar > .grow {
+    display: none;
+  }
+
+  .pdm-activity .act-range-select {
+    margin-left: auto;
+  }
+
   .pdm-activity .act-split {
     grid-template-columns: 1fr;
   }
-  .pdm-activity .act-split > div:first-child {
-    max-height: 220px;
+
+  .pdm-activity .act-flow-list {
+    max-height: 280px;
+  }
+
+  .pdm-activity .act-flow-detail-pane {
+    min-height: 360px;
+  }
+}
+
+@media (max-width: 680px) {
+  .pdm-activity .act-heading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .pdm-activity .act-collection-state {
+    margin-left: 0;
+  }
+
+  .pdm-activity .act-pause {
+    margin-left: auto;
+  }
+
+  .pdm-activity .act-toolbar {
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .pdm-activity .act-tab {
+    flex: 1 1 auto;
+    padding: 0 9px;
+  }
+
+  .pdm-activity .act-range-select {
+    flex: 1 1 130px;
+    margin-left: 0;
+  }
+
+  .pdm-activity .act-refresh {
+    flex: 0 0 auto;
+  }
+
+  .pdm-activity .act-note-card,
+  .pdm-activity .act-setting-section {
+    padding: 16px 14px;
+  }
+
+  .pdm-activity .act-note-footer input {
+    flex: 1 1 100%;
+  }
+
+  .pdm-activity .act-note-footer .act-save-button {
+    width: 100%;
+  }
+
+  .pdm-activity .act-toggle-grid,
+  .pdm-activity .act-list-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .pdm-activity .act-flow-toolbar > .act-select,
+  .pdm-activity .act-flow-toolbar > .act-date-input {
+    flex: 1 1 140px;
+    width: auto;
+  }
+
+  .pdm-activity .act-flow-toolbar > .act-button {
+    flex: 1 1 100%;
+  }
+
+  .pdm-activity .act-event-head {
+    align-items: stretch;
+  }
+
+  .pdm-activity .act-event-head > .act-button {
+    min-width: 36px;
+    padding: 0 8px;
+  }
+
+  .pdm-activity .act-event-meta strong {
+    white-space: normal;
   }
 }

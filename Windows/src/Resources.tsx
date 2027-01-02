@@ -40,7 +40,8 @@ export function Resources({ cost }: { cost?: number }) {
   const price = cost == null ? "--" : "¥" + Number(cost).toFixed(2);
   return (
     <output
-      className="meter"
+      className="meter resource-pill"
+      aria-label={`资源状态 CPU ${cpu}，内存 ${size(data?.memory)}，磁盘 ${size(data?.disk)}，本月 ${price}`}
       title={
         "桌面主进程 CPU " +
         cpu +
@@ -52,8 +53,13 @@ export function Resources({ cost }: { cost?: number }) {
         price
       }
     >
-      CPU {cpu} · 内存 {size(data?.memory)}
-      <span> · 磁盘 {size(data?.disk)}</span> · 本月 {price}
+      <span className="resource-bars" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      <span>CPU {cpu} · 内存 {size(data?.memory)}</span>
+      <span className="resource-secondary">· 磁盘 {size(data?.disk)} · 本月 {price}</span>
     </output>
   );
 }
