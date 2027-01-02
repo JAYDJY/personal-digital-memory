@@ -153,15 +153,15 @@ public final class MCPSettingsView: NSView {
         projTitle.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
 
         let selectAllBtn = NSButton(title: "全选", target: self, action: #selector(handleSelectAllProjects))
-        selectAllBtn.bezelStyle = .rounded
+        stylePillButton(selectAllBtn)
         selectAllBtn.controlSize = .small
 
         let clearAllBtn = NSButton(title: "清空", target: self, action: #selector(handleClearAllProjects))
-        clearAllBtn.bezelStyle = .rounded
+        stylePillButton(clearAllBtn)
         clearAllBtn.controlSize = .small
 
         let refreshBtn = NSButton(title: "刷新项目", target: self, action: #selector(handleRefreshProjects))
-        refreshBtn.bezelStyle = .rounded
+        stylePillButton(refreshBtn)
         refreshBtn.controlSize = .small
 
         let projSpacer = NSView()
@@ -228,7 +228,7 @@ public final class MCPSettingsView: NSView {
         startCommandField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         startCommandField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        copyCommandButton.bezelStyle = .rounded
+        stylePillButton(copyCommandButton)
         copyCommandButton.controlSize = .small
         copyCommandButton.target = self
         copyCommandButton.action = #selector(handleCopyStartCommand)
@@ -257,7 +257,7 @@ public final class MCPSettingsView: NSView {
         copyRow.alignment = .centerY
         copyRow.spacing = 8
 
-        copyJsonButton.bezelStyle = .rounded
+        stylePillButton(copyJsonButton, emphasis: true)
         copyJsonButton.contentTintColor = .controlAccentColor
         copyJsonButton.target = self
         copyJsonButton.action = #selector(handleCopyJsonSnippet)
@@ -416,11 +416,18 @@ public final class MCPSettingsView: NSView {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
-        box.borderWidth = 1
-        box.borderColor = NSColor.separatorColor
+        box.borderWidth = 0.5
+        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
         box.fillColor = fillColor
-        box.contentViewMargins = NSSize(width: 12, height: 10)
+        box.contentViewMargins = NSSize(width: 16, height: 14)
         return box
+    }
+
+    private func stylePillButton(_ button: NSButton, emphasis: Bool = false) {
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        button.contentTintColor = emphasis ? NSColor.systemOrange : NSColor.labelColor
     }
 
     private func embed(_ child: NSView, in box: NSBox) {

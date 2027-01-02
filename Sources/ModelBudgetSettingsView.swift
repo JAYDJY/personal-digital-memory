@@ -176,7 +176,7 @@ public final class ModelBudgetSettingsView: NSView {
 
         ollamaKeepAlivePopup.addItems(withTitles: keepAliveLabels)
 
-        testOllamaButton.bezelStyle = .rounded
+        stylePillButton(testOllamaButton)
         testOllamaButton.target = self
         testOllamaButton.action = #selector(handleTestOllama)
 
@@ -236,7 +236,7 @@ public final class ModelBudgetSettingsView: NSView {
         cloudModelPicker.onRefreshRequested = { [weak self] completion in
             self?.fetchCloudModelsForPicker(completion: completion)
         }
-        fetchCloudModelsButton.bezelStyle = .rounded
+        stylePillButton(fetchCloudModelsButton)
         fetchCloudModelsButton.controlSize = .small
         fetchCloudModelsButton.target = self
         fetchCloudModelsButton.action = #selector(handleFetchCloudModelsClicked)
@@ -244,17 +244,17 @@ public final class ModelBudgetSettingsView: NSView {
         cloudBaseUrlField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         cloudApiKeyField.placeholderString = "输入 API Key（按服务商保存在本机凭据文件）"
 
-        saveKeyButton.bezelStyle = .rounded
+        stylePillButton(saveKeyButton)
         saveKeyButton.controlSize = .small
         saveKeyButton.target = self
         saveKeyButton.action = #selector(handleSaveApiKey)
 
-        testCloudButton.bezelStyle = .rounded
+        stylePillButton(testCloudButton)
         testCloudButton.controlSize = .small
         testCloudButton.target = self
         testCloudButton.action = #selector(handleTestCloud)
 
-        clearKeyButton.bezelStyle = .rounded
+        stylePillButton(clearKeyButton)
         clearKeyButton.controlSize = .small
         clearKeyButton.target = self
         clearKeyButton.action = #selector(handleClearApiKey)
@@ -319,16 +319,16 @@ public final class ModelBudgetSettingsView: NSView {
         actionRow.alignment = .centerY
         actionRow.spacing = 8
 
-        saveAllButton.bezelStyle = .rounded
+        stylePillButton(saveAllButton, emphasis: true)
         saveAllButton.contentTintColor = .controlAccentColor
         saveAllButton.target = self
         saveAllButton.action = #selector(handleSaveAllConfig)
 
-        simulateOverBudgetButton.bezelStyle = .rounded
+        stylePillButton(simulateOverBudgetButton)
         simulateOverBudgetButton.target = self
         simulateOverBudgetButton.action = #selector(handleSimulateOverBudget)
 
-        resetUsageButton.bezelStyle = .rounded
+        stylePillButton(resetUsageButton)
         resetUsageButton.target = self
         resetUsageButton.action = #selector(handleResetUsage)
 
@@ -766,18 +766,25 @@ public final class ModelBudgetSettingsView: NSView {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
-        box.borderWidth = 1
-        box.borderColor = NSColor.separatorColor
+        box.borderWidth = 0.5
+        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
         box.fillColor = fillColor
-        box.contentViewMargins = NSSize(width: 12, height: 10)
+        box.contentViewMargins = NSSize(width: 16, height: 14)
         return box
+    }
+
+    private func stylePillButton(_ button: NSButton, emphasis: Bool = false) {
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        button.contentTintColor = emphasis ? NSColor.systemOrange : NSColor.labelColor
     }
 
     private func makeSectionStack(title: String, subtitle: String) -> NSStackView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
+        stack.spacing = 10
 
         let header = NSStackView()
         header.orientation = .horizontal
@@ -785,7 +792,7 @@ public final class ModelBudgetSettingsView: NSView {
         header.spacing = 8
 
         let t = NSTextField(labelWithString: title)
-        t.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        t.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
         let s = NSTextField(labelWithString: subtitle)
         s.font = NSFont.systemFont(ofSize: 11)
         s.textColor = .secondaryLabelColor

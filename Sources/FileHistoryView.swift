@@ -49,6 +49,9 @@ public final class FileHistoryView: NSView {
     private let topCardBox = NSBox()
     private let repoStatusBadge = NSTextField(labelWithString: "")
     private let trackedSummaryLabel = NSTextField(labelWithString: "")
+    private let watchStatusDot = NSTextField(labelWithString: "●")
+    private let fileSearchField = NSSearchField()
+    private var activeFileSearchQuery: String = ""
     private let scanNowButton = NSButton(title: "立即扫描捕获新版本", target: nil, action: nil)
     private let refreshButton = NSButton(title: "刷新", target: nil, action: nil)
 
@@ -389,13 +392,13 @@ public final class FileHistoryView: NSView {
     }
 
     private func setupTopCard() {
-        configureCardBox(topCardBox, fillColor: NSColor.controlBackgroundColor)
-        topCardBox.contentViewMargins = NSSize(width: 12, height: 8)
+        configureCardBox(topCardBox, fillColor: NSColor.windowBackgroundColor.withAlphaComponent(0.72))
+        topCardBox.contentViewMargins = NSSize(width: 12, height: 9)
 
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 6
+        stack.spacing = 7
         stack.translatesAutoresizingMaskIntoConstraints = false
         embedView(stack, in: topCardBox)
 
@@ -408,10 +411,15 @@ public final class FileHistoryView: NSView {
         repoStatusBadge.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         repoStatusBadge.alignment = .center
         repoStatusBadge.wantsLayer = true
-        repoStatusBadge.layer?.cornerRadius = 5
+        repoStatusBadge.layer?.cornerRadius = 9
         repoStatusBadge.layer?.masksToBounds = true
         repoStatusBadge.setContentHuggingPriority(.required, for: .horizontal)
         repoStatusBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        watchStatusDot.font = NSFont.systemFont(ofSize: 12, weight: .bold)
+        watchStatusDot.alignment = .center
+        watchStatusDot.setContentHuggingPriority(.required, for: .horizontal)
+        watchStatusDot.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         trackedSummaryLabel.font = NSFont.systemFont(ofSize: 12)
         trackedSummaryLabel.textColor = .secondaryLabelColor
@@ -423,18 +431,24 @@ public final class FileHistoryView: NSView {
         scanNowButton.bezelStyle = .rounded
         scanNowButton.controlSize = .small
         scanNowButton.contentTintColor = .controlAccentColor
+        scanNowButton.bezelColor = NSColor.controlAccentColor.withAlphaComponent(0.10)
         scanNowButton.target = self
         scanNowButton.action = #selector(handleScanNowClicked)
         scanNowButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         refreshButton.bezelStyle = .rounded
         refreshButton.controlSize = .small
+        refreshButton.contentTintColor = .secondaryLabelColor
+        refreshButton.bezelColor = NSColor.controlBackgroundColor.withAlphaComponent(0.72)
         refreshButton.target = self
         refreshButton.action = #selector(handleRefreshClicked)
         refreshButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         row1.addArrangedSubview(repoStatusBadge)
+        row1.addArrangedSubview(watchStatusDot)
+        row1.addArrangedSubview(filesFilterPopup)
         row1.addArrangedSubview(trackedSummaryLabel)
+        row1.addArrangedSubview(fileSearchField)
         row1.addArrangedSubview(scanNowButton)
         row1.addArrangedSubview(refreshButton)
 
@@ -489,6 +503,17 @@ public final class FileHistoryView: NSView {
         row2.addArrangedSubview(addExcludeDirButton)
         row2.addArrangedSubview(excludeCountLabel)
         row2.addArrangedSubview(pruneUntrackedButton)
+
+        // 轻量搜索胶囊与目录范围、文档筛选保持在同一组工具栏语境中。
+        fileSearchField.controlSize = .small
+        fileSearchField.placeholderString = "搜索文件历史"
+        fileSearchField.font = NSFont.systemFont(ofSize: 11)
+        fileSearchField.target = self
+        fileSearchField.action = #selector(handleFileSearchChanged)
+        fileSearchField.sendsSearchStringImmediately = true
+        fileSearchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        fileSearchField.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
+        fileSearchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
 
         // M7-2 一键快捷勾选与防臃肿过滤行
         let rowQuick = NSStackView()
@@ -588,7 +613,7 @@ public final class FileHistoryView: NSView {
     }
 
     private func setupLeftFilesPane() {
-        configureCardBox(leftPaneBox, fillColor: NSColor.windowBackgroundColor)
+        configureCardBox(leftPaneBox, fillColor: NSColor.controlBackgroundColor)
         leftPaneBox.contentViewMargins = NSSize(width: 10, height: 8)
 
         let container = NSView()
@@ -620,12 +645,12 @@ public final class FileHistoryView: NSView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        header.addArrangedSubview(filesFilterPopup)
         header.addArrangedSubview(spacer)
         header.addArrangedSubview(filesCountLabel)
 
         filesScrollView.hasVerticalScroller = true
-        filesScrollView.borderType = .bezelBorder
+        filesScrollView.borderType = .noBorder
+        filesScrollView.drawsBackground = false
         filesScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = FileHistoryFlippedView()
@@ -698,7 +723,7 @@ public final class FileHistoryView: NSView {
     }
 
     private func setupRightTimelinePane() {
-        configureCardBox(timelinePaneBox, fillColor: NSColor.windowBackgroundColor)
+        configureCardBox(timelinePaneBox, fillColor: NSColor.controlBackgroundColor)
         timelinePaneBox.contentViewMargins = NSSize(width: 10, height: 8)
 
         let container = NSView()
@@ -739,7 +764,8 @@ public final class FileHistoryView: NSView {
         header.addArrangedSubview(compareButton)
 
         versionsScrollView.hasVerticalScroller = true
-        versionsScrollView.borderType = .bezelBorder
+        versionsScrollView.borderType = .noBorder
+        versionsScrollView.drawsBackground = false
         versionsScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = FileHistoryFlippedView()
@@ -812,7 +838,7 @@ public final class FileHistoryView: NSView {
     }
 
     private func setupRightDetailPane() {
-        configureCardBox(detailPaneBox, fillColor: NSColor.controlBackgroundColor)
+        configureCardBox(detailPaneBox, fillColor: NSColor.textBackgroundColor)
         detailPaneBox.contentViewMargins = NSSize(width: 10, height: 8)
 
         let container = NSView()
@@ -862,7 +888,16 @@ public final class FileHistoryView: NSView {
 
         detailScrollView.documentView = detailTextView
         detailScrollView.hasVerticalScroller = true
-        detailScrollView.borderType = .bezelBorder
+        detailScrollView.borderType = .noBorder
+        detailScrollView.drawsBackground = false
+        detailScrollView.wantsLayer = true
+        detailScrollView.layer?.cornerRadius = 14
+        detailScrollView.layer?.borderWidth = 1
+        detailScrollView.layer?.borderColor = PDMDesign.line.withAlphaComponent(0.45).cgColor
+        detailScrollView.layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
+        detailScrollView.layer?.shadowOpacity = 1
+        detailScrollView.layer?.shadowRadius = 10
+        detailScrollView.layer?.shadowOffset = NSSize(width: 0, height: -2)
         detailScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         // 底部安全恢复操作栏
@@ -943,11 +978,15 @@ public final class FileHistoryView: NSView {
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 1
-        box.borderColor = NSColor.separatorColor
+        box.borderColor = PDMDesign.line.withAlphaComponent(0.48)
         box.fillColor = fillColor
         box.translatesAutoresizingMaskIntoConstraints = false
         box.wantsLayer = true
-        box.layer?.masksToBounds = true
+        box.layer?.masksToBounds = false
+        box.layer?.shadowColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        box.layer?.shadowOpacity = 1
+        box.layer?.shadowRadius = 8
+        box.layer?.shadowOffset = NSSize(width: 0, height: -2)
     }
 
     private func embedView(_ child: NSView, in box: NSBox) {
@@ -986,12 +1025,19 @@ public final class FileHistoryView: NSView {
         repoStatusBadge.textColor = isRestic ? .systemGreen : .systemBlue
         repoStatusBadge.toolTip = repoStatus.repoPath.isEmpty ? badgeText : "版本库路径：\(repoStatus.repoPath)"
 
+        watchStatusDot.stringValue = "●"
+        watchStatusDot.textColor = fsEventStream == nil
+            ? NSColor.tertiaryLabelColor
+            : NSColor.systemGreen.withAlphaComponent(0.82)
+        watchStatusDot.toolTip = fsEventStream == nil ? "实时监听未启用" : "实时监听已启用"
+
         let trackedCount = max(repoStatus.trackedFiles, filesTotal, files.count)
         let versionCount = repoStatus.totalVersions
         let watchTag = fsEventStream == nil ? "（未授权监听目录）" : "（FSEvents 递归监听中 · \(watchConfig.watchDirs.count) 个根目录）"
         let summary = "已追踪 \(trackedCount) 个文件 · 共 \(versionCount) 个历史快照\(watchTag)"
         trackedSummaryLabel.stringValue = summary
         trackedSummaryLabel.toolTip = summary
+        fileSearchField.stringValue = activeFileSearchQuery
 
         // 同步 M7-2 一键勾选与过滤状态
         let desktopPath = Self.standardDesktopPath()
@@ -1048,16 +1094,25 @@ public final class FileHistoryView: NSView {
 
     private func renderFileList() {
         clearStack(filesListStack)
-        let total = max(filesTotal, files.count)
-        filesCountLabel.stringValue = "\(total) 个"
+        let query = activeFileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let visibleFiles = query.isEmpty ? files : files.filter { file in
+            file.fileName.lowercased().contains(query)
+                || file.filePath.lowercased().contains(query)
+                || file.project.lowercased().contains(query)
+        }
+        let total = query.isEmpty ? max(filesTotal, files.count) : visibleFiles.count
+        filesCountLabel.stringValue = query.isEmpty ? "\(total) 个" : "\(total) 个匹配"
         let totalPages = max(1, (total + pageSize - 1) / pageSize)
         let curPage = min(totalPages, (filesOffset / pageSize) + 1)
         filesPageLabel.stringValue = "第 \(curPage)/\(totalPages) 页"
         filesPrevButton.isEnabled = (filesOffset > 0)
-        filesNextButton.isEnabled = (filesOffset + files.count < total)
+        filesNextButton.isEnabled = query.isEmpty && (filesOffset + files.count < total)
 
-        if files.isEmpty {
+        if visibleFiles.isEmpty {
             let empty = NSTextField(wrappingLabelWithString: "暂无已追踪文件。\n请在上方添加授权监听目录，然后点击「立即扫描捕获新版本」。")
+            if !query.isEmpty {
+                empty.stringValue = "没有匹配「\(activeFileSearchQuery)」的文件历史。"
+            }
             empty.font = NSFont.systemFont(ofSize: 11)
             empty.textColor = .secondaryLabelColor
             filesListStack.addArrangedSubview(empty)
@@ -1065,7 +1120,7 @@ public final class FileHistoryView: NSView {
             return
         }
 
-        for file in files {
+        for file in visibleFiles {
             let isSelected = (file.filePath == selectedFilePath)
             let gapTag = file.hasGap ? " ⚠缺口" : ""
             let line1 = "\(file.fileName)\(gapTag)"
@@ -1076,7 +1131,13 @@ public final class FileHistoryView: NSView {
                 action: #selector(handleFileSelected(_:))
             )
             btn.identifier = NSUserInterfaceItemIdentifier(file.filePath)
-            btn.bezelStyle = isSelected ? .rounded : .recessed
+            btn.bezelStyle = .rounded
+            btn.isBordered = false
+            btn.wantsLayer = true
+            btn.layer?.cornerRadius = 10
+            btn.layer?.backgroundColor = (isSelected
+                ? NSColor.controlAccentColor.withAlphaComponent(0.12)
+                : NSColor.windowBackgroundColor.withAlphaComponent(0.70)).cgColor
             btn.alignment = .left
             btn.font = NSFont.systemFont(ofSize: 11, weight: isSelected ? .semibold : .regular)
             btn.contentTintColor = isSelected ? .controlAccentColor : .labelColor
@@ -1158,16 +1219,21 @@ public final class FileHistoryView: NSView {
         let isSelected = (ver.versionId == selectedVersionId)
         let rowBox = NSBox()
         rowBox.boxType = .custom
-        rowBox.cornerRadius = 6
-        rowBox.borderWidth = isSelected ? 1.5 : 1
+        rowBox.cornerRadius = 10
+        rowBox.borderWidth = isSelected ? 1.25 : 1
         rowBox.borderColor = isSelected
-            ? NSColor.controlAccentColor
-            : (ver.gapDetected ? NSColor.systemOrange.withAlphaComponent(0.7) : NSColor.separatorColor)
+            ? NSColor.controlAccentColor.withAlphaComponent(0.70)
+            : (ver.gapDetected ? NSColor.systemOrange.withAlphaComponent(0.42) : PDMDesign.line.withAlphaComponent(0.42))
         rowBox.fillColor = isSelected
             ? NSColor.controlAccentColor.withAlphaComponent(0.08)
-            : (ver.gapDetected ? NSColor.systemOrange.withAlphaComponent(0.06) : NSColor.controlBackgroundColor)
+            : (ver.gapDetected ? NSColor.systemOrange.withAlphaComponent(0.045) : NSColor.windowBackgroundColor.withAlphaComponent(0.72))
         rowBox.contentViewMargins = NSSize(width: 8, height: 5)
         rowBox.translatesAutoresizingMaskIntoConstraints = false
+        rowBox.wantsLayer = true
+        rowBox.layer?.shadowColor = NSColor.black.withAlphaComponent(0.055).cgColor
+        rowBox.layer?.shadowOpacity = 1
+        rowBox.layer?.shadowRadius = 4
+        rowBox.layer?.shadowOffset = NSSize(width: 0, height: -1)
 
         let outer = NSStackView()
         outer.orientation = .vertical
@@ -1181,6 +1247,8 @@ public final class FileHistoryView: NSView {
         let selectBtn = NSButton(title: title, target: self, action: #selector(handleVersionSelected(_:)))
         selectBtn.identifier = NSUserInterfaceItemIdentifier(ver.versionId)
         selectBtn.isBordered = false
+        selectBtn.wantsLayer = true
+        selectBtn.layer?.cornerRadius = 8
         selectBtn.alignment = .left
         selectBtn.font = NSFont.monospacedSystemFont(ofSize: 11, weight: isSelected ? .semibold : .regular)
         selectBtn.contentTintColor = isSelected ? .controlAccentColor : .labelColor
@@ -1371,14 +1439,14 @@ public final class FileHistoryView: NSView {
             ))
             for change in diff.cellChanges {
                 let loc = "\(change.sheet)!\(change.cell): "
-                out.append(NSAttributedString(string: loc, attributes: [.font: monoBold, .foregroundColor: NSColor.systemBlue]))
+                out.append(NSAttributedString(string: loc, attributes: [.font: monoBold, .foregroundColor: NSColor.controlAccentColor]))
                 let beforeText = change.before.isEmpty ? "(空)" : change.before
                 out.append(NSAttributedString(
                     string: " \(beforeText) ",
                     attributes: [
                         .font: monoFont,
-                        .foregroundColor: NSColor.systemRed,
-                        .backgroundColor: NSColor.systemRed.withAlphaComponent(0.14),
+                        .foregroundColor: NSColor.systemRed.withAlphaComponent(0.82),
+                        .backgroundColor: NSColor.systemRed.withAlphaComponent(0.07),
                         .strikethroughStyle: NSUnderlineStyle.single.rawValue
                     ]
                 ))
@@ -1388,8 +1456,8 @@ public final class FileHistoryView: NSView {
                     string: " \(afterText) ",
                     attributes: [
                         .font: monoBold,
-                        .foregroundColor: NSColor.systemGreen,
-                        .backgroundColor: NSColor.systemGreen.withAlphaComponent(0.16)
+                        .foregroundColor: NSColor.systemGreen.withAlphaComponent(0.86),
+                        .backgroundColor: NSColor.systemGreen.withAlphaComponent(0.08)
                     ]
                 ))
                 out.append(NSAttributedString(string: "\n", attributes: [.font: monoFont]))
@@ -1405,16 +1473,16 @@ public final class FileHistoryView: NSView {
                 let bg: NSColor?
                 if kind == "add" || kind == "added" || kind == "+" {
                     prefix = item.text.hasPrefix("+") ? "" : "+ "
-                    fg = .systemGreen
-                    bg = NSColor.systemGreen.withAlphaComponent(0.12)
+                    fg = NSColor.systemGreen.withAlphaComponent(0.86)
+                    bg = NSColor.systemGreen.withAlphaComponent(0.07)
                 } else if kind == "del" || kind == "delete" || kind == "removed" || kind == "-" {
                     prefix = item.text.hasPrefix("-") ? "" : "- "
-                    fg = .systemRed
-                    bg = NSColor.systemRed.withAlphaComponent(0.12)
+                    fg = NSColor.systemRed.withAlphaComponent(0.82)
+                    bg = NSColor.systemRed.withAlphaComponent(0.07)
                 } else if kind == "hunk" || item.text.hasPrefix("@@") {
                     prefix = ""
-                    fg = .systemBlue
-                    bg = NSColor.systemBlue.withAlphaComponent(0.08)
+                    fg = NSColor.controlAccentColor
+                    bg = NSColor.controlAccentColor.withAlphaComponent(0.07)
                 } else {
                     prefix = item.text.hasPrefix(" ") ? "" : "  "
                     fg = .labelColor
@@ -1433,15 +1501,15 @@ public final class FileHistoryView: NSView {
             for rawLine in diff.unifiedDiff.components(separatedBy: .newlines) {
                 var attrs: [NSAttributedString.Key: Any] = [.font: monoFont, .foregroundColor: NSColor.labelColor]
                 if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
-                    attrs[.foregroundColor] = NSColor.systemGreen
-                    attrs[.backgroundColor] = NSColor.systemGreen.withAlphaComponent(0.12)
+                    attrs[.foregroundColor] = NSColor.systemGreen.withAlphaComponent(0.86)
+                    attrs[.backgroundColor] = NSColor.systemGreen.withAlphaComponent(0.07)
                 } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
-                    attrs[.foregroundColor] = NSColor.systemRed
-                    attrs[.backgroundColor] = NSColor.systemRed.withAlphaComponent(0.12)
+                    attrs[.foregroundColor] = NSColor.systemRed.withAlphaComponent(0.82)
+                    attrs[.backgroundColor] = NSColor.systemRed.withAlphaComponent(0.07)
                 } else if rawLine.hasPrefix("@@") {
                     attrs[.font] = monoBold
-                    attrs[.foregroundColor] = NSColor.systemBlue
-                    attrs[.backgroundColor] = NSColor.systemBlue.withAlphaComponent(0.08)
+                    attrs[.foregroundColor] = NSColor.controlAccentColor
+                    attrs[.backgroundColor] = NSColor.controlAccentColor.withAlphaComponent(0.07)
                 }
                 out.append(NSAttributedString(string: rawLine + "\n", attributes: attrs))
             }
@@ -2048,6 +2116,12 @@ public final class FileHistoryView: NSView {
         reloadFromBackend()
     }
 
+    @objc private func handleFileSearchChanged() {
+        activeFileSearchQuery = fileSearchField.stringValue
+        filesOffset = 0
+        renderFileList()
+    }
+
     @objc private func handlePruneUntrackedClicked() {
         let countHint = untrackedCount > 0 ? " \(untrackedCount) 个" : ""
         let alert = NSAlert()
@@ -2338,8 +2412,8 @@ extension FileHistoryView {
         compareButton.contentTintColor = style.accent
         for box in [topCardBox,leftPaneBox,timelinePaneBox,detailPaneBox] {
             box.cornerRadius = 13
-            box.borderColor = style.accent.withAlphaComponent(0.18)
+            box.borderColor = PDMDesign.line.withAlphaComponent(0.48)
         }
-        topCardBox.fillColor = style.accent.withAlphaComponent(0.04)
+        topCardBox.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(0.72)
     }
 }

@@ -158,6 +158,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     // MARK: - UI 构建
 
     private func setupUI() {
+        wantsLayer = true
+        layer?.backgroundColor = PDMDesign.canvas.cgColor
         let root = NSStackView()
         root.orientation = .vertical
         root.alignment = .leading
@@ -173,7 +175,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         ])
 
         // 1. 顶部快捷模型选择器 + 时间/项目过滤条
-        let toolbarCard = makeCardBox(fillColor: NSColor.controlBackgroundColor)
+        let toolbarCard = makeCardBox(fillColor: PDMDesign.surface)
         let toolbarStack = NSStackView()
         toolbarStack.orientation = .vertical
         toolbarStack.alignment = .leading
@@ -184,12 +186,13 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         modelRow.alignment = .centerY
         modelRow.spacing = 6
 
-        let modelIconLbl = NSTextField(labelWithString: "复盘模型：")
+        let modelIconLbl = NSTextField(labelWithString: "模型")
         modelIconLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         modelIconLbl.setContentHuggingPriority(.required, for: .horizontal)
 
         enginePopup.controlSize = .small
         enginePopup.font = NSFont.systemFont(ofSize: 11.5)
+        styleFilterPopup(enginePopup)
         enginePopup.addItems(withTitles: ["纯本地汇总（零费用）", "本机 Ollama", "云端强模型"])
         enginePopup.target = self
         enginePopup.action = #selector(handleEngineChanged)
@@ -197,6 +200,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
 
         providerPopup.controlSize = .small
         providerPopup.font = NSFont.systemFont(ofSize: 11.5)
+        styleFilterPopup(providerPopup)
         for p in providerPresets {
             providerPopup.addItem(withTitle: p.id.uppercased())
         }
@@ -216,6 +220,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
 
         rangePopup.controlSize = .small
         rangePopup.font = NSFont.systemFont(ofSize: 11.5)
+        styleFilterPopup(rangePopup)
         for item in rangeValues {
             rangePopup.addItem(withTitle: item.label)
         }
@@ -224,6 +229,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
 
         projectPopup.controlSize = .small
         projectPopup.font = NSFont.systemFont(ofSize: 11.5)
+        styleFilterPopup(projectPopup)
         projectPopup.addItem(withTitle: "全部项目")
         projectPopup.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -243,6 +249,18 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         queryField.placeholderString = "输入跨工具/跨文档复盘问题，例如：整理过去一个月在不同工具做的项目与文档重点变化"
         queryField.font = NSFont.systemFont(ofSize: 12.5)
         queryField.delegate = self
+        queryField.isBordered = false
+        queryField.drawsBackground = false
+        queryField.focusRingType = .none
+        queryField.wantsLayer = true
+        queryField.layer?.cornerRadius = 13
+        queryField.layer?.backgroundColor = PDMDesign.surface.cgColor
+        queryField.layer?.borderColor = PDMDesign.line.cgColor
+        queryField.layer?.borderWidth = 0.8
+        queryField.layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
+        queryField.layer?.shadowOpacity = 1
+        queryField.layer?.shadowRadius = 10
+        queryField.layer?.shadowOffset = CGSize(width: 0, height: 3)
         queryField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         gatherSpinner.style = .spinning
@@ -250,8 +268,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         gatherSpinner.isDisplayedWhenStopped = false
         gatherSpinner.isHidden = true
 
-        gatherButton.bezelStyle = .rounded
-        gatherButton.contentTintColor = .controlAccentColor
+        styleSecondaryButton(gatherButton)
         gatherButton.target = self
         gatherButton.action = #selector(handleGatherClicked)
         gatherButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -277,7 +294,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         ]
         for (idx, p) in presets.enumerated() {
             let chip = QuickReviewChipButton(title: p.title, query: p.query, days: p.days)
-            chip.bezelStyle = .recessed
+            styleChip(chip)
             chip.controlSize = .small
             chip.font = NSFont.systemFont(ofSize: 11)
             chip.tag = idx
@@ -367,13 +384,11 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         title.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         title.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        selectAllButton.bezelStyle = .rounded
-        selectAllButton.controlSize = .mini
+        styleSecondaryButton(selectAllButton, controlSize: .mini)
         selectAllButton.target = self
         selectAllButton.action = #selector(handleSelectAll)
 
-        clearSelectButton.bezelStyle = .rounded
-        clearSelectButton.controlSize = .mini
+        styleSecondaryButton(clearSelectButton, controlSize: .mini)
         clearSelectButton.target = self
         clearSelectButton.action = #selector(handleClearSelection)
 
@@ -389,13 +404,13 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         evidenceStatsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         groupSummaryLabel.font = NSFont.systemFont(ofSize: 11)
-        groupSummaryLabel.textColor = .controlAccentColor
+        groupSummaryLabel.textColor = PDMDesign.accentTint
         groupSummaryLabel.isHidden = true
 
         evidenceScrollView.hasVerticalScroller = true
-        evidenceScrollView.borderType = .bezelBorder
+        evidenceScrollView.borderType = .noBorder
         evidenceScrollView.drawsBackground = true
-        evidenceScrollView.backgroundColor = NSColor.textBackgroundColor
+        evidenceScrollView.backgroundColor = PDMDesign.surface
         evidenceScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = FlippedReviewContainerView()
@@ -443,8 +458,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         actionRow.alignment = .centerY
         actionRow.spacing = 8
 
-        synthesizeButton.bezelStyle = .rounded
-        synthesizeButton.contentTintColor = .controlAccentColor
+        stylePrimaryButton(synthesizeButton)
         synthesizeButton.target = self
         synthesizeButton.action = #selector(handleSynthesizeClicked)
         synthesizeButton.isEnabled = false
@@ -455,20 +469,20 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         thinkingSpinner.isHidden = true
 
         thinkingStatusPill.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        thinkingStatusPill.textColor = .controlAccentColor
+        thinkingStatusPill.textColor = PDMDesign.accentTint
         thinkingStatusPill.wantsLayer = true
         thinkingStatusPill.layer?.cornerRadius = 6
-        thinkingStatusPill.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10).cgColor
+        thinkingStatusPill.layer?.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10).cgColor
         thinkingStatusPill.lineBreakMode = .byTruncatingTail
         thinkingStatusPill.isHidden = true
 
         reviewModeSegmented.selectedSegment = 0
-        reviewModeSegmented.segmentStyle = .rounded
+        reviewModeSegmented.segmentStyle = .texturedRounded
         reviewModeSegmented.controlSize = .small
         reviewModeSegmented.target = self
         reviewModeSegmented.action = #selector(handleReviewModeChanged)
 
-        copyReviewButton.bezelStyle = .rounded
+        styleSecondaryButton(copyReviewButton)
         copyReviewButton.controlSize = .small
         copyReviewButton.target = self
         copyReviewButton.action = #selector(handleCopyReview)
@@ -591,14 +605,14 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
             reviewMetaLabel.textColor = .secondaryLabelColor
             reviewMetaLabel.stringValue = "已勾选 \(count) 条真实证据 · 当前模式：纯本地结构化汇总（零费用、不联网）。"
         } else if engine == "ollama" {
-            reviewMetaLabel.textColor = .systemBlue
+            reviewMetaLabel.textColor = PDMDesign.accentTint
             reviewMetaLabel.stringValue = "已勾选 \(count) 条真实证据 · 将调用本机 Ollama（\(modelPicker.selectedModelId)），发送脱敏片段，零云端费用。"
         } else {
             let prov = selectedQuickProvider()
             let estCost = lastGatherResponse?.estimatedCostCny ?? 0.004
             let hasKey = KeychainKeyStore.hasKey(forProvider: prov)
             let keyTip = hasKey ? "本机 Key 已就绪" : "⚠ 未配置 \(prov) Key（将自动降级本地汇总）"
-            reviewMetaLabel.textColor = hasKey ? .systemGreen : .systemOrange
+            reviewMetaLabel.textColor = hasKey ? PDMDesign.accentTint : .systemOrange
             reviewMetaLabel.stringValue = String(
                 format: "已勾选 %d 条证据 · 云端 %@ / %@（始终脱敏）· 预估约 ¥%.4f（%@，受预算保护）",
                 count, prov, modelPicker.selectedModelId, estCost, keyTip
@@ -683,7 +697,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         let reqSeq = gatherRequestSeq
         gatherButton.isEnabled = false
         synthesizeButton.isEnabled = false
-        evidenceStatsLabel.textColor = .systemBlue
+        evidenceStatsLabel.textColor = PDMDesign.accentTint
         gatherTimer?.invalidate()
         gatherStartTime = CFAbsoluteTimeGetCurrent()
         gatherSpinner.isHidden = false
@@ -772,11 +786,12 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     private func makeEvidenceCard(for item: ReviewEvidenceItem) -> NSView {
         let box = NSBox()
         box.boxType = .custom
-        box.cornerRadius = 7
-        box.borderWidth = 1
-        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.7)
-        box.fillColor = NSColor.controlBackgroundColor
-        box.contentViewMargins = NSSize(width: 8, height: 6)
+        box.cornerRadius = 11
+        box.borderWidth = 0
+        box.fillColor = PDMDesign.mutedFill
+        box.contentViewMargins = NSSize(width: 10, height: 8)
+        box.wantsLayer = true
+        box.layer?.masksToBounds = true
 
         let vStack = NSStackView()
         vStack.orientation = .vertical
@@ -802,7 +817,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         let verifyStr = item.verified ? "✓ 已核验" : "⚠ 未核验"
         let meta = NSTextField(labelWithString: "\(kindTag) · \(item.displayTime) · \(verifyStr)")
         meta.font = NSFont.systemFont(ofSize: 10.5)
-        meta.textColor = item.verified ? .systemGreen : .systemOrange
+        meta.textColor = item.verified ? PDMDesign.accentTint : .systemOrange
         meta.lineBreakMode = .byTruncatingTail
         meta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -820,8 +835,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         btnRow.spacing = 6
 
         let detailBtn = EvidenceActionButton(title: "看原文", item: item)
-        detailBtn.bezelStyle = .rounded
-        detailBtn.controlSize = .mini
+        styleSecondaryButton(detailBtn, controlSize: .mini)
         detailBtn.target = self
         detailBtn.action = #selector(handleShowEvidenceDetail(_:))
         btnRow.addArrangedSubview(detailBtn)
@@ -829,9 +843,9 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         if item.kind == "file_version", let fp = item.sourceFile, !fp.isEmpty {
             let jumpTitle = item.versionCount <= 1 ? "在文件历史查看" : "跳文件历史对比"
             let diffBtn = EvidenceActionButton(title: jumpTitle, item: item)
-            diffBtn.bezelStyle = .rounded
+            styleSecondaryButton(diffBtn, controlSize: .mini)
             diffBtn.controlSize = .mini
-            diffBtn.contentTintColor = .controlAccentColor
+            diffBtn.contentTintColor = PDMDesign.accentTint
             diffBtn.target = self
             diffBtn.action = #selector(handleJumpToFileHistory(_:))
             btnRow.addArrangedSubview(diffBtn)
@@ -972,7 +986,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
                     thinkingExpanded: false
                 )
                 self.copyReviewButton.isEnabled = !resp.answerMarkdown.isEmpty
-                self.reviewMetaLabel.textColor = resp.fallbackToLocal ? .systemOrange : .systemGreen
+                self.reviewMetaLabel.textColor = resp.fallbackToLocal ? .systemOrange : PDMDesign.accentTint
                 self.reviewMetaLabel.stringValue = resp.message
                 if resp.usage.monthlyCostCny >= 0 {
                     self.onMonthlySpendUpdated?(resp.usage.monthlyCostCny)
@@ -1058,20 +1072,74 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         guard !currentReviewMarkdown.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(currentReviewMarkdown, forType: .string)
-        reviewMetaLabel.textColor = .systemGreen
+        reviewMetaLabel.textColor = PDMDesign.accentTint
         reviewMetaLabel.stringValue = "已复制结构化复盘内容到剪贴板。"
     }
 
     // MARK: - 布局辅助
 
-    private func makeCardBox(fillColor: NSColor = NSColor.controlBackgroundColor) -> NSBox {
+    private func styleFilterPopup(_ popup: NSPopUpButton) {
+        popup.bezelStyle = .texturedRounded
+        popup.isBordered = false
+        popup.contentTintColor = .secondaryLabelColor
+        popup.wantsLayer = true
+        popup.layer?.cornerRadius = 13
+        popup.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+        popup.layer?.borderColor = PDMDesign.line.cgColor
+        popup.layer?.borderWidth = 0.6
+        popup.layer?.masksToBounds = true
+    }
+
+    private func styleChip(_ button: NSButton) {
+        button.bezelStyle = .rounded
+        button.isBordered = false
+        button.contentTintColor = .secondaryLabelColor
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 13
+        button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+        button.layer?.borderColor = PDMDesign.line.cgColor
+        button.layer?.borderWidth = 0.6
+        button.layer?.masksToBounds = true
+    }
+
+    private func styleSecondaryButton(_ button: NSButton, controlSize: NSControl.ControlSize = .small) {
+        button.bezelStyle = .rounded
+        button.controlSize = controlSize
+        button.isBordered = false
+        button.contentTintColor = .secondaryLabelColor
+        button.wantsLayer = true
+        button.layer?.cornerRadius = controlSize == .mini ? 10 : 13
+        button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+        button.layer?.borderColor = PDMDesign.line.cgColor
+        button.layer?.borderWidth = 0.6
+        button.layer?.masksToBounds = true
+    }
+
+    private func stylePrimaryButton(_ button: NSButton) {
+        button.bezelStyle = .rounded
+        button.controlSize = .regular
+        button.isBordered = false
+        button.contentTintColor = .white
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 13
+        button.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+        button.layer?.masksToBounds = true
+    }
+
+    private func makeCardBox(fillColor: NSColor = PDMDesign.surface) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
-        box.borderWidth = 1
-        box.borderColor = NSColor.separatorColor
+        box.borderWidth = 0.8
+        box.borderColor = PDMDesign.line
         box.fillColor = fillColor
         box.contentViewMargins = NSSize(width: 12, height: 10)
+        box.wantsLayer = true
+        box.layer?.masksToBounds = false
+        box.layer?.shadowColor = NSColor.black.cgColor
+        box.layer?.shadowOpacity = 0.07
+        box.layer?.shadowRadius = 12
+        box.layer?.shadowOffset = CGSize(width: 0, height: 3)
         return box
     }
 
@@ -1131,12 +1199,18 @@ private final class FlippedReviewContainerView: NSView {
 
 extension SmartReviewView {
     func applyStudioStyle(_ style: StudioStyle) {
-        gatherButton.bezelColor = style.accent
-        synthesizeButton.bezelColor = style.accent
+        gatherButton.bezelColor = PDMDesign.mutedFill
+        synthesizeButton.bezelColor = PDMDesign.accentTint
+        gatherButton.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+        synthesizeButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+        queryField.layer?.backgroundColor = PDMDesign.surface.cgColor
         queryField.controlSize = .large
         for case let panel as NSBox in splitView.arrangedSubviews {
-            panel.cornerRadius = 14
-            panel.borderColor = style.accent.withAlphaComponent(0.18)
+            panel.cornerRadius = PDMDesign.cardRadius
+            panel.borderColor = PDMDesign.line
+            panel.fillColor = PDMDesign.surface
+            panel.layer?.shadowColor = NSColor.black.cgColor
+            panel.layer?.shadowOpacity = 0.07
         }
     }
 }
