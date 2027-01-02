@@ -594,8 +594,18 @@ class LocalRcloneAdapter(CloudStorageAdapter):
         rname = self._safe_remote_name(config)
         # 使用 Rclone 原生环境变量声明 local 后端，无需修改用户全局 rclone.conf
         env[f"RCLONE_CONFIG_{rname.upper()}_TYPE"] = "local"
-        # 指向空配置文件避免受本机其他 rclone.conf 干扰
-        env["RCLONE_CONFIG"] = os.devnull
+        # 指向空配置文件避免受本机其他 rclone.conf 干扰。Windows 的 os.devnull
+        # 是 `nul`，Rclone 会把它当作保留设备名而拒绝作为配置文件路径。
+        # 使用临时目录中的真实空文件可保持跨平台行为一致，也不会写入用户配置。
+        if os.name == "nt":
+            empty_config = Path(tempfile.gettempdir()) / "pdm-rclone-empty.conf"
+            try:
+                empty_config.write_text("", encoding="utf-8")
+                env["RCLONE_CONFIG"] = str(empty_config)
+            except OSError:
+                env["RCLONE_CONFIG"] = str(empty_config)
+        else:
+            env["RCLONE_CONFIG"] = os.devnull
         return env
 
     def test_remote(
