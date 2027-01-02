@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import time
 from typing import Any
 from urllib import error as urllib_error
@@ -370,7 +371,7 @@ def _read_config_json(db_path: str | os.PathLike[str], key: str) -> dict[str, An
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return None
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             row = conn.execute(
                 "SELECT value FROM import_config WHERE key = ?",
                 (key,),
@@ -389,7 +390,7 @@ def _read_config_json(db_path: str | os.PathLike[str], key: str) -> dict[str, An
 def _write_config_json(db_path: str | os.PathLike[str], key: str, payload: dict[str, Any]) -> None:
     db_file = Path(os.path.expanduser(os.fspath(db_path)))
     db_file.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _ensure_config_table(conn)
         conn.execute(
             """
@@ -827,7 +828,7 @@ def collect_semantic_catalog(
     target_proj = project.strip() if isinstance(project, str) and project.strip() else None
     target_proj_lower = target_proj.lower() if target_proj else None
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             import collector
             collector.filter_visible_events(conn)
             conn.row_factory = sqlite3.Row
@@ -1068,7 +1069,7 @@ def _lookup_candidate_summaries(
     target_proj_lower = project.strip().lower() if isinstance(project, str) and project.strip() else None
     out: list[tuple[str, str]] = []
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             import collector
             collector.filter_visible_events(conn)
             conn.row_factory = sqlite3.Row

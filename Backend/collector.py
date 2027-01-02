@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -301,8 +302,11 @@ def import_events(path: str | os.PathLike[str], db_path: str | os.PathLike[str])
     partial_line = False
     reset = False
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _init_db(conn)
+        # Acquire the write slot before reading cursors so concurrent imports
+        # never need to upgrade a stale deferred read transaction.
+        conn.execute("BEGIN IMMEDIATE")
         cursor_row = conn.execute(
             """
             SELECT offset, inode, dev, head_len, head_hash, line_number
@@ -592,7 +596,7 @@ def save_sources_config(
     db_file.parent.mkdir(parents=True, exist_ok=True)
     normalized = normalize_sources_config(sources_config)
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _init_db(conn)
         conn.execute(
             """
@@ -618,7 +622,7 @@ def load_sources_config(db_path: str | os.PathLike[str]) -> dict[str, Any]:
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return default_sources_config()
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             row = conn.execute(
                 "SELECT value FROM import_config WHERE key = ?",
                 (CONFIG_KEY_SOURCES,),
@@ -684,7 +688,7 @@ def save_mcp_config(
     db_file.parent.mkdir(parents=True, exist_ok=True)
     normalized = normalize_mcp_config(mcp_config)
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _init_db(conn)
         conn.execute(
             """
@@ -710,7 +714,7 @@ def load_mcp_config(db_path: str | os.PathLike[str]) -> dict[str, Any]:
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return default_mcp_config()
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             row = conn.execute(
                 "SELECT value FROM import_config WHERE key = ?",
                 (CONFIG_KEY_MCP,),
@@ -1041,7 +1045,7 @@ def import_from_sources(
         bool(cfg.get("directories")) for _, cfg in enabled_sources
     )
     if not enabled_sources:
-        with closing(sqlite3.connect(db_file)) as conn, conn:
+        with closing(_sqlite_connect(db_file)) as conn, conn:
             _init_db(conn)
             conn.commit()
         return {
@@ -1060,7 +1064,7 @@ def import_from_sources(
             "message": "当前未开启任何可用来源开关，未执行导入。",
         }
     if not has_any_dir:
-        with closing(sqlite3.connect(db_file)) as conn, conn:
+        with closing(_sqlite_connect(db_file)) as conn, conn:
             _init_db(conn)
             conn.commit()
         return {
@@ -1091,8 +1095,10 @@ def import_from_sources(
     seen_excluded_paths: set[str] = set()
     seen_disabled_source_files: set[str] = set()
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _init_db(conn)
+        # Serialize the high-frequency import transaction after schema setup.
+        conn.execute("BEGIN IMMEDIATE")
 
         for source_name, src_cfg in sources_map.items():
             if not isinstance(src_cfg, dict) or not src_cfg.get("enabled", False):
@@ -1443,7 +1449,7 @@ def clear_records(
     db_file.parent.mkdir(parents=True, exist_ok=True)
     scope = source.strip().lower() if isinstance(source, str) and source.strip() else "all"
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _init_db(conn)
         if scope in ("all", "*", "全部"):
             del_events = conn.execute("DELETE FROM events").rowcount
@@ -1512,7 +1518,7 @@ def list_projects(
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return []
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         filter_visible_events(conn)
         existing_cols = _get_table_columns(conn, "events")
         if not existing_cols:
@@ -1579,7 +1585,7 @@ def get_timeline(
     offset = max(0, int(offset))
     normalized_order = "asc" if str(order).strip().lower() == "asc" else "desc"
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         filter_visible_events(conn)
         existing_cols = _get_table_columns(conn, "events")
         if not existing_cols:
@@ -1967,7 +1973,7 @@ def trace_event(
     兼容未迁移的旧版 events 表（不会因缺少回溯列而报错）。
     """
     db_file = os.fspath(db_path)
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         filter_visible_events(conn)
         existing_cols = _get_table_columns(conn, "events")
         if not existing_cols:
@@ -2024,7 +2030,7 @@ def trace_event(
                 if rec_id not in records or records[rec_id].text != event_text:
                     return invalid("record_mismatch")
                 quote = event_text
-            with closing(sqlite3.connect(db_file)) as check:
+            with closing(_sqlite_connect(db_file)) as check:
                 filter_visible_events(check)
                 if not check.execute("SELECT 1 FROM events WHERE source=? AND id=? AND record_fingerprint=?",
                                      (source,event_id,record_fingerprint)).fetchone():
@@ -2087,7 +2093,7 @@ def trace_event(
 def verify_all_events(db_path: str | os.PathLike[str]) -> list[EvidenceTrace]:
     """批量回溯并校验数据库中的所有事件，按 (source, id) 顺序返回。"""
     db_file = os.fspath(db_path)
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         filter_visible_events(conn)
         existing_cols = _get_table_columns(conn, "events")
         if not existing_cols:

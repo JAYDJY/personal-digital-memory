@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 from typing import Any
 
 import collector
@@ -475,7 +476,7 @@ def gather_review_evidence(
     raw_items: list[dict[str, Any]] = []
     available_projects: set[str] = set()
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         tables = {
             r[0]
@@ -941,7 +942,7 @@ def _rehydrate_selected_evidence(
     rehydrated: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "events" in tables:

@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import subprocess
 import sys
 import tempfile
@@ -172,7 +173,7 @@ class StandardMCPStdioClient:
 
 def _extract_ground_truth_evidence(db_path: Path, source: str = "Codex", raw_id: str = "1") -> dict[str, Any]:
     """从隔离测试库与原始证据文件中提取标准真值（用于校验双客户端返回的一致性）。"""
-    with closing(sqlite3.connect(db_path)) as conn:
+    with closing(_sqlite_connect(db_path)) as conn:
         row = conn.execute(
             "SELECT source, id, source_file, byte_start, byte_end, raw_sha256, text FROM events WHERE source = ? AND id = ?",
             (source, raw_id),

@@ -23,6 +23,7 @@ from pathlib import Path
 import secrets
 import shutil
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import subprocess
 import sys
 import tempfile
@@ -412,7 +413,7 @@ def load_watch_config(db_path: str | os.PathLike[str]) -> dict[str, Any]:
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return default_watch_config()
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(watch_config)").fetchall()}
             has_m72 = "include_code_files" in cols and "max_file_size_mb" in cols
             if has_m72:
@@ -502,7 +503,7 @@ def save_watch_config(
     now = _now_iso()
     normalized["updated_at"] = now
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _init_version_db(conn)
         _ensure_watch_config_columns(conn)
         conn.execute(
@@ -1096,7 +1097,7 @@ def scan_file_versions(
     batch_cap = max(0, int(max_capture_per_batch or 0))
 
     if not authorized_dirs:
-        with closing(sqlite3.connect(db_file)) as conn, conn:
+        with closing(_sqlite_connect(db_file)) as conn, conn:
             _init_version_db(conn)
         return {
             "ok": True,
@@ -1228,9 +1229,12 @@ def scan_file_versions(
     total_candidates = len(candidate_files)
     remaining_pending = 0
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         _init_version_db(conn)
         _ensure_watch_config_columns(conn)
+        # Obtain the write slot before reading state, avoiding stale snapshot
+        # upgrades when two collectors capture the same file concurrently.
+        conn.execute("BEGIN IMMEDIATE")
         # 快速查询已入库状态（mtime_ns + size_bytes 均未变的文件直接 O(1) 跳过，无需重算 SHA-256）
         existing_states: dict[str, tuple[int | None, int | None, str | None]] = {}
         for row in conn.execute("SELECT file_path, last_mtime_ns, last_size_bytes, last_status FROM file_watch_state").fetchall():
@@ -1612,7 +1616,7 @@ def list_versioned_files(
     repo_root = resolve_repo_root(db_file, cfg)
 
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             conn.row_factory = sqlite3.Row
             _init_version_db(conn)
             all_rows = conn.execute(
@@ -1705,7 +1709,7 @@ def prune_untracked_versions(db_path: str | os.PathLike[str]) -> dict[str, Any]:
     cfg = load_watch_config(db_file)
     repo_root = resolve_repo_root(db_file, cfg)
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         _init_version_db(conn)
         rows = conn.execute("SELECT DISTINCT file_path FROM file_versions").fetchall()
         to_remove = [
@@ -1747,7 +1751,7 @@ def list_file_versions(
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return {"ok": True, "file_path": cleaned, "total": 0, "versions": []}
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_version_db(conn)
         total_row = conn.execute(
@@ -1904,7 +1908,7 @@ def restore_version(
     cfg = load_watch_config(db_file)
     repo_root = resolve_repo_root(db_file, cfg)
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_version_db(conn)
         row = conn.execute(
@@ -2036,7 +2040,7 @@ def verify_version_repo(
     cas_versions: list[dict[str, Any]] = []
 
     if db_file.is_file() and db_file.stat().st_size > 0:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             conn.row_factory = sqlite3.Row
             _init_version_db(conn)
             stats = conn.execute(

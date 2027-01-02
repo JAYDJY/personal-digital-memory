@@ -1,4 +1,5 @@
 """Regression checks for M8.3.1. Use only synthetic files and a private database."""
+from contextlib import closing
 import base64
 from pathlib import Path
 import sqlite3
@@ -38,7 +39,7 @@ class TestM831(unittest.TestCase):
 
     def test_policy_legacy(self):
         cloud.save_cloud_archive_config(self.db, {"remote_path": "QA-old"})
-        with sqlite3.connect(self.db) as con:
+        with closing(sqlite3.connect(self.db)) as con:
             for col in ("auto_verify_after_upload", "allow_unverified_release"):
                 con.execute("ALTER TABLE cloud_archive_config DROP COLUMN " + col)
         old = cloud.load_cloud_archive_config(self.db)

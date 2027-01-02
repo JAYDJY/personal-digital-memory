@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import tempfile
 import threading
 import time
@@ -287,9 +288,9 @@ def _normalize_string_list(values: Any, *, lower: bool = False) -> list[str]:
 def _connect(db_path: str | Path) -> sqlite3.Connection:
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=10.0)
+    conn = _sqlite_connect(str(path))
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA busy_timeout = 15000")
     init_activity_db(conn)
     return conn
 
@@ -1110,13 +1111,16 @@ def _copy_sqlite_readonly_bundle(src_db: Path, tmp_dir: Path) -> Path:
 
 def _open_temp_sqlite(copied_db: Path) -> sqlite3.Connection:
     """优先只读 URI 打开临时副本；若 WAL 需要恢复则直接打开临时副本（绝不触碰源文件）。"""
+    conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(f"file:{copied_db}?mode=ro", uri=True, timeout=5.0)
+        conn = _sqlite_connect(f"file:{copied_db}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchall()
         return conn
     except sqlite3.Error:
-        conn = sqlite3.connect(str(copied_db), timeout=5.0)
+        if conn is not None:
+            conn.close()
+        conn = _sqlite_connect(str(copied_db))
         conn.row_factory = sqlite3.Row
         return conn
 

@@ -32,6 +32,7 @@ import platform
 import re
 import signal
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import statistics
 import subprocess
 import sys
@@ -620,7 +621,7 @@ def _audit_no_release_before_cloud_verify() -> dict[str, Any]:
         upload_ok = bool(up_res.get("ok"))
 
         # 显式将 verified 置 0，验证未校验坚决拒绝释放热副本
-        with closing(sqlite3.connect(db_path)) as conn, conn:
+        with closing(_sqlite_connect(db_path)) as conn, conn:
             conn.execute("UPDATE cloud_archives SET verified = 0 WHERE version_id = ?", (ver_id,))
             conn.commit()
 

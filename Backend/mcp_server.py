@@ -16,6 +16,7 @@ from contextlib import closing
 import json
 import os
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import sys
 from pathlib import Path
 from typing import Any, BinaryIO, Sequence
@@ -165,7 +166,7 @@ def _open_readonly_sqlite(db_path: Path) -> sqlite3.Connection | None:
         return None
     uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
     try:
-        return sqlite3.connect(uri, uri=True)
+        return _sqlite_connect(uri, uri=True)
     except sqlite3.Error:
         return None
 

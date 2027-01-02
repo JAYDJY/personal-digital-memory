@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 from typing import Any, Iterable
 from urllib.parse import urlparse
 
@@ -415,10 +416,10 @@ def _open_readonly_db(db_path: str | os.PathLike[str]) -> sqlite3.Connection | N
         return None
 
     try:
-        conn = sqlite3.connect(f"file:{db_file.as_posix()}?mode=ro", uri=True, timeout=3.0)
+        conn = _sqlite_connect(f"file:{db_file.as_posix()}?mode=ro", uri=True)
     except sqlite3.Error:
         try:
-            conn = sqlite3.connect(str(db_file), timeout=3.0)
+            conn = _sqlite_connect(str(db_file))
         except sqlite3.Error:
             return None
     conn.row_factory = sqlite3.Row

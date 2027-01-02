@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import time
 from typing import Any
 
@@ -68,7 +69,7 @@ def _compute_data_version(db_path: str | os.PathLike[str]) -> str:
     except OSError:
         return "empty"
     try:
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             tables = {
                 r[0]
                 for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -283,7 +284,7 @@ def _load_file_version_rows(
     rows: list[dict[str, Any]] = []
     fv_meta_by_uid: dict[str, dict[str, Any]] = {}
     try:
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             tbl = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='file_versions'"
             ).fetchone()
@@ -383,7 +384,7 @@ def _load_event_rows(
     events_ok = False
     db_rows: list[tuple[Any, ...]] = []
     try:
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             tbl = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='events'"
             ).fetchone()
@@ -452,7 +453,7 @@ def select_id(
 
     source, raw_id = parsed
     try:
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             tbl = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='events'"
             ).fetchone()
@@ -685,7 +686,7 @@ def _ensure_search_index(conn: sqlite3.Connection) -> bool:
 def ensure_search_index_for_db(db_path: str | os.PathLike[str]) -> bool:
     """为指定 SQLite 数据库显式构建或增量同步 FTS5 + 常规检索索引。"""
     try:
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             return _ensure_search_index(conn)
     except sqlite3.Error:
         return False
@@ -1044,7 +1045,7 @@ def _query_via_fts_index(
     """
     try:
         t_fts0 = time.perf_counter()
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             if not _ensure_search_index(conn):
                 return None
 

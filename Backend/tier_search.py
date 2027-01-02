@@ -22,6 +22,7 @@ import hashlib
 import os
 from pathlib import Path
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import tempfile
 from typing import Any, Iterable
 
@@ -342,7 +343,7 @@ def _load_tiered_version_entries(
         return [], False, False
 
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             fv_exists = _table_exists(conn, "file_versions")
             ca_exists = _table_exists(conn, "cloud_archives")
             if not fv_exists:

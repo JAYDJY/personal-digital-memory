@@ -1791,8 +1791,46 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         searchSpinner.isHidden = true
     }
 
+    /// 清空检索框时立即回到干净的默认引导状态，并废弃所有在途旧检索。
+    private func resetSearchStateForEmptyQuery() {
+        pendingSearch?.cancelSearch()
+        pendingSearch = nil
+        searchRequestSeq += 1
+        stopSearchProgressUI()
+
+        stopAISummaryProgressUI()
+        aiSummaryRequestSeq += 1
+        lastQuery = ""
+        lastAskResponse = nil
+        currentSelectedId = nil
+        currentQuoteText = ""
+        currentSourceFile = nil
+        currentCwd = nil
+        currentSessionId = nil
+        currentSourceName = nil
+        currentProjectName = nil
+        currentTimestampStr = nil
+        currentAISummaryMarkdown = ""
+        collapsedCodeCandidates = []
+        showAllCodeCandidates = false
+        searchButton.isEnabled = true
+        deepAISearchButton.isEnabled = true
+        budgetNoticeLabel.stringValue = ""
+        budgetNoticeLabel.isHidden = true
+        showOriginalQuoteCheckbox.state = .off
+        showOriginalQuoteCheckbox.isHidden = true
+        aiSummaryButton.isEnabled = true
+
+        renderIdleState()
+        window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
     private func runSearch(query: String, selectedId: String?, forceAI: Bool = false) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty && selectedId == nil {
+            resetSearchStateForEmptyQuery()
+            return
+        }
         lastQuery = trimmed
         currentSelectedId = selectedId
         searchRequestSeq += 1
@@ -2576,6 +2614,13 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     }
 
     // MARK: - NSTextFieldDelegate & NSWindowDelegate
+
+    public func controlTextDidChange(_ obj: Notification) {
+        guard let control = obj.object as? NSTextField, control === searchField else { return }
+        if control.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resetSearchStateForEmptyQuery()
+        }
+    }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.cancelOperation(_:)), let active = pendingSearch {

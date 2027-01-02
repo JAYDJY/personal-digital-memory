@@ -6,6 +6,7 @@ from contextlib import closing
 import json
 import os
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import tempfile
 from pathlib import Path
 
@@ -26,7 +27,7 @@ def _db_has_events_table(db_path: Path) -> bool:
     if not db_path.is_file() or db_path.stat().st_size == 0:
         return False
     try:
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             row = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'"
             ).fetchone()

@@ -25,10 +25,12 @@ from __future__ import annotations
 import argparse
 import base64
 from contextlib import closing
+from functools import wraps
 import hashlib
 import json
 import os
 import sqlite3
+from bundled_tools import retry_locked, sqlite_connect as _sqlite_connect
 import sys
 import tempfile
 from pathlib import Path
@@ -178,7 +180,7 @@ def _compute_record_counts(db_path: str | Path) -> dict[str, int]:
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return counts
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             rows = conn.execute("SELECT source, COUNT(*) FROM events GROUP BY source").fetchall()
     except sqlite3.OperationalError:
         return counts
@@ -344,7 +346,7 @@ def _lookup_record_file_meta(db_path: Path, uid: str) -> dict[str, str | None]:
         return {"source_file": None, "cwd": None, "session_id": None}
     src, rid = uid.split(":", 1)
     try:
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
             collector.filter_visible_events(conn)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
@@ -766,7 +768,7 @@ def _hot_version_row(db_path: str | Path, version_id: str) -> sqlite3.Row:
     vid = version_id.strip()
     if not vid:
         raise ValueError("version_id 不能为空")
-    with closing(sqlite3.connect(db_path)) as conn:
+    with closing(_sqlite_connect(db_path)) as conn:
         tbl = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='file_versions'"
         ).fetchone()
@@ -961,6 +963,15 @@ def _diff_file_versions_response(db_path: str | Path, body: dict[str, Any]) -> d
     }
 
 
+def _retry_bridge_db_locks(func):
+    """对顶层动作分发再加一层有界锁重试，覆盖非 SQL 的连接边界。"""
+    @wraps(func)
+    def wrapped(*args, **kwargs):
+        return retry_locked(lambda: func(*args, **kwargs))
+    return wrapped
+
+
+@_retry_bridge_db_locks
 def run_action(
     db_path: str | Path,
     action: str,
@@ -1421,7 +1432,7 @@ def run_action(
         db_file = Path(os.path.expanduser(os.fspath(db_path)))
         if db_file.is_file() and db_file.stat().st_size > 0:
             try:
-                with closing(sqlite3.connect(db_file)) as conn:
+                with closing(_sqlite_connect(db_file)) as conn:
                     vrow = conn.execute("SELECT COUNT(*) FROM file_versions").fetchone()
                     total_versions = int(vrow[0]) if vrow else 0
             except sqlite3.OperationalError:
@@ -1577,7 +1588,7 @@ def run_action(
         counts = _compute_record_counts(db_path)
         if scope == "all":
             return dict(ok=True,count=counts["total"])
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(_sqlite_connect(db_path)) as conn:
             count = conn.execute("SELECT COUNT(*) FROM events WHERE lower(source)=? OR lower(plugin)=?", (scope,scope)).fetchone()[0]
         return dict(ok=True,count=count)
 

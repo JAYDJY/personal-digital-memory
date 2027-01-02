@@ -38,6 +38,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+from bundled_tools import sqlite_connect as _sqlite_connect
 import subprocess
 import sys
 import tempfile
@@ -1006,7 +1007,7 @@ def load_cloud_archive_config(db_path: str | os.PathLike[str]) -> dict[str, Any]
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return default_cloud_archive_config()
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cloud_archive_config)").fetchall()}
             policy = {}
             if {"auto_verify_after_upload", "allow_unverified_release"} <= cols:
@@ -1124,7 +1125,7 @@ def save_cloud_archive_config(
     now = datetime.now(timezone.utc).isoformat()
     normalized["updated_at"] = now
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _init_cloud_db(conn)
         conn.execute(
             """
@@ -1886,7 +1887,7 @@ def enqueue_cloud_archive(
             "message": adapter.description,
         }
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
         ver_row = conn.execute(
@@ -2040,7 +2041,7 @@ def enqueue_whitelisted_versions(
     if not targets:
         targets = [str(cfg.get("provider") or DEFAULT_PROVIDER)]
 
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
         all_versions = conn.execute(
@@ -2117,7 +2118,7 @@ def process_archive_queue(
     cfg = load_cloud_archive_config(db_file)
     limit = max(1, min(int(limit), 200))
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
         revoked = [dict(r) for r in conn.execute("SELECT queue_id, version_id, file_path, reason FROM cloud_archive_queue WHERE status='cancelled' AND reason='authorization_revoked' AND completed_at IS NULL")]
@@ -2187,7 +2188,7 @@ def process_archive_queue(
     if not cond["can_upload"]:
         if queued_rows:
             now = _now_iso()
-            with closing(sqlite3.connect(db_file)) as conn, conn:
+            with closing(_sqlite_connect(db_file)) as conn, conn:
                 conn.execute(
                     "UPDATE cloud_archive_queue SET reason = ?, updated_at = ? WHERE status = 'queued'",
                     (cond["reason"], now),
@@ -2252,7 +2253,7 @@ def process_archive_queue(
     errors: list[dict[str, Any]] = []
     deferred_count = 0
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
 
@@ -2416,7 +2417,7 @@ def list_cloud_archives(
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return {"ok": True, "total": 0, "archives": [], "queue": [], "queued_count": 0}
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
 
@@ -2602,7 +2603,7 @@ def verify_cloud_archive(
     repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
     tools = detect_cloud_tools(restic_bin=restic_bin, rclone_bin=rclone_bin)
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
         row = conn.execute(
@@ -2670,7 +2671,7 @@ def release_local_hot_copy(
     repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
     tools = detect_cloud_tools(restic_bin=restic_bin, rclone_bin=rclone_bin)
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
         arch = conn.execute(
@@ -2972,7 +2973,7 @@ def retrieve_from_cloud(
     repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
     tools = detect_cloud_tools(restic_bin=restic_bin, rclone_bin=rclone_bin)
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
         arch_rows = conn.execute(
@@ -3023,7 +3024,7 @@ def retrieve_from_cloud(
         # 若显式允许覆盖且目标文件已存在，必须在覆盖前先为当前磁盘内容成功创建可恢复安全快照
         if allow_overwrite and dest.is_file():
             backend_info = version_store.detect_restic_backend(restic_bin=restic_bin)
-            with closing(sqlite3.connect(db_file)) as bconn, bconn:
+            with closing(_sqlite_connect(db_file)) as bconn, bconn:
                 version_store._init_version_db(bconn)
                 backup_res = version_store._capture_single_file(
                     bconn,
@@ -3119,7 +3120,7 @@ def rehydrate_to_local(
     repo_root = version_store.resolve_repo_root(db_file, watch_cfg)
     tools = detect_cloud_tools(restic_bin=restic_bin, rclone_bin=rclone_bin)
 
-    with closing(sqlite3.connect(db_file)) as conn:
+    with closing(_sqlite_connect(db_file)) as conn:
         conn.row_factory = sqlite3.Row
         _init_cloud_db(conn)
         arch_rows = conn.execute(
@@ -3290,7 +3291,7 @@ def configure_quark_netdisk(
 
 
 def _invalidate_account(db_file,provider):
-    with closing(sqlite3.connect(db_file)) as conn, conn:
+    with closing(_sqlite_connect(db_file)) as conn, conn:
         _init_cloud_db(conn)
         conn.execute("UPDATE cloud_archives SET verified=0,verified_at=NULL WHERE remote_provider=?", (provider,))
         conn.execute("UPDATE cloud_archive_queue SET status='cancelled',reason='account_changed' WHERE target_provider=? AND status IN ('queued','uploading')",(provider,))
@@ -3325,7 +3326,7 @@ def warmup_cloud_proxy(
         if ps in ("gdrive_rclone", "baidu", "quark") and ps not in targets:
             targets.append(ps)
     try:
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(_sqlite_connect(db_file)) as conn:
             for (prov,) in conn.execute("SELECT DISTINCT remote_provider FROM cloud_archives").fetchall():
                 ps = str(prov or "").strip().lower()
                 if ps in ("gdrive_rclone", "baidu", "quark") and ps not in targets:

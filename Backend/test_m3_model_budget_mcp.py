@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -92,7 +93,7 @@ class TestM3ModelBudgetAndMCP(unittest.TestCase):
         self.assertEqual(save_res["config"]["mode"], "cloud")
 
         # 验证 SQLite 中绝不存储明文 api_key
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             raw_val = conn.execute(
                 "SELECT value FROM import_config WHERE key = ?",
                 (model_budget.CONFIG_KEY_MODEL_BUDGET,),

@@ -38,13 +38,13 @@ fi
 
 PDM_DISABLE_OLLAMA=1 PDM_TEST_PYTHON="$PYTHON" "$TEST_BIN" "$BRIDGE_PATH"
 
-echo "==> 4. 检查已打包的 .app 结构、arm64 架构、签名、20 个真实后端模块完整性与缓存清洁度..."
+echo "==> 4. 检查已打包的 .app 结构、arm64 架构、签名、22 个真实后端模块完整性与缓存清洁度..."
 if [ -d "$APP_BUNDLE" ]; then
   codesign --verify --deep --strict "$APP_BUNDLE"
   ARCH_INFO="$(file "$APP_BUNDLE/Contents/MacOS/PersonalDigitalMemory")"
   echo "$ARCH_INFO"
   echo "$ARCH_INFO" | grep -q "arm64"
-  for pyfile in bridge.py offline.py build_demo.py collector.py source_plugins.py project_timeline.py smart_search.py model_budget.py smart_review.py mcp_server.py version_store.py version_diff.py cloud_archive.py cloud_proxy.py tier_search.py bundled_tools.py quark_netdisk.py baidu_netdisk.py activity_store.py workflow_timeline.py; do
+  for pyfile in bridge.py offline.py build_demo.py collector.py source_plugins.py project_timeline.py smart_search.py model_budget.py smart_review.py mcp_server.py version_store.py version_diff.py cloud_archive.py cloud_proxy.py tier_search.py bundled_tools.py quark_netdisk.py baidu_netdisk.py activity_store.py workflow_timeline.py platform_support.py sqlite_utils.py; do
     test -f "$APP_BUNDLE/Contents/Resources/backend/$pyfile"
   done
   test ! -f "$APP_BUNDLE/Contents/Resources/backend/m2_store.py"

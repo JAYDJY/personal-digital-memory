@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import shutil
 import sqlite3
@@ -107,7 +108,7 @@ class TestM82Enhancements(unittest.TestCase):
             self.assertEqual(stats["inserted"], 7)
 
             # 验证 DSH（含 .zstd）与 Claude Code 都能通过 SHA-256 核验
-            with sqlite3.connect(db_path) as conn:
+            with closing(sqlite3.connect(db_path)) as conn:
                 rows = conn.execute("SELECT source, id FROM events").fetchall()
             self.assertEqual(len(rows), 7)
             for src, eid in rows:
