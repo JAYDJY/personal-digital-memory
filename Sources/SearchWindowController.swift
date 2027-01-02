@@ -9,7 +9,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
            !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return v.trimmingCharacters(in: .whitespacesAndNewlines) + " · " + (Bundle.main.infoDictionary?["PDMMilestone"] as? String ?? "")
         }
-        return "2.2.0 · M8.4"
+        return "2.4.1 · M9.1"
     }
 
     private var config: BridgeConfig
@@ -31,6 +31,15 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private let headerRow = NSStackView()
     private let bottomRow = NSStackView()
     private var timelineInset: NSLayoutConstraint!
+    private let railMaterialView: NSVisualEffectView = {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.wantsLayer = true
+        return view
+    }()
+    private var railMaterialWidth: NSLayoutConstraint!
     private lazy var rail = NSHostingView(rootView: StudioRail(state:studio))
     private let narrowMenu = NSPopUpButton()
     private var railWidth: NSLayoutConstraint!
@@ -88,11 +97,13 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     // Search UI Elements
     private let searchField = NSTextField()
     private let searchButton = NSButton(title: "搜索", target: nil, action: nil)
+    private let searchBarBox = NSBox()
     private let projectPopup = NSPopUpButton()
     private let projectChipsStack = NSStackView()
     private let filterEngineBadge = NSTextField(labelWithString: "")
 
     private let resultCardBox = NSBox()
+    private let emptySourceCard = NSBox()
     private let resultStack = NSStackView()
     private let statusHeaderStack = NSStackView()
     private let searchSpinner = NSProgressIndicator()
@@ -508,24 +519,34 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         narrowMenu.isHidden = true
         rail.sizingOptions = []
         rail.translatesAutoresizingMaskIntoConstraints = false
+        railMaterialView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(railMaterialView)
+        railMaterialWidth = railMaterialView.widthAnchor.constraint(equalToConstant: PDMDesign.railWidth)
+        NSLayoutConstraint.activate([
+            railMaterialView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            railMaterialView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            railMaterialView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            railMaterialWidth
+        ])
         contentView.addSubview(rail)
-        railWidth = rail.widthAnchor.constraint(equalToConstant:190)
+        railWidth = rail.widthAnchor.constraint(equalToConstant:PDMDesign.railWidth)
         railWidth.priority = .init(900)
         NSLayoutConstraint.activate([railWidth,rail.leadingAnchor.constraint(equalTo:contentView.leadingAnchor),
             rail.topAnchor.constraint(equalTo:contentView.topAnchor),rail.bottomAnchor.constraint(equalTo:contentView.bottomAnchor)])
         contentView.wantsLayer = true
+        contentView.layer?.backgroundColor = PDMDesign.canvas.cgColor
         let rootStack = NSStackView()
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
-        rootStack.spacing = 8
+        rootStack.spacing = PDMDesign.contentSpacing
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
-            rootStack.leadingAnchor.constraint(equalTo: rail.trailingAnchor, constant: 18),
-            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
-            rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14)
+            rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: PDMDesign.contentVerticalInset),
+            rootStack.leadingAnchor.constraint(equalTo: rail.trailingAnchor, constant: PDMDesign.contentInset),
+            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -PDMDesign.contentInset),
+            rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -PDMDesign.contentVerticalInset)
         ])
 
         // 1. Header row
@@ -544,8 +565,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         modeBadge.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
         modeBadge.setContentHuggingPriority(.defaultLow, for: .horizontal)
         modeBadge.stringValue = "  无感模式 · 平时纯本地秒搜  "
-        modeBadge.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.14)
-        modeBadge.textColor = .systemGreen
+        modeBadge.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10)
+        modeBadge.textColor = PDMDesign.accentTint
 
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -615,17 +636,26 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private func applyStudioStyle() {
         let style = StudioStyle.shared
         window?.appearance = style.appearance
-        window?.backgroundColor = .textBackgroundColor
-        resultCardBox.cornerRadius = 14
-        timelineBox.cornerRadius = 14
-        resultCardBox.borderColor = style.accent.withAlphaComponent(0.18)
+        window?.backgroundColor = PDMDesign.canvas
+        if let contentView = window?.contentView {
+            contentView.layer?.backgroundColor = PDMDesign.canvas.cgColor
+        }
+        configureCard(searchBarBox, fill: PDMDesign.surface, radius: 20, shadowOpacity: 0.10)
+        configureCard(resultCardBox, fill: PDMDesign.surface, radius: PDMDesign.cardRadius, shadowOpacity: 0.07)
+        configureCard(emptySourceCard, fill: PDMDesign.surface, radius: PDMDesign.cardRadius, shadowOpacity: 0.06)
+        configureCard(timelineBox, fill: PDMDesign.surface, radius: PDMDesign.cardRadius, shadowOpacity: 0.06)
+        resultCardBox.borderColor = PDMDesign.line
+        searchBarBox.borderColor = PDMDesign.line
+        searchBarBox.layer?.shadowColor = NSColor.black.withAlphaComponent(0.12).cgColor
+        searchBarBox.layer?.shadowOpacity = 1
         searchField.controlSize = .regular
         pageTitle.textColor = .labelColor
-        searchField.focusRingType = .default
-        searchButton.bezelColor = style.accent
-        aiSummaryButton.contentTintColor = style.accent
-        deepAISearchButton.contentTintColor = style.accent
-        jumpToReviewButton.contentTintColor = style.accent
+        searchField.focusRingType = .none
+        searchButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+        searchButton.contentTintColor = .white
+        aiSummaryButton.contentTintColor = PDMDesign.accentTint
+        deepAISearchButton.contentTintColor = PDMDesign.accentTint
+        jumpToReviewButton.contentTintColor = PDMDesign.accentTint
         smartReviewView.applyStudioStyle(style)
         fileHistoryView.applyStudioStyle(style)
         cloudArchiveView.applyStudioStyle(style)
@@ -646,7 +676,12 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         cloudArchiveView.adaptStudioHeight(window?.frame.height ?? 820)
         let narrow = width < 820
         if studio.compact != (width < 1040) { studio.compact = width < 1040 }
-        railWidth.constant = narrow ? 0 : studio.compact ? 60 : 190
+        railWidth.constant = narrow ? 0 : studio.compact ? PDMDesign.railCompactWidth : PDMDesign.railWidth
+        railMaterialWidth.constant = railWidth.constant
+        railMaterialView.isHidden = narrow
+        if !narrow {
+            railMaterialView.layer?.backgroundColor = PDMDesign.railTint.withAlphaComponent(0.54).cgColor
+        }
         rail.isHidden = narrow
         narrowMenu.isHidden = !narrow
         narrowMenu.selectItem(at:studio.page)
@@ -660,28 +695,66 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     private func setupSearchTab() {
         searchTabContainer.translatesAutoresizingMaskIntoConstraints = false
+        searchTabContainer.wantsLayer = true
+        searchTabContainer.layer?.backgroundColor = PDMDesign.canvas.cgColor
 
-        // 1. Search row
+        // 1. Search bar. This intentionally follows the large rounded query box on the home page.
         let searchRow = NSStackView()
         searchRow.orientation = .horizontal
         searchRow.alignment = .centerY
-        searchRow.spacing = 8
+        searchRow.spacing = 12
         searchRow.translatesAutoresizingMaskIntoConstraints = false
 
+        searchBarBox.boxType = .custom
+        searchBarBox.cornerRadius = 20
+        searchBarBox.borderWidth = 1
+        searchBarBox.borderColor = PDMDesign.line
+        searchBarBox.fillColor = PDMDesign.surface
+        searchBarBox.contentViewMargins = NSSize(width: 14, height: 9)
+        searchBarBox.translatesAutoresizingMaskIntoConstraints = false
+        searchBarBox.wantsLayer = true
+        searchBarBox.layer?.masksToBounds = false
+        searchBarBox.layer?.shadowColor = NSColor.black.withAlphaComponent(0.12).cgColor
+        searchBarBox.layer?.shadowOpacity = 1
+        searchBarBox.layer?.shadowRadius = 12
+        searchBarBox.layer?.shadowOffset = CGSize(width: 0, height: 3)
+
         searchField.placeholderString = "输入中文、拼音、项目名或关键词精准搜索原文…"
-        searchField.font = NSFont.systemFont(ofSize: 14)
+        searchField.font = NSFont.systemFont(ofSize: 15.5)
         searchField.delegate = self
-        searchField.bezelStyle = .roundedBezel
+        searchField.bezelStyle = .squareBezel
+        searchField.isBordered = false
+        searchField.drawsBackground = false
+        searchField.backgroundColor = .clear
+        searchField.focusRingType = .none
+        searchField.wantsLayer = true
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        searchButton.bezelStyle = .rounded
+        searchButton.bezelStyle = .regularSquare
+        searchButton.isBordered = false
         searchButton.keyEquivalent = "\r"
         searchButton.target = self
         searchButton.action = #selector(handleSearchClicked)
+        searchButton.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        searchButton.contentTintColor = .white
+        searchButton.wantsLayer = true
+        searchButton.layer?.cornerRadius = 14
+        searchButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+        searchButton.layer?.masksToBounds = true
 
         searchRow.addArrangedSubview(searchField)
         searchRow.addArrangedSubview(searchButton)
-        searchButton.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        searchButton.widthAnchor.constraint(equalToConstant: 82).isActive = true
+        searchButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        if let content = searchBarBox.contentView {
+            content.addSubview(searchRow)
+            NSLayoutConstraint.activate([
+                searchRow.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                searchRow.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                searchRow.topAnchor.constraint(equalTo: content.topAnchor),
+                searchRow.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            ])
+        }
 
         // 2. Filter + Quick queries + Engine Badge row
         let filterRow = NSStackView()
@@ -723,14 +796,79 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
         // 4. Result card (硬约束钉死在项目标签与时间线之间，数学上永不重叠、永不留白)
         resultCardBox.boxType = .custom
-        resultCardBox.cornerRadius = 10
+        resultCardBox.cornerRadius = PDMDesign.cardRadius
         resultCardBox.borderWidth = 1
-        resultCardBox.borderColor = NSColor.separatorColor
-        resultCardBox.fillColor = NSColor.controlBackgroundColor
-        resultCardBox.contentViewMargins = NSSize(width: 14, height: 10)
+        resultCardBox.borderColor = PDMDesign.line
+        resultCardBox.fillColor = PDMDesign.surface
+        resultCardBox.contentViewMargins = NSSize(width: 16, height: 12)
         resultCardBox.translatesAutoresizingMaskIntoConstraints = false
         resultCardBox.wantsLayer = true
-        resultCardBox.layer?.masksToBounds = true
+        resultCardBox.layer?.masksToBounds = false
+
+        // 与 Windows M9.1 空状态保持一致，来源为空时显示一张简洁的首份记忆卡片。
+        emptySourceCard.boxType = .custom
+        emptySourceCard.cornerRadius = PDMDesign.cardRadius
+        emptySourceCard.borderWidth = 1
+        emptySourceCard.borderColor = PDMDesign.line
+        emptySourceCard.fillColor = PDMDesign.surface
+        emptySourceCard.contentViewMargins = NSSize(width: 18, height: 14)
+        emptySourceCard.translatesAutoresizingMaskIntoConstraints = false
+        emptySourceCard.wantsLayer = true
+        emptySourceCard.layer?.masksToBounds = false
+        if let emptyContent = emptySourceCard.contentView {
+            let emptyStack = NSStackView()
+            emptyStack.orientation = .horizontal
+            emptyStack.alignment = .centerY
+            emptyStack.spacing = 14
+            emptyStack.translatesAutoresizingMaskIntoConstraints = false
+
+            let tile = NSImageView(image: NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "添加来源") ?? NSImage())
+            tile.contentTintColor = PDMDesign.accentTint
+            tile.imageScaling = .scaleProportionallyUpOrDown
+            tile.wantsLayer = true
+            tile.layer?.cornerRadius = 10
+            tile.layer?.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10).cgColor
+            tile.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                tile.widthAnchor.constraint(equalToConstant: 48),
+                tile.heightAnchor.constraint(equalToConstant: 48)
+            ])
+
+            let copy = NSStackView()
+            copy.orientation = .vertical
+            copy.alignment = .leading
+            copy.spacing = 4
+            let title = NSTextField(labelWithString: "添加第一份记忆")
+            title.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
+            let detail = NSTextField(labelWithString: "选择一个文档或对话导出目录。只读取你授权的文件。")
+            detail.font = NSFont.systemFont(ofSize: 12)
+            detail.textColor = .secondaryLabelColor
+            copy.addArrangedSubview(title)
+            copy.addArrangedSubview(detail)
+            copy.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+            let addButton = NSButton(title: "＋  添加来源", target: self, action: #selector(handleAddFirstSource))
+            addButton.isBordered = false
+            addButton.controlSize = .regular
+            addButton.contentTintColor = .white
+            addButton.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            addButton.wantsLayer = true
+            addButton.layer?.cornerRadius = 8
+            addButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+            addButton.setContentHuggingPriority(.required, for: .horizontal)
+
+            emptyStack.addArrangedSubview(tile)
+            emptyStack.addArrangedSubview(copy)
+            emptyStack.addArrangedSubview(NSView())
+            emptyStack.addArrangedSubview(addButton)
+            emptyContent.addSubview(emptyStack)
+            NSLayoutConstraint.activate([
+                emptyStack.topAnchor.constraint(equalTo: emptyContent.topAnchor),
+                emptyStack.leadingAnchor.constraint(equalTo: emptyContent.leadingAnchor),
+                emptyStack.trailingAnchor.constraint(equalTo: emptyContent.trailingAnchor),
+                emptyStack.bottomAnchor.constraint(equalTo: emptyContent.bottomAnchor)
+            ])
+        }
 
         resultStack.orientation = .vertical
         resultStack.alignment = .leading
@@ -942,18 +1080,20 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         timelineBox.layer?.masksToBounds = true
 
         timelineInset = resultCardBox.bottomAnchor.constraint(equalTo:searchTabContainer.bottomAnchor,constant:-146)
-        searchTabContainer.addSubview(searchRow)
+        searchTabContainer.addSubview(searchBarBox)
         searchTabContainer.addSubview(filterRow)
         searchTabContainer.addSubview(projectChipsStack)
+        searchTabContainer.addSubview(emptySourceCard)
         searchTabContainer.addSubview(resultCardBox)
         searchTabContainer.addSubview(timelineBox)
 
         NSLayoutConstraint.activate([
-            searchRow.topAnchor.constraint(equalTo: searchTabContainer.topAnchor),
-            searchRow.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
-            searchRow.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+            searchBarBox.topAnchor.constraint(equalTo: searchTabContainer.topAnchor),
+            searchBarBox.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
+            searchBarBox.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+            searchBarBox.heightAnchor.constraint(equalToConstant: 58),
 
-            filterRow.topAnchor.constraint(equalTo: searchRow.bottomAnchor, constant: 8),
+            filterRow.topAnchor.constraint(equalTo: searchBarBox.bottomAnchor, constant: 10),
             filterRow.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
             filterRow.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
 
@@ -964,6 +1104,10 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             resultCardBox.topAnchor.constraint(equalTo: projectChipsStack.bottomAnchor, constant: 10),
             resultCardBox.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
             resultCardBox.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+            emptySourceCard.topAnchor.constraint(equalTo: projectChipsStack.bottomAnchor, constant: 10),
+            emptySourceCard.leadingAnchor.constraint(equalTo: searchTabContainer.leadingAnchor),
+            emptySourceCard.trailingAnchor.constraint(equalTo: searchTabContainer.trailingAnchor),
+            emptySourceCard.heightAnchor.constraint(equalToConstant: 86),
             timelineBox.heightAnchor.constraint(equalToConstant:136),
             resultCardBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
 
@@ -973,7 +1117,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             timelineInset
         ])
 
-        applyEngineBadge(text: "检索引擎：纯本地秒搜（无模型）", color: .systemGreen)
+        applyEngineBadge(text: "检索引擎：纯本地秒搜（无模型）", color: PDMDesign.accentTint)
     }
 
     private func applyEngineBadge(text: String, color: NSColor) {
@@ -988,11 +1132,17 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     private func setupTimelineBox() {
         timelineBox.boxType = .custom
-        timelineBox.cornerRadius = 10
-        timelineBox.borderWidth = 1
-        timelineBox.borderColor = NSColor.separatorColor
-        timelineBox.fillColor = NSColor.windowBackgroundColor
-        timelineBox.contentViewMargins = NSSize(width: 12, height: 10)
+        timelineBox.cornerRadius = PDMDesign.cardRadius
+        timelineBox.borderWidth = 0.8
+        timelineBox.borderColor = PDMDesign.line
+        timelineBox.fillColor = PDMDesign.surface
+        timelineBox.contentViewMargins = NSSize(width: 16, height: 12)
+        timelineBox.wantsLayer = true
+        timelineBox.layer?.masksToBounds = false
+        timelineBox.layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
+        timelineBox.layer?.shadowOpacity = 1
+        timelineBox.layer?.shadowRadius = 10
+        timelineBox.layer?.shadowOffset = CGSize(width: 0, height: 2)
 
         let outerStack = NSStackView()
         outerStack.orientation = .vertical
@@ -1071,11 +1221,11 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     private func setupConfigBox() {
         bridgeConfigBox.boxType = .custom
-        bridgeConfigBox.cornerRadius = 8
+        bridgeConfigBox.cornerRadius = PDMDesign.cardRadius
         bridgeConfigBox.borderWidth = 1
         bridgeConfigBox.borderColor = NSColor.separatorColor
         bridgeConfigBox.fillColor = NSColor.windowBackgroundColor
-        bridgeConfigBox.contentViewMargins = NSSize(width: 12, height: 10)
+        bridgeConfigBox.contentViewMargins = NSSize(width: 16, height: 12)
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -1176,8 +1326,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         default:
             let cloudTag = modelConfig.cloud.enabled ? " + 云端兜底" : ""
             modeBadge.stringValue = "  无感模式 · 平时纯本地秒搜\(cloudTag)  "
-            modeBadge.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.14)
-            modeBadge.textColor = .systemGreen
+            modeBadge.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10)
+            modeBadge.textColor = PDMDesign.accentTint
         }
     }
 
@@ -1708,9 +1858,21 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         quotePreviewView.isHidden = true
         quoteViewModeSegmented.isHidden = true
         resultActionStack.isHidden = true
+        resultCardBox.isHidden = true
+        emptySourceCard.isHidden = false
+        timelineBox.isHidden = true
+    }
+
+    @objc private func handleAddFirstSource() {
+        openSettings(section: .sources)
     }
 
     private func render(response: BridgeResponse, selectedId: String?) {
+        resultCardBox.isHidden = false
+        emptySourceCard.isHidden = true
+        let showTimeline = (UserDefaults.standard.object(forKey: "PDMShowBottomTimeline") as? Bool) ?? true
+        timelineBox.isHidden = !showTimeline
+        timelineInset.constant = showTimeline ? -146 : 0
         pairedWidth.isActive = false
         clearCandidates()
         currentQuoteText = ""
@@ -2456,14 +2618,14 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .trailing
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 396, height: 28))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
         let pill = NSView()
         pill.translatesAutoresizingMaskIntoConstraints = false
         pill.wantsLayer = true
-        pill.layer?.cornerRadius = 6
-        pill.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
+        pill.layer?.cornerRadius = 10
+        pill.layer?.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.08).cgColor
         pill.layer?.borderWidth = 0.5
-        pill.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
+        pill.layer?.borderColor = PDMDesign.line.cgColor
         self.resourceMonitorPill = pill
 
         resourceMonitorLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -2471,6 +2633,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         resourceMonitorLabel.textColor = .secondaryLabelColor
         resourceMonitorLabel.lineBreakMode = .byTruncatingTail
         resourceMonitorLabel.alignment = .right
+        resourceMonitorLabel.maximumNumberOfLines = 1
+        resourceMonitorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         pill.addSubview(resourceMonitorLabel)
         container.addSubview(pill)
@@ -2479,6 +2643,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             pill.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 4),
             pill.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             pill.heightAnchor.constraint(equalToConstant: 20),
+            pill.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
 
             resourceMonitorLabel.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 8),
             resourceMonitorLabel.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
@@ -2610,6 +2775,26 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         let mb = kb / 1024.0
         if mb < 1024.0 { return String(format: "%.1f MB", mb) }
         return String(format: "%.2f GB", mb / 1024.0)
+    }
+
+    /// 统一 AppKit 卡片的纸面、内描边与轻浮雕阴影。只调整 NSBox 本身，保留系统 contentView。
+    private func configureCard(
+        _ box: NSBox,
+        fill: NSColor,
+        radius: CGFloat,
+        shadowOpacity: Float
+    ) {
+        box.boxType = .custom
+        box.cornerRadius = radius
+        box.borderWidth = 0.8
+        box.borderColor = PDMDesign.line
+        box.fillColor = fill
+        box.wantsLayer = true
+        box.layer?.masksToBounds = false
+        box.layer?.shadowColor = NSColor.black.cgColor
+        box.layer?.shadowOpacity = shadowOpacity
+        box.layer?.shadowRadius = 12
+        box.layer?.shadowOffset = CGSize(width: 0, height: 3)
     }
 }
 

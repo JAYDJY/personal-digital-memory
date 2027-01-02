@@ -29,7 +29,7 @@ import tempfile
 from typing import Any
 import uuid
 
-from bundled_tools import tool_candidates
+from bundled_tools import tool_candidates, read_private, save_windows_private, run_tool
 
 import collector
 
@@ -565,7 +565,7 @@ def detect_restic_backend(restic_bin: str | None = None) -> dict[str, Any]:
         if not p.is_file() or not os.access(p, os.X_OK):
             continue
         try:
-            proc = subprocess.run(
+            proc = run_tool(
                 [str(p), "version"],
                 capture_output=True,
                 text=True,
@@ -606,10 +606,13 @@ def _ensure_repo_password(repo_root: Path) -> str:
     repo_root.mkdir(parents=True, exist_ok=True)
     key_file = repo_root / ".repo_key"
     if key_file.is_file():
-        pw = key_file.read_text(encoding="utf-8").strip()
+        pw = read_private(key_file).strip()
         if pw:
             return pw
     pw = secrets.token_urlsafe(32)
+    if os.name == "nt":
+        save_windows_private(key_file, pw)
+        return pw
     fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(pw + "\n")
@@ -642,10 +645,10 @@ def _run_restic(
         env.setdefault("GOMAXPROCS", "4")
         if sys.platform == "darwin" and shutil.which("taskpolicy"):
             cmd = ["taskpolicy", "-b", "nice", "-n", "15", *cmd]
-        elif shutil.which("nice"):
+        elif os.name != "nt" and shutil.which("nice"):
             cmd = ["nice", "-n", "15", *cmd]
 
-    return subprocess.run(
+    return run_tool(
         cmd,
         cwd=str(cwd) if cwd is not None else str(repo_root),
         env=env,
@@ -667,7 +670,7 @@ def _ensure_restic_repo_initialized(restic_bin: str, repo_root: Path) -> Path:
 def _stage_file_copy(
     source_path: Path,
     staging_dir: Path,
-) -> tuple[Path, str, int, int, int, bool]:
+) -> tuple[Path, str, int, int, int | str, bool]:
     """立即保留独立暂存副本，返回 (staged_path, sha256, size_bytes, mtime_ns, inode, concurrent_modified)。"""
     staging_dir.mkdir(parents=True, exist_ok=True)
     stat_before = os.stat(source_path)
@@ -701,7 +704,7 @@ def _stage_file_copy(
     except OSError:
         concurrent_modified = True
 
-    return staged_path, digest.hexdigest(), total, stat_before.st_mtime_ns, stat_before.st_ino, concurrent_modified
+    return staged_path, digest.hexdigest(), total, stat_before.st_mtime_ns, collector.sqlite_file_id(stat_before.st_ino), concurrent_modified
 
 
 def _store_in_local_cas(staged_path: Path, sha256_hex: str, repo_root: Path) -> tuple[str, Path]:
@@ -1194,6 +1197,7 @@ def scan_file_versions(
                         d
                         for d in sorted(dirnames)
                         if not is_builtin_excluded_dir(d)
+                        and not (os.name == "nt" and (Path(dirpath) / d).is_junction())
                         and not collector.is_path_excluded(Path(dirpath) / d, effective_excluded, root_dir=matched_root)
                     ]
                     for fname in sorted(filenames):
@@ -1210,7 +1214,7 @@ def scan_file_versions(
                 kept_dirs: list[str] = []
                 for dname in sorted(dirnames):
                     full_dir = Path(dirpath) / dname
-                    if is_builtin_excluded_dir(dname) or collector.is_path_excluded(
+                    if (os.name == "nt" and (full_dir.is_symlink() or full_dir.is_junction())) or is_builtin_excluded_dir(dname) or collector.is_path_excluded(
                         full_dir, effective_excluded, root_dir=root_real
                     ):
                         skipped_excluded += 1
@@ -1775,7 +1779,7 @@ def list_file_versions(
             "sha256": str(r["sha256"]),
             "size_bytes": int(r["size_bytes"]),
             "mtime_ns": int(r["mtime_ns"]),
-            "inode": int(r["inode"]) if r["inode"] is not None else None,
+            "inode": int(str(r["inode"]).removeprefix("id:")) if r["inode"] is not None else None,
             "captured_at": str(r["captured_at"]),
             "backend": str(r["backend"]),
             "snapshot_id": str(r["snapshot_id"]),

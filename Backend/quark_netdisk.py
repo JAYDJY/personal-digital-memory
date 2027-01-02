@@ -22,7 +22,8 @@ import atexit
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.utils import formatdate
-import fcntl
+from bundled_tools import read_private, save_windows_private
+from platform_support import data_directory, exclusive_lock
 import tempfile
 from contextlib import contextmanager
 import hashlib
@@ -94,7 +95,7 @@ def resolve_auth_file(repo_root: Path | None = None, db_path: Path | None = None
         if cand.is_file() or rr.name == "version_repo":
             return cand
         return rr / "quark_auth.json"
-    return Path.home() / "Library" / "Application Support" / "个人数字记忆" / "quark_auth.json"
+    return data_directory() / "quark_auth.json"
 
 
 def _normalize_cookie_string(raw_cookie: str) -> str:
@@ -175,7 +176,7 @@ def load_auth_credentials(auth_path: Path) -> dict[str, Any]:
     if not auth_path.is_file():
         return base
     try:
-        data = json.loads(auth_path.read_text(encoding="utf-8"))
+        data = json.loads(read_private(auth_path))
         if isinstance(data, dict):
             base.update(data)
     except (OSError, json.JSONDecodeError):
@@ -185,6 +186,8 @@ def load_auth_credentials(auth_path: Path) -> dict[str, Any]:
 
 def save_auth_credentials(auth_path: Path, updates: dict[str, Any]) -> dict[str, Any]:
     """原子写入夸克网盘凭据文件并强制 0600 权限（仅当前用户可读）。"""
+    if os.name == "nt" and not os.environ.get("PDM_WINDOWS_STORAGE"):
+        raise NotImplementedError("Windows 凭据保护尚未启用，拒绝明文保存")
     current = load_auth_credentials(auth_path)
     for k, v in updates.items():
         if v is not None:
@@ -193,6 +196,9 @@ def save_auth_credentials(auth_path: Path, updates: dict[str, Any]) -> dict[str,
             else:
                 current[k] = v
     current["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if os.name == "nt":
+        save_windows_private(auth_path, json.dumps(current, ensure_ascii=False))
+        return current
     auth_path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=auth_path.parent)
     tmp = Path(name)
@@ -214,8 +220,7 @@ def save_auth_credentials(auth_path: Path, updates: dict[str, Any]) -> dict[str,
 @contextmanager
 def _auth_lock(path):
     path.parent.mkdir(parents=True,exist_ok=True)
-    with open(path.with_suffix(".lock"),"a+") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+    with exclusive_lock(path.with_suffix(".lock")):
         yield
 
 
@@ -1340,12 +1345,14 @@ def ensure_quark_proxy(
     wait_seconds: float = 8.0,
 ) -> str | None:
     """确保指向夸克网盘远端目录的本机 Restic REST 适配代理正在运行，返回 `rest:http://127.0.0.1:<port>/`。"""
+    # Unix PID probes and termination are unsafe on Windows.
+    if os.name == "nt":
+        return None
     sp = _quark_state_file(repo_root)
     norm_root = normalize_quark_remote_path(remote_root)
     repo_root.mkdir(parents=True, exist_ok=True)
     lock_path = repo_root / ".quark_proxy.lock"
-    with open(lock_path, "a+") as lock_f:
-        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    with exclusive_lock(lock_path):
         if sp.is_file():
             try:
                 data = json.loads(sp.read_text(encoding="utf-8"))

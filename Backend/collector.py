@@ -34,6 +34,16 @@ from source_plugins import (
 
 HEAD_HASH_BYTES = 4096
 
+
+def sqlite_file_id(value: int) -> int | str:
+    """Keep existing cursor IDs compatible and wide Windows IDs lossless.
+
+    A nonnumeric prefix prevents INTEGER affinity from coercing large
+    decimal strings to floating point and losing low bits.
+    """
+    return value if -(1 << 63) <= value < (1 << 63) else f"id:{value}"
+
+
 EVIDENCE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("source_file", "TEXT"),
     ("byte_start", "INTEGER"),
@@ -306,8 +316,8 @@ def import_events(path: str | os.PathLike[str], db_path: str | os.PathLike[str])
             stat = os.fstat(f.fileno())
             file_size = stat.st_size
             mtime_ns = stat.st_mtime_ns
-            inode = stat.st_ino
-            dev = stat.st_dev
+            inode = sqlite_file_id(stat.st_ino)
+            dev = sqlite_file_id(stat.st_dev)
 
             if cursor_row is not None:
                 prev_offset, prev_inode, prev_dev, prev_head_len, prev_head_hash, prev_line = cursor_row
@@ -862,6 +872,9 @@ EXPORTS = {"wechat", "documents"}
 def _lexical_path(path):
     # macOS 系统提供的 /tmp、/var 映射允许使用，用户路径中的链接不跟随。
     path = Path(os.path.abspath(os.path.expanduser(path)))
+    if os.name == "nt":
+        from platform_support import expand_windows_alias
+        return expand_windows_alias(path)
     if len(path.parts) > 1 and path.parts[1] in ("var", "tmp"):
         path = Path("/", path.parts[1]).resolve().joinpath(*path.parts[2:])
     return path
@@ -887,15 +900,19 @@ def _allowed(config, source, path):
 @contextmanager
 def _open_checked(path):
     path = _lexical_path(path)
-    base = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        for part in path.parts[1:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+    if os.name == "nt":
+        from platform_support import windows_source_fd
+        fd = windows_source_fd(path)
+    else:
+        base = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in path.parts[1:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+                os.close(base)
+                base = child
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=base)
+        finally:
             os.close(base)
-            base = child
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=base)
-    finally:
-        os.close(base)
     with os.fdopen(fd, "rb") as f:
         before = os.fstat(fd)
         if not statmod.S_ISREG(before.st_mode) or path.resolve() != path or not os.path.samestat(before,path.stat()):
@@ -1185,8 +1202,8 @@ def import_from_sources(
 
                     file_size = stat.st_size
                     mtime_ns = stat.st_mtime_ns
-                    inode = stat.st_ino
-                    dev = stat.st_dev
+                    inode = sqlite_file_id(stat.st_ino)
+                    dev = sqlite_file_id(stat.st_dev)
 
                     cursor_row = conn.execute(
                         """

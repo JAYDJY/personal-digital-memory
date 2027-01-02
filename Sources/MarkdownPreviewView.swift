@@ -29,33 +29,46 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
 
     private func setupViews() {
         wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.borderWidth = 1
-        layer?.borderColor = NSColor.separatorColor.cgColor
-        layer?.masksToBounds = true
+        layer?.cornerRadius = PDMDesign.cardRadius
+        layer?.borderWidth = 0.8
+        layer?.borderColor = PDMDesign.line.cgColor
+        layer?.backgroundColor = PDMDesign.surface.cgColor
+        layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
+        layer?.shadowOpacity = 1
+        layer?.shadowRadius = 12
+        layer?.shadowOffset = CGSize(width: 0, height: 3)
+        layer?.masksToBounds = false
 
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
+        webView.wantsLayer = true
+        webView.layer?.cornerRadius = PDMDesign.cardRadius
+        webView.layer?.masksToBounds = true
         webView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(webView)
 
         rawScrollView.hasVerticalScroller = true
         rawScrollView.borderType = .noBorder
         rawScrollView.drawsBackground = true
-        rawScrollView.backgroundColor = NSColor.textBackgroundColor
+        rawScrollView.backgroundColor = PDMDesign.surface
         rawScrollView.translatesAutoresizingMaskIntoConstraints = false
         rawScrollView.isHidden = true
 
         rawTextView.isEditable = false
         rawTextView.isSelectable = true
         rawTextView.isRichText = false
-        rawTextView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        rawTextView.textContainerInset = NSSize(width: 12, height: 10)
+        rawTextView.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        rawTextView.textColor = .labelColor
+        rawTextView.backgroundColor = PDMDesign.surface
+        rawTextView.textContainerInset = NSSize(width: 22, height: 18)
         rawTextView.isVerticallyResizable = true
         rawTextView.isHorizontallyResizable = false
         rawTextView.autoresizingMask = [.width]
         rawTextView.textContainer?.widthTracksTextView = true
         rawScrollView.documentView = rawTextView
+        rawScrollView.wantsLayer = true
+        rawScrollView.layer?.cornerRadius = PDMDesign.cardRadius
+        rawScrollView.layer?.masksToBounds = true
         addSubview(rawScrollView)
 
         NSLayoutConstraint.activate([
@@ -140,47 +153,47 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
         <style>
           :root {
             color-scheme: light dark;
-            --fg: #1f2328;
-            --fg-muted: #59636e;
+            --fg: #1d1d1f;
+            --fg-muted: #6e6e73;
             --bg: #ffffff;
-            --bg-subtle: #f6f8fa;
-            --border: #d1d9e0;
-            --accent: #0969da;
-            --accent-bg: rgba(9, 105, 218, 0.10);
-            --quote-border: #d0d7de;
+            --bg-subtle: #f4f5f8;
+            --border: rgba(15, 23, 42, 0.10);
+            --accent: #0071e3;
+            --accent-bg: rgba(0, 113, 227, 0.10);
+            --quote-border: rgba(0, 113, 227, 0.36);
           }
           @media (prefers-color-scheme: dark) {
             :root {
-              --fg: #e6edf3;
-              --fg-muted: #9198a1;
-              --bg: #1e1f22;
-              --bg-subtle: #26292e;
-              --border: #3d444d;
-              --accent: #58a6ff;
-              --accent-bg: rgba(88, 166, 255, 0.16);
-              --quote-border: #3d444d;
+              --fg: #f5f5f7;
+              --fg-muted: #a1a1a6;
+              --bg: #242528;
+              --bg-subtle: #2d2f33;
+              --border: rgba(255, 255, 255, 0.12);
+              --accent: #2997ff;
+              --accent-bg: rgba(41, 151, 255, 0.16);
+              --quote-border: rgba(41, 151, 255, 0.45);
             }
           }
           * { box-sizing: border-box; }
           body {
             margin: 0;
-            padding: 16px 20px 22px 20px;
+            padding: 30px 42px 42px 42px;
             font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
-            font-size: 13.5px;
-            line-height: 1.72;
+            font-size: 14px;
+            line-height: 1.78;
             color: var(--fg);
             background: var(--bg);
             word-wrap: break-word;
             -webkit-font-smoothing: antialiased;
           }
           h1, h2, h3, h4 {
-            margin: 18px 0 10px 0;
+            margin: 24px 0 12px 0;
             font-weight: 600;
             line-height: 1.35;
           }
           h1:first-child, h2:first-child, h3:first-child, h4:first-child, p:first-child { margin-top: 0; }
-          h1 { font-size: 19px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-          h2 { font-size: 16px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
+          h1 { font-size: 24px; letter-spacing: -0.02em; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+          h2 { font-size: 19px; letter-spacing: -0.01em; padding-bottom: 7px; border-bottom: 1px solid var(--border); }
           h3 { font-size: 14.5px; }
           h4 { font-size: 13.5px; color: var(--fg-muted); }
           p { margin: 8px 0 10px 0; }
@@ -190,26 +203,26 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
           hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
           blockquote {
             margin: 10px 0;
-            padding: 8px 14px;
+            padding: 12px 16px;
             color: var(--fg-muted);
             background: var(--bg-subtle);
-            border-left: 3.5px solid var(--accent);
-            border-radius: 0 6px 6px 0;
+            border-left: 3px solid var(--quote-border);
+            border-radius: 10px;
           }
           blockquote p { margin: 2px 0; }
           code {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
             font-size: 12px;
             padding: 2px 5px;
-            border-radius: 5px;
+            border-radius: 6px;
             background: var(--bg-subtle);
             border: 1px solid var(--border);
           }
           pre {
             margin: 10px 0 12px 0;
-            padding: 12px 14px;
+            padding: 14px 16px;
             overflow-x: auto;
-            border-radius: 8px;
+            border-radius: 10px;
             background: var(--bg-subtle);
             border: 1px solid var(--border);
           }
@@ -228,7 +241,7 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
             display: table;
           }
           th, td {
-            padding: 7px 10px;
+            padding: 9px 11px;
             border: 1px solid var(--border);
             text-align: left;
             vertical-align: top;
@@ -254,8 +267,8 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
           }
           details.thinking-box {
             margin: 0 0 14px 0;
-            padding: 8px 12px;
-            border-radius: 8px;
+            padding: 10px 14px;
+            border-radius: 10px;
             background: var(--bg-subtle);
             border: 1px solid var(--border);
           }

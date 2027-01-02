@@ -734,10 +734,12 @@ public final class CloudArchiveView: NSView {
         targetStrip.distribution = .fillEqually
         targetStrip.spacing = 10
         targetStrip.translatesAutoresizingMaskIntoConstraints = false
-        for (i,label) in targetLabels.enumerated() {
+        for label in targetLabels {
             let tile = NSBox()
-            configureCardBox(tile,fillColor:[NSColor.systemBlue,.systemIndigo,.systemTeal][i].withAlphaComponent(0.08))
+            configureCardBox(tile,fillColor:NSColor.controlBackgroundColor)
+            tile.cornerRadius = PDMDesign.smallRadius
             label.font = .systemFont(ofSize:13,weight:.medium)
+            label.textColor = .labelColor
             label.alignment = .center
             label.translatesAutoresizingMaskIntoConstraints = false
             tile.contentView?.addSubview(label)
@@ -831,6 +833,7 @@ public final class CloudArchiveView: NSView {
 
         refreshButton.bezelStyle = .rounded
         refreshButton.controlSize = .small
+        refreshButton.contentTintColor = .secondaryLabelColor
         refreshButton.target = self
         refreshButton.action = #selector(handleRefreshClicked)
         refreshButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -883,12 +886,14 @@ public final class CloudArchiveView: NSView {
 
         authorizeGDriveButton.bezelStyle = .rounded
         authorizeGDriveButton.controlSize = .small
+        authorizeGDriveButton.contentTintColor = .controlAccentColor
         authorizeGDriveButton.target = self
         authorizeGDriveButton.action = #selector(handleAuthorizeGDriveClicked)
         authorizeGDriveButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         testRemoteButton.bezelStyle = .rounded
         testRemoteButton.controlSize = .small
+        testRemoteButton.contentTintColor = .secondaryLabelColor
         testRemoteButton.target = self
         testRemoteButton.action = #selector(handleTestRemoteClicked)
         testRemoteButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -955,7 +960,7 @@ public final class CloudArchiveView: NSView {
     }
 
     private func setupWhitelistBox() {
-        configureCardBox(whitelistBox, fillColor: NSColor.windowBackgroundColor)
+        configureCardBox(whitelistBox, fillColor: NSColor.controlBackgroundColor)
         whitelistBox.contentViewMargins = NSSize(width: 9, height: 7)
 
         let container = NSView()
@@ -974,7 +979,8 @@ public final class CloudArchiveView: NSView {
         whitelistNoticeLabel.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
 
         whitelistScrollView.hasVerticalScroller = true
-        whitelistScrollView.borderType = .bezelBorder
+        whitelistScrollView.borderType = .noBorder
+        whitelistScrollView.drawsBackground = false
         whitelistScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = CloudArchiveFlippedView()
@@ -1004,6 +1010,7 @@ public final class CloudArchiveView: NSView {
         for btn in [addProjectButton, addDirButton, removeWhitelistButton] {
             btn.bezelStyle = .rounded
             btn.controlSize = .small
+            btn.contentTintColor = .secondaryLabelColor
             btn.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         addProjectButton.target = self
@@ -1048,7 +1055,7 @@ public final class CloudArchiveView: NSView {
     }
 
     private func setupStatsQueueBox() {
-        configureCardBox(statsQueueBox, fillColor: NSColor.windowBackgroundColor)
+        configureCardBox(statsQueueBox, fillColor: NSColor.controlBackgroundColor)
         statsQueueBox.contentViewMargins = NSSize(width: 9, height: 7)
 
         let container = NSView()
@@ -1072,8 +1079,8 @@ public final class CloudArchiveView: NSView {
         freedSpaceBadge.layer?.masksToBounds = true
         freedSpaceBadge.usesSingleLineMode = true
         freedSpaceBadge.lineBreakMode = .byTruncatingTail
-        freedSpaceBadge.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.14)
-        freedSpaceBadge.textColor = .systemGreen
+        freedSpaceBadge.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10)
+        freedSpaceBadge.textColor = .controlAccentColor
         freedSpaceBadge.setContentHuggingPriority(.required, for: .horizontal)
         freedSpaceBadge.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
 
@@ -1134,6 +1141,11 @@ public final class CloudArchiveView: NSView {
         queueRow.translatesAutoresizingMaskIntoConstraints = false
 
         queueBadgeLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        queueBadgeLabel.wantsLayer = true
+        queueBadgeLabel.layer?.cornerRadius = 8
+        queueBadgeLabel.layer?.masksToBounds = true
+        queueBadgeLabel.alignment = .center
+        queueBadgeLabel.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.72)
         queueBadgeLabel.usesSingleLineMode = true
         queueBadgeLabel.lineBreakMode = .byTruncatingTail
         queueBadgeLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1148,6 +1160,7 @@ public final class CloudArchiveView: NSView {
 
         pauseQueueButton.bezelStyle = .rounded
         pauseQueueButton.controlSize = .small
+        pauseQueueButton.contentTintColor = .secondaryLabelColor
         pauseQueueButton.target = self
         pauseQueueButton.action = #selector(handlePauseQueueClicked)
         pauseQueueButton.isHidden = true
@@ -1155,6 +1168,7 @@ public final class CloudArchiveView: NSView {
 
         queueRefreshButton.bezelStyle = .rounded
         queueRefreshButton.controlSize = .small
+        queueRefreshButton.contentTintColor = .secondaryLabelColor
         queueRefreshButton.target = self
         queueRefreshButton.action = #selector(handleRefreshClicked)
         queueRefreshButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1195,7 +1209,7 @@ public final class CloudArchiveView: NSView {
     }
 
     private func setupArchivesBox() {
-        configureCardBox(archivesBox, fillColor: NSColor.windowBackgroundColor)
+        configureCardBox(archivesBox, fillColor: NSColor.controlBackgroundColor)
         archivesBox.contentViewMargins = NSSize(width: 9, height: 7)
 
         let container = NSView()
@@ -1269,7 +1283,8 @@ public final class CloudArchiveView: NSView {
 
         // Scrollable archive list
         archivesScrollView.hasVerticalScroller = true
-        archivesScrollView.borderType = .bezelBorder
+        archivesScrollView.borderType = .noBorder
+        archivesScrollView.drawsBackground = false
         archivesScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = CloudArchiveFlippedView()
@@ -1307,6 +1322,7 @@ public final class CloudArchiveView: NSView {
         for btn in [verifyButton, releaseButton, rehydrateButton, retrieveButton] {
             btn.bezelStyle = .rounded
             btn.controlSize = .small
+            btn.contentTintColor = .secondaryLabelColor
             btn.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         verifyButton.target = self
@@ -1406,15 +1422,9 @@ public final class CloudArchiveView: NSView {
         if !powerStatus.ok {
             powerBadge.backgroundColor = NSColor.systemGray.withAlphaComponent(0.18)
             powerBadge.textColor = .secondaryLabelColor
-        } else if powerStatus.onACPower {
-            powerBadge.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.16)
-            powerBadge.textColor = .systemGreen
-        } else if powerStatus.batteryPercent >= 0 && powerStatus.batteryPercent <= cloudConfig.lowBatteryThreshold {
-            powerBadge.backgroundColor = NSColor.systemRed.withAlphaComponent(0.16)
-            powerBadge.textColor = .systemRed
         } else {
-            powerBadge.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.16)
-            powerBadge.textColor = .systemOrange
+            powerBadge.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10)
+            powerBadge.textColor = .controlAccentColor
         }
     }
 
@@ -1443,13 +1453,19 @@ public final class CloudArchiveView: NSView {
             let btn = NSButton(title: title, target: self, action: #selector(handleWhitelistItemSelected(_:)))
             btn.bezelStyle = .rounded
             btn.controlSize = .small
+            btn.isBordered = false
+            btn.wantsLayer = true
+            btn.layer?.cornerRadius = 9
             btn.alignment = .left
             btn.lineBreakMode = .byTruncatingMiddle
             btn.identifier = NSUserInterfaceItemIdentifier("\(entry.kind)::\(entry.value)")
             btn.toolTip = title
             btn.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
             let isSelected = (selectedWhitelistEntry?.kind == entry.kind && selectedWhitelistEntry?.value == entry.value)
-            btn.contentTintColor = isSelected ? .controlAccentColor : nil
+            btn.contentTintColor = isSelected ? .controlAccentColor : .labelColor
+            btn.layer?.backgroundColor = (isSelected
+                ? NSColor.controlAccentColor.withAlphaComponent(0.10)
+                : NSColor.windowBackgroundColor.withAlphaComponent(0.72)).cgColor
             whitelistStack.addArrangedSubview(btn)
             btn.widthAnchor.constraint(equalTo: whitelistStack.widthAnchor).isActive = true
         }
@@ -1466,7 +1482,11 @@ public final class CloudArchiveView: NSView {
         queueBadgeLabel.stringValue = cloudConfig.enabled
             ? "离线待上传队列：\(queuePendingCount) 项"
             : "上传已关闭 · 待传：\(queuePendingCount) 项"
-        queueBadgeLabel.textColor = queuePendingCount > 0 ? .systemOrange : .secondaryLabelColor
+        queueBadgeLabel.textColor = queuePendingCount > 0 ? .controlAccentColor : .secondaryLabelColor
+        queueBadgeLabel.backgroundColor = queuePendingCount > 0
+            ? NSColor.controlAccentColor.withAlphaComponent(0.10)
+            : NSColor.controlBackgroundColor.withAlphaComponent(0.72)
+        queueBadgeLabel.layer?.backgroundColor = queueBadgeLabel.backgroundColor?.cgColor
         syncQueueButton.isEnabled = cloudConfig.enabled && !isQueueSyncInFlight
         pauseQueueButton.isHidden = !isQueueSyncInFlight
 
@@ -1557,7 +1577,6 @@ public final class CloudArchiveView: NSView {
     }
 
     private func makeArchiveRowButton(item: CloudArchiveItem) -> NSButton {
-        let passed = passedProviders(for: item)
         let snapText = item.shortSnapshotId
         let provs = item.remoteProviders.isEmpty ? [item.remoteProvider] : item.remoteProviders
         let providerLabel: String
@@ -1592,6 +1611,12 @@ public final class CloudArchiveView: NSView {
         btn.identifier = NSUserInterfaceItemIdentifier(item.versionId)
         btn.bezelStyle = .rounded
         btn.controlSize = .small
+        btn.isBordered = false
+        btn.wantsLayer = true
+        btn.layer?.cornerRadius = 9
+        btn.layer?.backgroundColor = (item.versionId == selectedVersionId
+            ? NSColor.controlAccentColor.withAlphaComponent(0.10)
+            : NSColor.windowBackgroundColor.withAlphaComponent(0.72)).cgColor
         btn.alignment = .left
         btn.lineBreakMode = .byTruncatingMiddle
         btn.font = NSFont.systemFont(ofSize: 11.5)
@@ -1601,10 +1626,8 @@ public final class CloudArchiveView: NSView {
 
         if item.versionId == selectedVersionId {
             btn.contentTintColor = .controlAccentColor
-        } else if item.storageTier == "cold_cloud" {
-            btn.contentTintColor = .systemBlue
-        } else if passed.isEmpty && item.cloudSnapshotId != nil {
-            btn.contentTintColor = .systemOrange
+        } else {
+            btn.contentTintColor = .labelColor
         }
         return btn
     }
@@ -2773,11 +2796,17 @@ public final class CloudArchiveView: NSView {
 
     private func configureCardBox(_ box: NSBox, fillColor: NSColor) {
         box.boxType = .custom
-        box.cornerRadius = 8
+        box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 1
-        box.borderColor = NSColor.separatorColor
+        box.borderColor = PDMDesign.line.withAlphaComponent(0.48)
         box.fillColor = fillColor
         box.translatesAutoresizingMaskIntoConstraints = false
+        box.wantsLayer = true
+        box.layer?.masksToBounds = false
+        box.layer?.shadowColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        box.layer?.shadowOpacity = 1
+        box.layer?.shadowRadius = 8
+        box.layer?.shadowOffset = NSSize(width: 0, height: -2)
     }
 
     private func embedView(_ child: NSView, in box: NSBox) {
@@ -2813,10 +2842,10 @@ extension CloudArchiveView {
         syncQueueButton.bezelColor = style.accent
         for box in [topControlBox,whitelistBox,statsQueueBox,archivesBox] {
             box.cornerRadius = 13
-            box.borderColor = style.accent.withAlphaComponent(0.2)
+            box.borderColor = PDMDesign.line.withAlphaComponent(0.48)
         }
-        topControlBox.fillColor = style.accent.withAlphaComponent(0.045)
-        statsQueueBox.fillColor = style.accent.withAlphaComponent(0.055)
+        topControlBox.fillColor = .controlBackgroundColor
+        statsQueueBox.fillColor = .controlBackgroundColor
         whitelistBox.fillColor = .controlBackgroundColor
         archivesBox.fillColor = .controlBackgroundColor
     }

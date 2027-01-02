@@ -117,8 +117,8 @@ public final class SettingsWindowController: NSWindowController {
         let sidebarBox = NSBox()
         sidebarBox.boxType = .custom
         sidebarBox.borderWidth = 0
-        sidebarBox.fillColor = NSColor.windowBackgroundColor
-        sidebarBox.contentViewMargins = NSSize(width: 10, height: 14)
+        sidebarBox.fillColor = NSColor.clear
+        sidebarBox.contentViewMargins = NSSize(width: 0, height: 0)
         sidebarBox.translatesAutoresizingMaskIntoConstraints = false
         sidebarBox.setContentHuggingPriority(.defaultLow, for: .vertical)
         sidebarBox.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
@@ -149,12 +149,22 @@ public final class SettingsWindowController: NSWindowController {
         }
 
         if let boxContent = sidebarBox.contentView {
+            let sidebarEffect = NSVisualEffectView()
+            sidebarEffect.material = .sidebar
+            sidebarEffect.blendingMode = .behindWindow
+            sidebarEffect.state = .active
+            sidebarEffect.translatesAutoresizingMaskIntoConstraints = false
+            boxContent.addSubview(sidebarEffect)
             boxContent.addSubview(sidebarStack)
             NSLayoutConstraint.activate([
-                sidebarStack.topAnchor.constraint(equalTo: boxContent.topAnchor),
-                sidebarStack.leadingAnchor.constraint(equalTo: boxContent.leadingAnchor),
-                sidebarStack.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor),
-                sidebarStack.bottomAnchor.constraint(lessThanOrEqualTo: boxContent.bottomAnchor)
+                sidebarEffect.topAnchor.constraint(equalTo: boxContent.topAnchor),
+                sidebarEffect.leadingAnchor.constraint(equalTo: boxContent.leadingAnchor),
+                sidebarEffect.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor),
+                sidebarEffect.bottomAnchor.constraint(equalTo: boxContent.bottomAnchor),
+                sidebarStack.topAnchor.constraint(equalTo: boxContent.topAnchor, constant: 14),
+                sidebarStack.leadingAnchor.constraint(equalTo: boxContent.leadingAnchor, constant: 12),
+                sidebarStack.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor, constant: -12),
+                sidebarStack.bottomAnchor.constraint(lessThanOrEqualTo: boxContent.bottomAnchor, constant: -14)
             ])
         }
 
@@ -190,7 +200,7 @@ public final class SettingsWindowController: NSWindowController {
         StudioStyle.shared.settingsRefresh = { [weak self, weak sidebarBox] in
             let style = StudioStyle.shared
             self?.window?.appearance = style.appearance
-            sidebarBox?.fillColor = style.accent.withAlphaComponent(0.08)
+            sidebarBox?.fillColor = NSColor.clear
             guard let self else { return }
             for (section, button) in self.sidebarButtons {
                 button.updateAppearance(active: section == self.currentSection, accent: style.accent)
@@ -225,10 +235,10 @@ public final class SettingsWindowController: NSWindowController {
         view.translatesAutoresizingMaskIntoConstraints = false
         contentHost.addSubview(view)
         NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 14),
-            view.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 16),
-            view.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -16),
-            view.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -14)
+            view.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 20),
+            view.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 22),
+            view.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -22),
+            view.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -20)
         ])
         sectionViews[section] = view
         return view
@@ -241,7 +251,7 @@ public final class SettingsWindowController: NSWindowController {
         stack.spacing = 14
 
         let header = NSTextField(labelWithString: "通用与界面显示")
-        header.font = NSFont.systemFont(ofSize: 15, weight: .bold)
+        header.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         stack.addArrangedSubview(header)
 
         let uiCard = makeCard()
@@ -294,9 +304,9 @@ public final class SettingsWindowController: NSWindowController {
         btnRow.orientation = .horizontal
         btnRow.spacing = 8
         let openDirBtn = NSButton(title: "在访达中打开证据目录", target: self, action: #selector(handleOpenEvidenceDirClicked))
-        openDirBtn.bezelStyle = .rounded
+        stylePillButton(openDirBtn)
         let editPathBtn = NSButton(title: "调整数据库/引擎路径…", target: self, action: #selector(handleOpenPathConfigClicked))
-        editPathBtn.bezelStyle = .rounded
+        stylePillButton(editPathBtn)
         btnRow.addArrangedSubview(openDirBtn)
         btnRow.addArrangedSubview(editPathBtn)
 
@@ -320,7 +330,7 @@ public final class SettingsWindowController: NSWindowController {
         stack.spacing = 14
 
         let header = NSTextField(labelWithString: "云归档校验与释放策略")
-        header.font = NSFont.systemFont(ofSize: 15, weight: .bold)
+        header.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         stack.addArrangedSubview(header)
 
         let card = makeCard()
@@ -370,7 +380,7 @@ public final class SettingsWindowController: NSWindowController {
         stack.spacing = 14
 
         let header = NSTextField(labelWithString: "系统权限与版本信息")
-        header.font = NSFont.systemFont(ofSize: 15, weight: .bold)
+        header.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         stack.addArrangedSubview(header)
 
         let permCard = makeCard()
@@ -389,11 +399,11 @@ public final class SettingsWindowController: NSWindowController {
         btnRow.orientation = .horizontal
         btnRow.spacing = 8
         let fdaBtn = NSButton(title: "打开完全磁盘访问设置", target: self, action: #selector(handleOpenFullDiskAccess))
-        fdaBtn.bezelStyle = .rounded
+        stylePillButton(fdaBtn)
         let accBtn = NSButton(title: "打开辅助功能设置", target: self, action: #selector(handleOpenAccessibility))
-        accBtn.bezelStyle = .rounded
+        stylePillButton(accBtn)
         let refreshBtn = NSButton(title: "刷新状态", target: self, action: #selector(handleRefreshPermStatus))
-        refreshBtn.bezelStyle = .rounded
+        stylePillButton(refreshBtn)
         btnRow.addArrangedSubview(fdaBtn)
         btnRow.addArrangedSubview(accBtn)
         btnRow.addArrangedSubview(refreshBtn)
@@ -599,11 +609,11 @@ public final class SettingsWindowController: NSWindowController {
     private func makeCard() -> NSBox {
         let box = NSBox()
         box.boxType = .custom
-        box.cornerRadius = 8
-        box.borderWidth = 1
-        box.borderColor = NSColor.separatorColor
+        box.cornerRadius = PDMDesign.cardRadius
+        box.borderWidth = 0.5
+        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
         box.fillColor = NSColor.controlBackgroundColor
-        box.contentViewMargins = NSSize(width: 14, height: 12)
+        box.contentViewMargins = NSSize(width: 18, height: 14)
         box.translatesAutoresizingMaskIntoConstraints = false
         return box
     }
@@ -618,6 +628,13 @@ public final class SettingsWindowController: NSWindowController {
             view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             view.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
+    }
+
+    private func stylePillButton(_ button: NSButton, emphasis: Bool = false) {
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        button.contentTintColor = emphasis ? NSColor.systemOrange : NSColor.labelColor
     }
 
     private func makeToggleRow(title: String, subtitle: String, toggle: NSSwitch) -> NSView {
@@ -654,7 +671,7 @@ private final class SettingsSidebarButton: NSButton {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = PDMDesign.navigationRadius
     }
 
     required init?(coder: NSCoder) {
@@ -694,10 +711,10 @@ private final class SettingsSidebarButton: NSButton {
 
     private func applyVisuals() {
         if isActive {
-            layer?.backgroundColor = accentColor.withAlphaComponent(0.18).cgColor
-            contentTintColor = accentColor
+            layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.20).cgColor
+            contentTintColor = NSColor.systemOrange
         } else if isHovered {
-            layer?.backgroundColor = accentColor.withAlphaComponent(0.09).cgColor
+            layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.10).cgColor
             contentTintColor = .labelColor
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor

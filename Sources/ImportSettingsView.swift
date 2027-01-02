@@ -238,14 +238,14 @@ public final class ImportSettingsView: NSView {
         authorizedDirsStack.spacing = 6
 
         let addAuthButton = NSButton(title: "+ 添加授权目录...", target: self, action: #selector(handleAddAuthorizedDir))
-        addAuthButton.bezelStyle = .rounded
+        stylePillButton(addAuthButton)
 
         let detectStandardButton = NSButton(
             title: "检测并添加本机 AI 工具目录",
             target: self,
             action: #selector(handleDetectStandardToolDirs)
         )
-        detectStandardButton.bezelStyle = .rounded
+        stylePillButton(detectStandardButton)
 
         let authBtnRow = NSStackView()
         authBtnRow.orientation = .horizontal
@@ -271,7 +271,7 @@ public final class ImportSettingsView: NSView {
         excludedDirsStack.spacing = 6
 
         let addExcludeButton = NSButton(title: "+ 添加排除目录...", target: self, action: #selector(handleAddExcludedDir))
-        addExcludeButton.bezelStyle = .rounded
+        stylePillButton(addExcludeButton)
 
         excludeStack.addArrangedSubview(excludedDirsStack)
         excludedDirsStack.widthAnchor.constraint(equalTo: excludeStack.widthAnchor).isActive = true
@@ -290,11 +290,11 @@ public final class ImportSettingsView: NSView {
         buttonRow.alignment = .centerY
         buttonRow.spacing = 10
 
-        previewImportButton.bezelStyle = .rounded
+        stylePillButton(previewImportButton)
         previewImportButton.target = self
         previewImportButton.action = #selector(handlePreviewImportClicked)
 
-        importButton.bezelStyle = .rounded
+        stylePillButton(importButton, emphasis: true)
         importButton.contentTintColor = .controlAccentColor
         importButton.target = self
         importButton.action = #selector(handlePreviewImportClicked)
@@ -306,7 +306,7 @@ public final class ImportSettingsView: NSView {
         rebuildClearScopePopup()
         clearScopePopup.controlSize = .regular
 
-        clearButton.bezelStyle = .rounded
+        stylePillButton(clearButton)
         clearButton.contentTintColor = .systemRed
         clearButton.target = self
         clearButton.action = #selector(handleClearRecordsClicked)
@@ -342,19 +342,26 @@ public final class ImportSettingsView: NSView {
     private func makeCardBox(fillColor: NSColor = NSColor.controlBackgroundColor) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
-        box.cornerRadius = 10
-        box.borderWidth = 1
-        box.borderColor = NSColor.separatorColor
+        box.cornerRadius = PDMDesign.cardRadius
+        box.borderWidth = 0.5
+        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
         box.fillColor = fillColor
-        box.contentViewMargins = NSSize(width: 12, height: 10)
+        box.contentViewMargins = NSSize(width: 16, height: 14)
         return box
+    }
+
+    private func stylePillButton(_ button: NSButton, emphasis: Bool = false) {
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        button.contentTintColor = emphasis ? NSColor.systemOrange : NSColor.labelColor
     }
 
     private func makeSectionStack(title: String, subtitle: String) -> NSStackView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
+        stack.spacing = 10
 
         let headerRow = NSStackView()
         headerRow.orientation = .horizontal
@@ -362,7 +369,7 @@ public final class ImportSettingsView: NSView {
         headerRow.spacing = 8
 
         let titleLbl = NSTextField(labelWithString: title)
-        titleLbl.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        titleLbl.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
         let subLbl = NSTextField(labelWithString: subtitle)
         subLbl.font = NSFont.systemFont(ofSize: 11)
         subLbl.textColor = .secondaryLabelColor
@@ -535,7 +542,7 @@ public final class ImportSettingsView: NSView {
             pathLbl.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
             let removeBtn = NSButton(title: "移除", target: self, action: removeAction)
-            removeBtn.bezelStyle = .rounded
+            stylePillButton(removeBtn)
             removeBtn.controlSize = .small
             removeBtn.identifier = NSUserInterfaceItemIdentifier(dirPath)
 

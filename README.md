@@ -9,7 +9,7 @@
   <a href="https://github.com/JAYDJY/personal-digital-memory/releases">更新记录</a>　·　
   <a href="https://github.com/JAYDJY/personal-digital-memory/issues">反馈问题</a>
 </p>
-<p align="center"><sub>macOS 26+　 ·　 Apple Silicon　 ·　 本地检索无需 API Key　 ·　 MIT</sub></p>
+<p align="center"><sub>macOS 26+　 ·　 Apple Silicon　 ·　 原生 Swift / AppKit 质感　 ·　 本地检索无需 API Key　 ·　 MIT</sub></p>
 
 ![个人数字记忆首页，展示智能复盘、快捷提问和虚构的星河观测计划记录](Docs/Media/home.png)
 
@@ -95,7 +95,9 @@
 </details>
 
 <details>
-<summary><strong>自定义首页、主题和动态伴侣</strong></summary>
+<summary><strong>自定义首页、主题、原生质感与动态伴侣</strong></summary>
+
+M9.1.1.1（v2.4.2）全面升级了原生 Swift / AppKit 界面：冷灰毛玻璃侧栏、纯白浮雕阅读纸面、轻量胶囊筛选栏与分组设置卡片，保持全站统一克制的 Apple 质感。
 
 首页可直接选择「近 24 小时做了什么」「近 7 天复盘」或「本周文档变化」。切换到「记忆检索」后，快捷入口会显示最近项目。
 

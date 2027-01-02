@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import atexit
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import fcntl
+from bundled_tools import read_private, save_windows_private
+from platform_support import data_directory, exclusive_lock
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -82,7 +83,7 @@ def resolve_oauth_file(repo_root: Path | None = None, db_path: Path | None = Non
         if cand.is_file() or rr.name == "version_repo":
             return cand
         return rr / "baidu_oauth.json"
-    return Path.home() / "Library" / "Application Support" / "个人数字记忆" / "baidu_oauth.json"
+    return data_directory() / "baidu_oauth.json"
 
 
 def load_oauth_credentials(oauth_path: Path) -> dict[str, Any]:
@@ -102,7 +103,7 @@ def load_oauth_credentials(oauth_path: Path) -> dict[str, Any]:
     if not oauth_path.is_file():
         return base
     try:
-        raw = json.loads(oauth_path.read_text(encoding="utf-8"))
+        raw = json.loads(read_private(oauth_path))
         if isinstance(raw, dict):
             base.update(raw)
     except (OSError, json.JSONDecodeError):
@@ -112,6 +113,8 @@ def load_oauth_credentials(oauth_path: Path) -> dict[str, Any]:
 
 def save_oauth_credentials(oauth_path: Path, data: dict[str, Any]) -> dict[str, Any]:
     """原子保存百度网盘 OAuth 凭据文件并强制设置 0600 权限。"""
+    if os.name == "nt" and not os.environ.get("PDM_WINDOWS_STORAGE"):
+        raise NotImplementedError("Windows 凭据保护尚未启用，拒绝明文保存")
     current = load_oauth_credentials(oauth_path)
     for k in (
         "app_id",
@@ -127,6 +130,9 @@ def save_oauth_credentials(oauth_path: Path, data: dict[str, Any]) -> dict[str, 
     ):
         if k in data and data[k] is not None:
             current[k] = data[k]
+    if os.name == "nt":
+        save_windows_private(oauth_path, json.dumps(current, ensure_ascii=False))
+        return current
     oauth_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = oauth_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1172,12 +1178,14 @@ def ensure_baidu_proxy(
     wait_seconds: float = 8.0,
 ) -> str | None:
     """确保指向百度网盘远端目录的本机 Restic REST 适配代理正在运行，返回 `rest:http://127.0.0.1:<port>/`。"""
+    # Unix PID probes and termination are unsafe on Windows.
+    if os.name == "nt":
+        return None
     sp = _baidu_state_file(repo_root)
     norm_root = "/" + remote_root.strip("/")
     repo_root.mkdir(parents=True, exist_ok=True)
     lock_path = repo_root / ".baidu_proxy.lock"
-    with open(lock_path, "a+") as lock_f:
-        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    with exclusive_lock(lock_path):
         if sp.is_file():
             try:
                 data = json.loads(sp.read_text(encoding="utf-8"))

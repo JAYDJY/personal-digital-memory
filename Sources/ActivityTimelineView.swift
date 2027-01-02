@@ -151,6 +151,13 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     private let browserSyncCheck = NSButton(checkboxWithTitle: "浏览器历史同步", target: nil, action: nil)
     private let clipboardCheck = NSButton(checkboxWithTitle: "剪贴板记忆", target: nil, action: nil)
     private let windowWatchCheck = NSButton(checkboxWithTitle: "窗口过程监听", target: nil, action: nil)
+    /// Apple 风格的多选分段控件，内部复用原有开关状态与回调。
+    private let privacySegment = NSSegmentedControl(
+        labels: ["浏览器同步", "剪贴板", "窗口监听"],
+        trackingMode: .selectAny,
+        target: nil,
+        action: nil
+    )
     private let windowFilterModeButton = NSButton(title: "白名单模式", target: nil, action: nil)
 
     private let syncBrowserButton = NSButton(title: "立即同步浏览器", target: nil, action: nil)
@@ -209,6 +216,9 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         browserSyncCheck.state = state.browserSyncEnabled ? .on : .off
         clipboardCheck.state = state.clipboardEnabled ? .on : .off
         windowWatchCheck.state = state.windowWatchEnabled ? .on : .off
+        privacySegment.setSelected(state.browserSyncEnabled, forSegment: 0)
+        privacySegment.setSelected(state.clipboardEnabled, forSegment: 1)
+        privacySegment.setSelected(state.windowWatchEnabled, forSegment: 2)
         windowFilterModeButton.title = (state.windowFilterMode == "blacklist") ? "黑名单模式" : "白名单模式"
         if !state.lastSyncSummary.isEmpty {
             statusLabel.textColor = .secondaryLabelColor
@@ -306,15 +316,22 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func buildTopControlCard() -> NSBox {
-        let box = makeCardBox(fillColor: .controlBackgroundColor, cornerRadius: 8)
+        let box = makeCardBox(fillColor: NSColor.controlBackgroundColor, cornerRadius: PDMDesign.cardRadius)
 
-        // 第一行：隐私总控开关 + 操作按钮
+        // 第一行：隐私总控分段控件 + 操作按钮
         for check in [browserSyncCheck, clipboardCheck, windowWatchCheck] {
             check.font = NSFont.systemFont(ofSize: 12, weight: .medium)
             check.target = self
             check.action = #selector(handlePrivacyToggleChanged)
             check.setContentHuggingPriority(.required, for: .horizontal)
         }
+
+        privacySegment.segmentStyle = .rounded
+        privacySegment.controlSize = .small
+        privacySegment.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        privacySegment.setContentHuggingPriority(.required, for: .horizontal)
+        privacySegment.target = self
+        privacySegment.action = #selector(handlePrivacySegmentChanged)
 
         windowFilterModeButton.bezelStyle = .rounded
         windowFilterModeButton.controlSize = .small
@@ -349,9 +366,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         topSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let topRow = NSStackView(views: [
-            browserSyncCheck,
-            clipboardCheck,
-            windowWatchCheck,
+            privacySegment,
             windowFilterModeButton,
             topSpacer,
             syncBrowserButton,
@@ -434,8 +449,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         filterRow.spacing = 8
         filterRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let content = box.contentView ?? NSView()
-        box.contentView = content
+        guard let content = box.contentView else { return box }
 
         content.addSubview(topRow)
         content.addSubview(filterRow)
@@ -455,9 +469,8 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func buildLeftSessionsPane() -> NSBox {
-        let box = makeCardBox(fillColor: .windowBackgroundColor, cornerRadius: 8)
-        let content = box.contentView ?? NSView()
-        box.contentView = content
+        let box = makeCardBox(fillColor: NSColor.windowBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        guard let content = box.contentView else { return box }
 
         let titleLabel = NSTextField(labelWithString: "工作流会话")
         titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -516,9 +529,8 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func buildRightTimelinePane() -> NSBox {
-        let box = makeCardBox(fillColor: .windowBackgroundColor, cornerRadius: 8)
-        let content = box.contentView ?? NSView()
-        box.contentView = content
+        let box = makeCardBox(fillColor: NSColor.windowBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        guard let content = box.contentView else { return box }
 
         detailTitleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
         detailTitleLabel.lineBreakMode = .byTruncatingTail
@@ -686,9 +698,9 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         for (sid, card) in sessionCardsById {
             let isSelected = (sid == selectedSessionId)
             card.borderWidth = isSelected ? 1.5 : 1.0
-            card.borderColor = isSelected ? NSColor.controlAccentColor : NSColor.separatorColor
+            card.borderColor = isSelected ? NSColor.systemOrange : NSColor.separatorColor
             card.fillColor = isSelected
-                ? NSColor.controlAccentColor.withAlphaComponent(0.10)
+                ? NSColor.systemYellow.withAlphaComponent(0.14)
                 : NSColor.controlBackgroundColor
         }
         renderSelectedTimeline()
@@ -751,11 +763,11 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     private func buildSessionCard(session: WorkflowSessionVM, isSelected: Bool) -> ActivityClickableCardBox {
         let card = ActivityClickableCardBox()
         card.boxType = .custom
-        card.cornerRadius = 8
+        card.cornerRadius = PDMDesign.cardRadius
         card.borderWidth = isSelected ? 1.5 : 1.0
-        card.borderColor = isSelected ? NSColor.controlAccentColor : NSColor.separatorColor
+        card.borderColor = isSelected ? NSColor.systemOrange : NSColor.separatorColor
         card.fillColor = isSelected
-            ? NSColor.controlAccentColor.withAlphaComponent(0.10)
+            ? NSColor.systemYellow.withAlphaComponent(0.14)
             : NSColor.controlBackgroundColor
         card.translatesAutoresizingMaskIntoConstraints = false
         card.onClicked = { [weak self] in
@@ -763,8 +775,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
             self?.updateSessionCardSelection()
         }
 
-        let content = card.contentView ?? NSView()
-        card.contentView = content
+        guard let content = card.contentView else { return card }
 
         // 第一行：时间段 + 主项目标签
         let timeText = formatSessionRange(startedAt: session.startedAt, endedAt: session.endedAt, durationMinutes: session.durationMinutes)
@@ -828,9 +839,8 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func buildTimelineItemCard(item: WorkflowItemVM) -> NSView {
-        let card = makeCardBox(fillColor: .controlBackgroundColor, cornerRadius: 8)
-        let content = card.contentView ?? NSView()
-        card.contentView = content
+        let card = makeCardBox(fillColor: NSColor.controlBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        guard let content = card.contentView else { return card }
 
         // 顶部元信息行：彩色类型徽章 + 来源/时长 + 时间戳 + 删除按钮
         let badgeMeta = Self.badgeStyle(for: item.kind)
@@ -1168,6 +1178,13 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         onPrivacyChanged?(privacyState)
     }
 
+    @objc private func handlePrivacySegmentChanged() {
+        browserSyncCheck.state = privacySegment.isSelected(forSegment: 0) ? .on : .off
+        clipboardCheck.state = privacySegment.isSelected(forSegment: 1) ? .on : .off
+        windowWatchCheck.state = privacySegment.isSelected(forSegment: 2) ? .on : .off
+        handlePrivacyToggleChanged()
+    }
+
     @objc private func handlePrivacyToggleChanged() {
         guard !isApplyingStateProgrammatically else { return }
         privacyState.browserSyncEnabled = (browserSyncCheck.state == .on)
@@ -1269,9 +1286,10 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = cornerRadius
-        box.borderWidth = 1
-        box.borderColor = .separatorColor
+        box.borderWidth = 0.5
+        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
         box.fillColor = fillColor
+        box.contentViewMargins = NSSize(width: 14, height: 12)
         box.translatesAutoresizingMaskIntoConstraints = false
         return box
     }
@@ -1279,7 +1297,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     private func makeBadgeView(text: String, tint: NSColor) -> NSView {
         let container = NSBox()
         container.boxType = .custom
-        container.cornerRadius = 4
+        container.cornerRadius = PDMDesign.smallRadius
         container.borderWidth = 0
         container.fillColor = tint.withAlphaComponent(0.16)
         container.translatesAutoresizingMaskIntoConstraints = false
@@ -1291,8 +1309,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.setContentHuggingPriority(.required, for: .horizontal)
 
-        let wrapper = container.contentView ?? NSView()
-        container.contentView = wrapper
+        guard let wrapper = container.contentView else { return container }
         wrapper.addSubview(label)
 
         NSLayoutConstraint.activate([
@@ -1306,9 +1323,8 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func makeEmptyHintView(title: String, subtitle: String) -> NSView {
-        let card = makeCardBox(fillColor: .controlBackgroundColor, cornerRadius: 8)
-        let content = card.contentView ?? NSView()
-        card.contentView = content
+        let card = makeCardBox(fillColor: NSColor.controlBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        guard let content = card.contentView else { return card }
 
         let titleLbl = NSTextField(labelWithString: title)
         titleLbl.font = NSFont.systemFont(ofSize: 13, weight: .semibold)

@@ -33,11 +33,11 @@ enum CompanionActivity: String, CaseIterable {
 
     var badgeColor: Color {
         switch self {
-        case .idle: return .green
-        case .waving: return .blue
-        case .working: return .orange
-        case .reviewing: return .purple
-        case .success: return .green
+        case .idle: return Color(nsColor: .secondaryLabelColor)
+        case .waving: return Color(nsColor: PDMDesign.accentTint)
+        case .working: return Color(nsColor: .systemOrange)
+        case .reviewing: return Color(nsColor: PDMDesign.accentTint)
+        case .success: return Color(nsColor: PDMDesign.accentTint)
         case .empty: return .secondary
         }
     }
@@ -171,7 +171,7 @@ struct CodexPetPack: Identifiable, Hashable {
 final class StudioStyle: ObservableObject {
     static let shared = StudioStyle()
     static let palettes = ["薰衣草紫","冰川蓝","薄荷绿","奶油杏","樱花粉","极简白","深空黑","自定义"]
-    static let colors = [0x7741dd,0x166cd0,0x087c64,0xa1591b,0xc23e76,0x48586d,0x97aaff]
+    static let colors = [0x0071e3,0x166cd0,0x3478f6,0xa1591b,0xc23e76,0x48586d,0x5e5ce6]
     static let symbols = ["circle.hexagongrid.fill","globe.asia.australia.fill","sparkles","cpu.fill","leaf.fill","moon.stars.fill"]
     static let names = ["琉璃结","星球","星光","机器人","新芽","月夜"]
 
@@ -204,7 +204,19 @@ final class StudioStyle: ObservableObject {
     init(_ defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let p = defaults.dictionary(forKey: "PDMStudio") ?? [:]
-        theme = min(7, max(0, p["theme"] as? Int ?? 0))
+        // M9.1 跨平台基线使用薰衣草紫。旧版本可能保存了冰川蓝等主题，
+        // 首次迁移只归一化一次，之后仍保留用户在外观页主动选择的主题。
+        let m91MigrationRevision = defaults.integer(forKey: "PDMStudioM91PurpleRevision")
+        if m91MigrationRevision >= 2 {
+            theme = min(7, max(0, p["theme"] as? Int ?? 0))
+        } else {
+            theme = 0
+            var normalized = p
+            normalized["theme"] = 0
+            defaults.set(normalized, forKey: "PDMStudio")
+            defaults.set(true, forKey: "PDMStudioM91PurpleMigrated")
+            defaults.set(2, forKey: "PDMStudioM91PurpleRevision")
+        }
         custom = p["color"] as? Int ?? 0x7741dd
         avatar = min(8, max(0, p["avatar"] as? Int ?? 0))
         round = p["round"] as? Bool ?? true
@@ -252,7 +264,8 @@ final class StudioStyle: ObservableObject {
         )
     }
 
-    var accent: NSColor { color(theme) }
+    /// 工作区统一采用 Apple 蓝，主题色仍保留给外观设置中的预览与兼容数据。
+    var accent: NSColor { PDMDesign.accentTint }
 
     var hasCustomMedia: Bool {
         photo != nil || !animatedFrames.isEmpty
@@ -887,18 +900,18 @@ private struct RailNavButton: View {
                     .foregroundColor(active ? accent : (hovering ? .primary : .secondary))
                 if !compact {
                     Text(title)
-                        .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                        .font(.system(size: 14, weight: active ? .semibold : .medium))
                         .foregroundColor(active ? .primary : (hovering ? .primary : .primary.opacity(0.86)))
                         .lineLimit(1)
                 }
             }
             .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 38, alignment: compact ? .center : .leading)
+            .frame(maxWidth: .infinity, minHeight: PDMDesign.navigationRowHeight, alignment: compact ? .center : .leading)
             .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(active ? accent.opacity(0.18) : (hovering ? accent.opacity(0.09) : .clear))
+                    RoundedRectangle(cornerRadius: PDMDesign.navigationRadius)
+                    .fill(active ? accent.opacity(0.16) : (hovering ? accent.opacity(0.08) : .clear))
             )
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: PDMDesign.navigationRadius))
         }
         .buttonStyle(.plain)
         .onHover { over in
@@ -920,7 +933,7 @@ struct StudioRail: View {
         VStack(alignment: .leading, spacing: 5) {
             if !state.compact {
                 Text("个人数字记忆")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 17, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
                     .padding(.bottom, 10)
@@ -1000,9 +1013,15 @@ struct StudioRail: View {
             }
             .keyboardShortcut(",", modifiers: .command)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 14)
-        .background(color.opacity(0.075))
+        .background(.regularMaterial)
+        .background(Color(nsColor: PDMDesign.railTint).opacity(0.72))
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color(nsColor: PDMDesign.line))
+                .frame(width: 1)
+        }
     }
 }
 
@@ -1243,12 +1262,12 @@ struct StudioHome: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 16)
-                .background(.background, in: RoundedRectangle(cornerRadius: 20))
+                .background(Color(nsColor: PDMDesign.surface), in: RoundedRectangle(cornerRadius: 20))
                 .overlay(
                     RoundedRectangle(cornerRadius: 20)
                         .stroke(inputFocused ? color.opacity(0.55) : color.opacity(0.24), lineWidth: inputFocused ? 1.5 : 1)
                 )
-                .shadow(color: color.opacity(inputFocused ? 0.14 : 0.08), radius: inputFocused ? 14 : 10, y: 4)
+                .shadow(color: Color.black.opacity(inputFocused ? 0.12 : 0.07), radius: inputFocused ? 16 : 12, y: 4)
 
                 // 随模式联动的快捷胶囊
                 HStack(spacing: 10) {
@@ -1307,15 +1326,17 @@ struct StudioHome: View {
                             }
                         }
                     }
-                    .background(color.opacity(0.032), in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(color.opacity(0.10), lineWidth: 0.8))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .background(Color(nsColor: PDMDesign.surface), in: RoundedRectangle(cornerRadius: PDMDesign.cardRadius))
+                    .overlay(RoundedRectangle(cornerRadius: PDMDesign.cardRadius).stroke(Color(nsColor: PDMDesign.line), lineWidth: 0.8))
+                    .shadow(color: Color.black.opacity(0.06), radius: 12, y: 4)
+                    .clipShape(RoundedRectangle(cornerRadius: PDMDesign.cardRadius))
                 }
             }
             .frame(maxWidth: 780)
             .padding(.horizontal, 32)
             .padding(.vertical, 26)
             .frame(maxWidth: .infinity)
+            .background(Color(nsColor: PDMDesign.canvas))
         }
         .tint(color)
     }
