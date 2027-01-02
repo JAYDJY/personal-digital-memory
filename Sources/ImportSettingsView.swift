@@ -13,6 +13,7 @@ public final class ImportSettingsView: NSView {
     private let configSerialQueue = DispatchQueue(label: "com.titan.pdm.import-config.serial", qos: .userInitiated)
     private var configRequestSeq: Int = 0
     private var pendingSaveCount: Int = 0
+    private var themeObserver: NSObjectProtocol?
 
     // 来源开关控件
     private let codexSwitch = NSSwitch()
@@ -55,7 +56,85 @@ public final class ImportSettingsView: NSView {
         self.bridgeConfig = bridgeConfig
         super.init(frame: .zero)
         setupUI()
+        installThemeObserver()
         reloadFromBackend()
+        applyThemeAndAppearance()
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeAndAppearance()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { applyThemeAndAppearance() }
+    }
+
+    private func installThemeObserver() {
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"), object: nil, queue: .main
+        ) { [weak self] _ in self?.applyThemeAndAppearance() }
+    }
+
+    private func setLayerBackgroundColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = color.cgColor
+        }
+    }
+
+    private func applySecondaryButtonStyle(_ button: NSButton?, alignment: NSTextAlignment = .center) {
+        guard let button else { return }
+        let title = button.title
+        let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let effectiveAppearance = self.effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let fg = isDark
+                ? NSColor(calibratedWhite: 0.93, alpha: button.isEnabled ? 1.0 : 0.42)
+                : NSColor(calibratedWhite: 0.14, alpha: button.isEnabled ? 1.0 : 0.42)
+            button.isBordered = false
+            button.wantsLayer = true
+            button.bezelColor = PDMDesign.mutedFill
+            button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+            button.layer?.cornerRadius = 8
+            button.layer?.masksToBounds = true
+            button.layer?.borderWidth = 0.8
+            button.layer?.borderColor = PDMDesign.line.cgColor
+            button.contentTintColor = fg
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: fg,
+                    .font: font,
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+    }
+
+    private func refreshSecondaryButtons(in root: NSView) {
+        for subview in root.subviews {
+            if let button = subview as? NSButton, button.bezelStyle == .rounded, button !== importButton {
+                applySecondaryButtonStyle(button)
+            }
+            refreshSecondaryButtons(in: subview)
+        }
+    }
+
+    private func applyThemeAndAppearance() {
+        window?.appearance = StudioStyle.shared.appearance
+        setLayerBackgroundColor(self, color: PDMDesign.canvas)
+        refreshSecondaryButtons(in: self)
+        applyStudioStyle(StudioStyle.shared)
+        renderState()
     }
 
     required init?(coder: NSCoder) {
@@ -295,7 +374,7 @@ public final class ImportSettingsView: NSView {
         previewImportButton.action = #selector(handlePreviewImportClicked)
 
         stylePillButton(importButton, emphasis: true)
-        importButton.contentTintColor = .controlAccentColor
+        importButton.contentTintColor = PDMDesign.accentTint
         importButton.target = self
         importButton.action = #selector(handlePreviewImportClicked)
 
@@ -339,12 +418,12 @@ public final class ImportSettingsView: NSView {
         actionCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
 
-    private func makeCardBox(fillColor: NSColor = NSColor.controlBackgroundColor) -> NSBox {
+    private func makeCardBox(fillColor: NSColor = PDMDesign.surface) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 0.5
-        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
+        box.borderColor = PDMDesign.line.withAlphaComponent(0.55)
         box.fillColor = fillColor
         box.contentViewMargins = NSSize(width: 16, height: 14)
         return box
@@ -354,7 +433,9 @@ public final class ImportSettingsView: NSView {
         button.bezelStyle = .rounded
         button.controlSize = .small
         button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = emphasis ? NSColor.systemOrange : NSColor.labelColor
+        button.bezelColor = emphasis ? PDMDesign.accentTint : PDMDesign.mutedFill
+        button.contentTintColor = emphasis ? NSColor.labelColor : NSColor.labelColor
+        if !emphasis { applySecondaryButtonStyle(button) }
     }
 
     private func makeSectionStack(title: String, subtitle: String) -> NSStackView {
@@ -792,6 +873,7 @@ public final class ImportSettingsView: NSView {
     @objc private func handlePreviewImportClicked() {
         importButton.isEnabled = false
         previewImportButton.isEnabled = false
+        applySecondaryButtonStyle(previewImportButton)
         statsSummaryLabel.textColor = .secondaryLabelColor
         statsSummaryLabel.stringValue = "正在预扫描授权目录并预览待导入来源与文件分类..."
 
@@ -802,6 +884,7 @@ public final class ImportSettingsView: NSView {
                 guard let self else { return }
                 self.importButton.isEnabled = true
                 self.previewImportButton.isEnabled = true
+                self.applySecondaryButtonStyle(self.previewImportButton)
                 if preview.ok {
                     self.statsSummaryLabel.textColor = .systemBlue
                     self.statsSummaryLabel.stringValue = "预览完成，请核对文件和来源后再导入。"
@@ -883,6 +966,7 @@ public final class ImportSettingsView: NSView {
         let scopeTitle = scopeEntry.title
 
         clearButton.isEnabled = false
+        applySecondaryButtonStyle(clearButton)
         statsSummaryLabel.textColor = .secondaryLabelColor
         statsSummaryLabel.stringValue = "正在统计「\(scopeTitle)」待清除记录数量..."
 
@@ -892,6 +976,7 @@ public final class ImportSettingsView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.clearButton.isEnabled = true
+                self.applySecondaryButtonStyle(self.clearButton)
 
                 let alert = NSAlert()
                 alert.messageText = "确认彻底清除「\(scopeTitle)」的已导入索引？"
@@ -913,6 +998,7 @@ public final class ImportSettingsView: NSView {
                 }
 
                 self.clearButton.isEnabled = false
+                self.applySecondaryButtonStyle(self.clearButton)
                 self.statsSummaryLabel.textColor = .secondaryLabelColor
                 self.statsSummaryLabel.stringValue = "正在清除「\(scopeTitle)」索引记录..."
 
@@ -922,6 +1008,7 @@ public final class ImportSettingsView: NSView {
                     DispatchQueue.main.async {
                         guard let self else { return }
                         self.clearButton.isEnabled = true
+                        self.applySecondaryButtonStyle(self.clearButton)
                         if updatedConfig.ok {
                             self.settings = updatedConfig.config
                             self.recordCounts = updatedConfig.recordCounts
@@ -939,5 +1026,19 @@ public final class ImportSettingsView: NSView {
                 }
             }
         }
+    }
+}
+
+
+extension ImportSettingsView {
+    func applyStudioStyle(_ style: StudioStyle) {
+        let accent = PDMDesign.accentTint
+        for button in [previewImportButton, clearButton] {
+            button.bezelColor = PDMDesign.mutedFill
+            button.contentTintColor = .labelColor
+            applySecondaryButtonStyle(button)
+        }
+        importButton.bezelColor = accent
+        importButton.contentTintColor = NSColor.labelColor
     }
 }

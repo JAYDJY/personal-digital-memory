@@ -35,6 +35,7 @@ public final class FileHistoryView: NSView {
     private var versionsRequestSeq: Int = 0
     private var previewRequestSeq: Int = 0
     private var diffRequestSeq: Int = 0
+    private var themeObserver: NSObjectProtocol?
 
     // M7-2 原生 macOS FSEvents 递归目录监听：一个流覆盖整个目录树，内存预筛后缀/黑名单/锁文件，空闲零 CPU
     private var fsEventStream: FSEventStreamRef?
@@ -123,7 +124,9 @@ public final class FileHistoryView: NSView {
         self.bridgeConfig = bridgeConfig
         super.init(frame: .zero)
         setupUI()
+        installThemeObserver()
         renderEmptyState()
+        applyThemeAndAppearance()
     }
 
     required init?(coder: NSCoder) {
@@ -131,8 +134,69 @@ public final class FileHistoryView: NSView {
     }
 
     deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
         stopAutoWatchers()
         cleanupPreviewCache()
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeAndAppearance()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { applyThemeAndAppearance() }
+    }
+
+    private func installThemeObserver() {
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"), object: nil, queue: .main
+        ) { [weak self] _ in self?.applyThemeAndAppearance() }
+    }
+
+    private func applySecondaryButtonStyle(_ button: NSButton?, alignment: NSTextAlignment = .center) {
+        guard let button else { return }
+        let title = button.title
+        let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let effectiveAppearance = self.effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let fg = isDark
+                ? NSColor(calibratedWhite: 0.93, alpha: button.isEnabled ? 1.0 : 0.42)
+                : NSColor(calibratedWhite: 0.14, alpha: button.isEnabled ? 1.0 : 0.42)
+            button.isBordered = false
+            button.wantsLayer = true
+            button.bezelColor = PDMDesign.mutedFill
+            button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+            button.layer?.cornerRadius = 8
+            button.layer?.masksToBounds = true
+            button.layer?.borderWidth = 0.8
+            button.layer?.borderColor = PDMDesign.line.cgColor
+            button.contentTintColor = fg
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: fg,
+                    .font: font,
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+    }
+
+    private func applyThemeAndAppearance() {
+        window?.appearance = StudioStyle.shared.appearance
+        setLayerBackgroundColor(self, color: PDMDesign.canvas)
+        applyStudioStyle(StudioStyle.shared)
+        detailTextView.backgroundColor = PDMDesign.surface
+        detailTextView.textColor = .labelColor
+        renderTopBar()
+        renderFileList()
+        renderVersionTimeline()
+        renderDetailContent()
     }
 
     public func selectFileAndVersionAfterReload(filePath: String, versionId: String?) {
@@ -392,7 +456,7 @@ public final class FileHistoryView: NSView {
     }
 
     private func setupTopCard() {
-        configureCardBox(topCardBox, fillColor: NSColor.windowBackgroundColor.withAlphaComponent(0.72))
+        configureCardBox(topCardBox, fillColor: PDMDesign.surface.withAlphaComponent(0.72))
         topCardBox.contentViewMargins = NSSize(width: 12, height: 9)
 
         let stack = NSStackView()
@@ -430,8 +494,8 @@ public final class FileHistoryView: NSView {
 
         scanNowButton.bezelStyle = .rounded
         scanNowButton.controlSize = .small
-        scanNowButton.contentTintColor = .controlAccentColor
-        scanNowButton.bezelColor = NSColor.controlAccentColor.withAlphaComponent(0.10)
+        scanNowButton.contentTintColor = PDMDesign.accentTint
+        scanNowButton.bezelColor = PDMDesign.accentTint.withAlphaComponent(0.10)
         scanNowButton.target = self
         scanNowButton.action = #selector(handleScanNowClicked)
         scanNowButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -439,7 +503,7 @@ public final class FileHistoryView: NSView {
         refreshButton.bezelStyle = .rounded
         refreshButton.controlSize = .small
         refreshButton.contentTintColor = .secondaryLabelColor
-        refreshButton.bezelColor = NSColor.controlBackgroundColor.withAlphaComponent(0.72)
+        refreshButton.bezelColor = PDMDesign.surface.withAlphaComponent(0.72)
         refreshButton.target = self
         refreshButton.action = #selector(handleRefreshClicked)
         refreshButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -568,7 +632,7 @@ public final class FileHistoryView: NSView {
         syncSpinner.isHidden = true
 
         syncProgressLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        syncProgressLabel.textColor = .controlAccentColor
+        syncProgressLabel.textColor = PDMDesign.accentTint
         syncProgressLabel.usesSingleLineMode = true
         syncProgressLabel.lineBreakMode = .byTruncatingTail
         syncProgressLabel.isHidden = true
@@ -613,7 +677,7 @@ public final class FileHistoryView: NSView {
     }
 
     private func setupLeftFilesPane() {
-        configureCardBox(leftPaneBox, fillColor: NSColor.controlBackgroundColor)
+        configureCardBox(leftPaneBox, fillColor: PDMDesign.surface)
         leftPaneBox.contentViewMargins = NSSize(width: 10, height: 8)
 
         let container = NSView()
@@ -723,7 +787,7 @@ public final class FileHistoryView: NSView {
     }
 
     private func setupRightTimelinePane() {
-        configureCardBox(timelinePaneBox, fillColor: NSColor.controlBackgroundColor)
+        configureCardBox(timelinePaneBox, fillColor: PDMDesign.surface)
         timelinePaneBox.contentViewMargins = NSSize(width: 10, height: 8)
 
         let container = NSView()
@@ -838,7 +902,7 @@ public final class FileHistoryView: NSView {
     }
 
     private func setupRightDetailPane() {
-        configureCardBox(detailPaneBox, fillColor: NSColor.textBackgroundColor)
+        configureCardBox(detailPaneBox, fillColor: PDMDesign.surface)
         detailPaneBox.contentViewMargins = NSSize(width: 10, height: 8)
 
         let container = NSView()
@@ -880,7 +944,7 @@ public final class FileHistoryView: NSView {
         detailTextView.isSelectable = true
         detailTextView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         detailTextView.textContainerInset = NSSize(width: 8, height: 6)
-        detailTextView.backgroundColor = NSColor.textBackgroundColor
+        detailTextView.backgroundColor = PDMDesign.surface
         detailTextView.textColor = NSColor.labelColor
         detailTextView.isVerticallyResizable = true
         detailTextView.isHorizontallyResizable = false
@@ -893,8 +957,8 @@ public final class FileHistoryView: NSView {
         detailScrollView.wantsLayer = true
         detailScrollView.layer?.cornerRadius = 14
         detailScrollView.layer?.borderWidth = 1
-        detailScrollView.layer?.borderColor = PDMDesign.line.withAlphaComponent(0.45).cgColor
-        detailScrollView.layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
+        setLayerBorderColor(detailScrollView, color: PDMDesign.line.withAlphaComponent(0.45))
+        setLayerShadowColor(detailScrollView, color: NSColor.black.withAlphaComponent(0.10))
         detailScrollView.layer?.shadowOpacity = 1
         detailScrollView.layer?.shadowRadius = 10
         detailScrollView.layer?.shadowOffset = NSSize(width: 0, height: -2)
@@ -914,7 +978,7 @@ public final class FileHistoryView: NSView {
 
         overwriteRestoreButton.bezelStyle = .rounded
         overwriteRestoreButton.controlSize = .small
-        overwriteRestoreButton.contentTintColor = .systemOrange
+        overwriteRestoreButton.contentTintColor = PDMDesign.accentTint
         overwriteRestoreButton.target = self
         overwriteRestoreButton.action = #selector(handleOverwriteRestoreClicked)
 
@@ -974,6 +1038,27 @@ public final class FileHistoryView: NSView {
         ])
     }
 
+    private func setLayerBackgroundColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = color.cgColor
+        }
+    }
+
+    private func setLayerBorderColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.borderColor = color.cgColor
+        }
+    }
+
+    private func setLayerShadowColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.shadowColor = color.cgColor
+        }
+    }
+
     private func configureCardBox(_ box: NSBox, fillColor: NSColor) {
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
@@ -983,7 +1068,7 @@ public final class FileHistoryView: NSView {
         box.translatesAutoresizingMaskIntoConstraints = false
         box.wantsLayer = true
         box.layer?.masksToBounds = false
-        box.layer?.shadowColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        setLayerShadowColor(box, color: NSColor.black.withAlphaComponent(0.08))
         box.layer?.shadowOpacity = 1
         box.layer?.shadowRadius = 8
         box.layer?.shadowOffset = NSSize(width: 0, height: -2)
@@ -1066,6 +1151,7 @@ public final class FileHistoryView: NSView {
             pruneUntrackedButton.isEnabled = false
             pruneUntrackedButton.contentTintColor = nil
         }
+        applySecondaryButtonStyle(pruneUntrackedButton)
 
         watchDirPopup.removeAllItems()
         if watchConfig.watchDirs.isEmpty {
@@ -1077,6 +1163,7 @@ public final class FileHistoryView: NSView {
             }
             removeWatchDirButton.isEnabled = true
         }
+        applySecondaryButtonStyle(removeWatchDirButton)
 
         excludeCountLabel.stringValue = "已排除 \(watchConfig.excludedDirs.count) 个目录"
         excludeCountLabel.toolTip = watchConfig.excludedDirs.isEmpty
@@ -1107,6 +1194,8 @@ public final class FileHistoryView: NSView {
         filesPageLabel.stringValue = "第 \(curPage)/\(totalPages) 页"
         filesPrevButton.isEnabled = (filesOffset > 0)
         filesNextButton.isEnabled = query.isEmpty && (filesOffset + files.count < total)
+        applySecondaryButtonStyle(filesPrevButton)
+        applySecondaryButtonStyle(filesNextButton)
 
         if visibleFiles.isEmpty {
             let empty = NSTextField(wrappingLabelWithString: "暂无已追踪文件。\n请在上方添加授权监听目录，然后点击「立即扫描捕获新版本」。")
@@ -1135,12 +1224,12 @@ public final class FileHistoryView: NSView {
             btn.isBordered = false
             btn.wantsLayer = true
             btn.layer?.cornerRadius = 10
-            btn.layer?.backgroundColor = (isSelected
-                ? NSColor.controlAccentColor.withAlphaComponent(0.12)
-                : NSColor.windowBackgroundColor.withAlphaComponent(0.70)).cgColor
+            setLayerBackgroundColor(btn, color: isSelected
+                ? PDMDesign.accentTint.withAlphaComponent(0.12)
+                : PDMDesign.surface.withAlphaComponent(0.70))
             btn.alignment = .left
             btn.font = NSFont.systemFont(ofSize: 11, weight: isSelected ? .semibold : .regular)
-            btn.contentTintColor = isSelected ? .controlAccentColor : .labelColor
+            btn.contentTintColor = isSelected ? PDMDesign.accentTint : .labelColor
             btn.lineBreakMode = .byTruncatingMiddle
             btn.cell?.wraps = true
             btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1162,6 +1251,8 @@ public final class FileHistoryView: NSView {
         versionsPageLabel.stringValue = "第 \(vCurPage)/\(vTotalPages) 页（共 \(vTotal) 版）"
         versionsPrevButton.isEnabled = (versionsOffset > 0)
         versionsNextButton.isEnabled = (versionsOffset + versions.count < vTotal)
+        applySecondaryButtonStyle(versionsPrevButton)
+        applySecondaryButtonStyle(versionsNextButton)
 
         if let path = selectedFilePath {
             let name = URL(fileURLWithPath: path).lastPathComponent
@@ -1176,6 +1267,7 @@ public final class FileHistoryView: NSView {
         diffFromPopup.isEnabled = canCompare
         diffToPopup.isEnabled = canCompare
         compareButton.isEnabled = canCompare
+        applySecondaryButtonStyle(compareButton)
         diffFromPopup.isHidden = !canCompare
         diffToPopup.isHidden = !canCompare
         compareButton.isHidden = !canCompare
@@ -1222,15 +1314,15 @@ public final class FileHistoryView: NSView {
         rowBox.cornerRadius = 10
         rowBox.borderWidth = isSelected ? 1.25 : 1
         rowBox.borderColor = isSelected
-            ? NSColor.controlAccentColor.withAlphaComponent(0.70)
+            ? PDMDesign.accentTint.withAlphaComponent(0.70)
             : (ver.gapDetected ? NSColor.systemOrange.withAlphaComponent(0.42) : PDMDesign.line.withAlphaComponent(0.42))
         rowBox.fillColor = isSelected
-            ? NSColor.controlAccentColor.withAlphaComponent(0.08)
-            : (ver.gapDetected ? NSColor.systemOrange.withAlphaComponent(0.045) : NSColor.windowBackgroundColor.withAlphaComponent(0.72))
+            ? PDMDesign.accentTint.withAlphaComponent(0.08)
+            : (ver.gapDetected ? NSColor.systemOrange.withAlphaComponent(0.045) : PDMDesign.surface.withAlphaComponent(0.72))
         rowBox.contentViewMargins = NSSize(width: 8, height: 5)
         rowBox.translatesAutoresizingMaskIntoConstraints = false
         rowBox.wantsLayer = true
-        rowBox.layer?.shadowColor = NSColor.black.withAlphaComponent(0.055).cgColor
+        setLayerShadowColor(rowBox, color: NSColor.black.withAlphaComponent(0.055))
         rowBox.layer?.shadowOpacity = 1
         rowBox.layer?.shadowRadius = 4
         rowBox.layer?.shadowOffset = NSSize(width: 0, height: -1)
@@ -1251,7 +1343,7 @@ public final class FileHistoryView: NSView {
         selectBtn.layer?.cornerRadius = 8
         selectBtn.alignment = .left
         selectBtn.font = NSFont.monospacedSystemFont(ofSize: 11, weight: isSelected ? .semibold : .regular)
-        selectBtn.contentTintColor = isSelected ? .controlAccentColor : .labelColor
+        selectBtn.contentTintColor = isSelected ? PDMDesign.accentTint : .labelColor
         selectBtn.lineBreakMode = .byTruncatingMiddle
         selectBtn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         selectBtn.toolTip = "\(title)\n完整 SHA-256: \(ver.sha256)\n存储后端: \(ver.storageBackend)"
@@ -1439,7 +1531,7 @@ public final class FileHistoryView: NSView {
             ))
             for change in diff.cellChanges {
                 let loc = "\(change.sheet)!\(change.cell): "
-                out.append(NSAttributedString(string: loc, attributes: [.font: monoBold, .foregroundColor: NSColor.controlAccentColor]))
+                out.append(NSAttributedString(string: loc, attributes: [.font: monoBold, .foregroundColor: PDMDesign.accentTint]))
                 let beforeText = change.before.isEmpty ? "(空)" : change.before
                 out.append(NSAttributedString(
                     string: " \(beforeText) ",
@@ -1481,8 +1573,8 @@ public final class FileHistoryView: NSView {
                     bg = NSColor.systemRed.withAlphaComponent(0.07)
                 } else if kind == "hunk" || item.text.hasPrefix("@@") {
                     prefix = ""
-                    fg = NSColor.controlAccentColor
-                    bg = NSColor.controlAccentColor.withAlphaComponent(0.07)
+                    fg = PDMDesign.accentTint
+                    bg = PDMDesign.accentTint.withAlphaComponent(0.07)
                 } else {
                     prefix = item.text.hasPrefix(" ") ? "" : "  "
                     fg = .labelColor
@@ -1508,8 +1600,8 @@ public final class FileHistoryView: NSView {
                     attrs[.backgroundColor] = NSColor.systemRed.withAlphaComponent(0.07)
                 } else if rawLine.hasPrefix("@@") {
                     attrs[.font] = monoBold
-                    attrs[.foregroundColor] = NSColor.controlAccentColor
-                    attrs[.backgroundColor] = NSColor.controlAccentColor.withAlphaComponent(0.07)
+                    attrs[.foregroundColor] = PDMDesign.accentTint
+                    attrs[.backgroundColor] = PDMDesign.accentTint.withAlphaComponent(0.07)
                 }
                 out.append(NSAttributedString(string: rawLine + "\n", attributes: attrs))
             }
@@ -1529,6 +1621,8 @@ public final class FileHistoryView: NSView {
         saveAsRestoreButton.isEnabled = hasSelectedVersion
         overwriteRestoreButton.isEnabled = hasSelectedVersion
         revealInFinderButton.isEnabled = hasSelectedFile
+        applySecondaryButtonStyle(saveAsRestoreButton)
+        applySecondaryButtonStyle(revealInFinderButton)
     }
 
     private func clearStack(_ stack: NSStackView) {
@@ -1670,9 +1764,10 @@ public final class FileHistoryView: NSView {
         syncSpinner.isHidden = false
         syncSpinner.startAnimation(nil)
         syncProgressLabel.isHidden = false
-        syncProgressLabel.textColor = .controlAccentColor
+        syncProgressLabel.textColor = PDMDesign.accentTint
         syncProgressLabel.stringValue = "\(label)中 · 正在扫描目录…"
         pauseSyncButton.isEnabled = true
+        applySecondaryButtonStyle(pauseSyncButton)
         pauseSyncButton.isHidden = false
 
         runNextBatchSyncStep(triggerType: triggerType, label: label)
@@ -1731,6 +1826,7 @@ public final class FileHistoryView: NSView {
         syncSpinner.stopAnimation(nil)
         syncSpinner.isHidden = true
         pauseSyncButton.isHidden = true
+        applySecondaryButtonStyle(pauseSyncButton)
 
         if let err = errorMessage, !err.isEmpty {
             syncProgressLabel.isHidden = false
@@ -1762,6 +1858,7 @@ public final class FileHistoryView: NSView {
     @objc private func handlePauseBatchSyncClicked() {
         shouldStopBatchSync = true
         pauseSyncButton.isEnabled = false
+        applySecondaryButtonStyle(pauseSyncButton)
         syncProgressLabel.stringValue = "正在完成当前批次并暂停…"
     }
 
@@ -2133,6 +2230,7 @@ public final class FileHistoryView: NSView {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         pruneUntrackedButton.isEnabled = false
+        applySecondaryButtonStyle(pruneUntrackedButton)
         setStatusBanner("正在清理未追踪文件的历史索引…", color: .systemBlue)
         let backend = PythonBridgeBackend(config: bridgeConfig)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2359,6 +2457,7 @@ public final class FileHistoryView: NSView {
     private func executeRestore(versionId: String, mode: String, targetPath: String?) {
         saveAsRestoreButton.isEnabled = false
         overwriteRestoreButton.isEnabled = false
+        applySecondaryButtonStyle(saveAsRestoreButton)
         setStatusBanner(mode == "overwrite" ? "正在先自动备份当前稿并安全恢复..." : "正在另存为恢复并校验 SHA-256...", color: .systemBlue)
 
         let backend = PythonBridgeBackend(config: bridgeConfig)
@@ -2408,12 +2507,25 @@ private final class FileHistoryFlippedView: NSView {
 
 extension FileHistoryView {
     func applyStudioStyle(_ style: StudioStyle) {
-        scanNowButton.bezelColor = style.accent
-        compareButton.contentTintColor = style.accent
-        for box in [topCardBox,leftPaneBox,timelinePaneBox,detailPaneBox] {
-            box.cornerRadius = 13
-            box.borderColor = PDMDesign.line.withAlphaComponent(0.48)
+        let accent = PDMDesign.accentTint
+        scanNowButton.bezelColor = accent.withAlphaComponent(0.12)
+        scanNowButton.contentTintColor = accent
+        compareButton.bezelColor = PDMDesign.mutedFill
+        compareButton.contentTintColor = .labelColor
+        syncProgressLabel.textColor = accent
+        for button in [saveAsRestoreButton, revealInFinderButton, refreshButton, filesPrevButton, filesNextButton, versionsPrevButton, versionsNextButton, compareButton, addWatchDirButton, removeWatchDirButton, addExcludeDirButton, pruneUntrackedButton, pauseSyncButton] {
+            button.bezelColor = PDMDesign.mutedFill
+            button.contentTintColor = .labelColor
+            applySecondaryButtonStyle(button)
         }
-        topCardBox.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(0.72)
+        overwriteRestoreButton.bezelColor = accent.withAlphaComponent(0.12)
+        overwriteRestoreButton.contentTintColor = accent
+        for box in [topCardBox,leftPaneBox,timelinePaneBox,detailPaneBox] {
+            box.cornerRadius = PDMDesign.cardRadius
+            box.borderColor = PDMDesign.line.withAlphaComponent(0.48)
+            box.fillColor = PDMDesign.surface
+        }
+        setLayerBorderColor(detailScrollView, color: PDMDesign.line.withAlphaComponent(0.45))
+        setLayerShadowColor(detailScrollView, color: NSColor.black.withAlphaComponent(0.10))
     }
 }

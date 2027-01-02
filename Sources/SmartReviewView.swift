@@ -70,6 +70,16 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     private var gatherRequestSeq: Int = 0
     private var synthRequestSeq: Int = 0
 
+    // 所有会绘制胶囊、卡片或动态背景的控件都登记在这里。主题切换时统一重解析
+    // 动态 NSColor，避免初始化时解析出的浅色值被深色外观永久锁定。
+    private var themeObserver: NSObjectProtocol?
+    private var themedPopups: [NSPopUpButton] = []
+    private var themedChips: [NSButton] = []
+    private var themedSecondaryButtons: [NSButton] = []
+    private var themedPrimaryButtons: [NSButton] = []
+    private var themedCardBoxes: [NSBox] = []
+    private var evidenceCardRoots: [NSBox] = []
+
     private let rangeValues: [(label: String, days: Int)] = [
         ("近 7 天", 7),
         ("近 30 天", 30),
@@ -85,10 +95,34 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         super.init(frame: .zero)
         setupUI()
         syncModelDefaults()
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyThemeAndAppearance()
+        }
+        applyThemeAndAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let themeObserver {
+            NotificationCenter.default.removeObserver(themeObserver)
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyThemeAndAppearance()
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeAndAppearance()
     }
 
     public func updateBridgeConfig(_ newConfig: BridgeConfig) {
@@ -103,10 +137,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         selectedEvidenceIds = []
         lastGatherResponse = nil
         currentReviewMarkdown = ""
-        for sub in evidenceListStack.arrangedSubviews {
-            evidenceListStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
+        clearEvidenceList()
         groupSummaryLabel.isHidden = true
         gatherButton.isEnabled = true
         synthesizeButton.isEnabled = false
@@ -159,7 +190,6 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
 
     private func setupUI() {
         wantsLayer = true
-        layer?.backgroundColor = PDMDesign.canvas.cgColor
         let root = NSStackView()
         root.orientation = .vertical
         root.alignment = .leading
@@ -175,7 +205,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         ])
 
         // 1. 顶部快捷模型选择器 + 时间/项目过滤条
-        let toolbarCard = makeCardBox(fillColor: PDMDesign.surface)
+        let toolbarCard = makeCardBox()
         let toolbarStack = NSStackView()
         toolbarStack.orientation = .vertical
         toolbarStack.alignment = .leading
@@ -254,8 +284,6 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         queryField.focusRingType = .none
         queryField.wantsLayer = true
         queryField.layer?.cornerRadius = 13
-        queryField.layer?.backgroundColor = PDMDesign.surface.cgColor
-        queryField.layer?.borderColor = PDMDesign.line.cgColor
         queryField.layer?.borderWidth = 0.8
         queryField.layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
         queryField.layer?.shadowOpacity = 1
@@ -268,7 +296,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         gatherSpinner.isDisplayedWhenStopped = false
         gatherSpinner.isHidden = true
 
-        styleSecondaryButton(gatherButton)
+        stylePrimaryButton(gatherButton)
         gatherButton.target = self
         gatherButton.action = #selector(handleGatherClicked)
         gatherButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -404,13 +432,11 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         evidenceStatsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         groupSummaryLabel.font = NSFont.systemFont(ofSize: 11)
-        groupSummaryLabel.textColor = PDMDesign.accentTint
         groupSummaryLabel.isHidden = true
 
         evidenceScrollView.hasVerticalScroller = true
         evidenceScrollView.borderType = .noBorder
         evidenceScrollView.drawsBackground = true
-        evidenceScrollView.backgroundColor = PDMDesign.surface
         evidenceScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = FlippedReviewContainerView()
@@ -469,10 +495,8 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         thinkingSpinner.isHidden = true
 
         thinkingStatusPill.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        thinkingStatusPill.textColor = PDMDesign.accentTint
         thinkingStatusPill.wantsLayer = true
         thinkingStatusPill.layer?.cornerRadius = 6
-        thinkingStatusPill.layer?.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10).cgColor
         thinkingStatusPill.lineBreakMode = .byTruncatingTail
         thinkingStatusPill.isHidden = true
 
@@ -750,10 +774,7 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
     }
 
     private func renderEvidenceList(response: ReviewGatherResponse) {
-        for sub in evidenceListStack.arrangedSubviews {
-            evidenceListStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
+        clearEvidenceList()
 
         updateEvidenceStatsText()
 
@@ -783,12 +804,19 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         }
     }
 
+    private func clearEvidenceList() {
+        for sub in evidenceListStack.arrangedSubviews {
+            evidenceListStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        evidenceCardRoots.removeAll(keepingCapacity: true)
+    }
+
     private func makeEvidenceCard(for item: ReviewEvidenceItem) -> NSView {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = 11
         box.borderWidth = 0
-        box.fillColor = PDMDesign.mutedFill
         box.contentViewMargins = NSSize(width: 10, height: 8)
         box.wantsLayer = true
         box.layer?.masksToBounds = true
@@ -817,7 +845,6 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         let verifyStr = item.verified ? "✓ 已核验" : "⚠ 未核验"
         let meta = NSTextField(labelWithString: "\(kindTag) · \(item.displayTime) · \(verifyStr)")
         meta.font = NSFont.systemFont(ofSize: 10.5)
-        meta.textColor = item.verified ? PDMDesign.accentTint : .systemOrange
         meta.lineBreakMode = .byTruncatingTail
         meta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -845,7 +872,6 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
             let diffBtn = EvidenceActionButton(title: jumpTitle, item: item)
             styleSecondaryButton(diffBtn, controlSize: .mini)
             diffBtn.controlSize = .mini
-            diffBtn.contentTintColor = PDMDesign.accentTint
             diffBtn.target = self
             diffBtn.action = #selector(handleJumpToFileHistory(_:))
             btnRow.addArrangedSubview(diffBtn)
@@ -858,6 +884,10 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         snippetLbl.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
 
         embed(vStack, in: box)
+        evidenceCardRoots.append(box)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            applyEvidenceCardAppearance(box)
+        }
         return box
     }
 
@@ -1084,10 +1114,12 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         popup.contentTintColor = .secondaryLabelColor
         popup.wantsLayer = true
         popup.layer?.cornerRadius = 13
-        popup.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
-        popup.layer?.borderColor = PDMDesign.line.cgColor
         popup.layer?.borderWidth = 0.6
         popup.layer?.masksToBounds = true
+        themedPopups.append(popup)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            applyFilterPopupAppearance(popup)
+        }
     }
 
     private func styleChip(_ button: NSButton) {
@@ -1096,10 +1128,12 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         button.contentTintColor = .secondaryLabelColor
         button.wantsLayer = true
         button.layer?.cornerRadius = 13
-        button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
-        button.layer?.borderColor = PDMDesign.line.cgColor
         button.layer?.borderWidth = 0.6
         button.layer?.masksToBounds = true
+        themedChips.append(button)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            applyChipAppearance(button)
+        }
     }
 
     private func styleSecondaryButton(_ button: NSButton, controlSize: NSControl.ControlSize = .small) {
@@ -1109,10 +1143,14 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         button.contentTintColor = .secondaryLabelColor
         button.wantsLayer = true
         button.layer?.cornerRadius = controlSize == .mini ? 10 : 13
-        button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
-        button.layer?.borderColor = PDMDesign.line.cgColor
         button.layer?.borderWidth = 0.6
         button.layer?.masksToBounds = true
+        if !(button is EvidenceActionButton) {
+            themedSecondaryButtons.append(button)
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            applySecondaryButtonAppearance(button, controlSize: controlSize)
+        }
     }
 
     private func stylePrimaryButton(_ button: NSButton) {
@@ -1122,8 +1160,16 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         button.contentTintColor = .white
         button.wantsLayer = true
         button.layer?.cornerRadius = 13
-        button.layer?.backgroundColor = PDMDesign.accentTint.cgColor
         button.layer?.masksToBounds = true
+        if !button.constraints.contains(where: {
+            $0.firstAttribute == .height && $0.relation == .greaterThanOrEqual && $0.constant == 32
+        }) {
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+        }
+        themedPrimaryButtons.append(button)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            applyPrimaryButtonAppearance(button)
+        }
     }
 
     private func makeCardBox(fillColor: NSColor = PDMDesign.surface) -> NSBox {
@@ -1131,15 +1177,17 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 0.8
-        box.borderColor = PDMDesign.line
-        box.fillColor = fillColor
         box.contentViewMargins = NSSize(width: 12, height: 10)
         box.wantsLayer = true
         box.layer?.masksToBounds = false
-        box.layer?.shadowColor = NSColor.black.cgColor
         box.layer?.shadowOpacity = 0.07
         box.layer?.shadowRadius = 12
         box.layer?.shadowOffset = CGSize(width: 0, height: 3)
+        themedCardBoxes.append(box)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            box.fillColor = fillColor
+            applyCardBoxAppearance(box)
+        }
         return box
     }
 
@@ -1153,6 +1201,201 @@ public final class SmartReviewView: NSView, NSTextFieldDelegate, NSSplitViewDele
             child.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             child.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
+    }
+
+    // MARK: - 主题与外观
+
+    /// 在当前 NSAppearance 下重新解析所有动态颜色。这里集中处理 layer、NSBox、
+    /// NSScrollView 及按钮标题，确保系统外观和应用主题切换后没有遗留的白底白字。
+    private func applyThemeAndAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            wantsLayer = true
+            layer?.backgroundColor = PDMDesign.canvas.cgColor
+
+            splitView.wantsLayer = true
+            splitView.layer?.backgroundColor = PDMDesign.canvas.cgColor
+
+            queryField.wantsLayer = true
+            queryField.textColor = .labelColor
+            queryField.placeholderAttributedString = NSAttributedString(
+                string: queryField.placeholderString ?? "",
+                attributes: [.foregroundColor: NSColor.secondaryLabelColor]
+            )
+            queryField.layer?.backgroundColor = PDMDesign.surface.cgColor
+            queryField.layer?.borderColor = PDMDesign.line.cgColor
+            queryField.layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
+
+            evidenceStatsLabel.textColor = evidenceStatsLabel.stringValue.contains("正在")
+                ? PDMDesign.accentTint
+                : NSColor.labelColor
+            groupSummaryLabel.textColor = PDMDesign.accentTint
+            reviewMetaLabel.textColor = reviewStatusColor(reviewMetaLabel.stringValue)
+            thinkingStatusPill.textColor = PDMDesign.accentTint
+            thinkingStatusPill.layer?.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.14).cgColor
+
+            for popup in themedPopups {
+                applyFilterPopupAppearance(popup)
+            }
+            for chip in themedChips {
+                applyChipAppearance(chip)
+            }
+            for button in themedSecondaryButtons {
+                applySecondaryButtonAppearance(button, controlSize: button.controlSize)
+            }
+            for button in themedPrimaryButtons {
+                applyPrimaryButtonAppearance(button)
+            }
+            for box in themedCardBoxes {
+                applyCardBoxAppearance(box)
+            }
+            for card in evidenceCardRoots {
+                applyEvidenceCardAppearance(card)
+            }
+
+            applyModelPickerAppearance()
+            applyScrollViewAppearance(evidenceScrollView)
+            if let documentView = evidenceScrollView.documentView {
+                documentView.wantsLayer = true
+                documentView.layer?.backgroundColor = PDMDesign.surface.cgColor
+            }
+        }
+
+        // WKWebView 需要重新加载带有当前颜色令牌的 HTML，源码视图也要同步刷新。
+        reviewPreviewView.applyThemeAndAppearance()
+    }
+
+    private func reviewStatusColor(_ text: String) -> NSColor {
+        if text.contains("⚠") || text.contains("失败") || text.contains("降级") || text.contains("未配置") {
+            return .systemOrange
+        }
+        if text.contains("当前模式") || text.contains("调用本机") || text.contains("云端") || text.contains("已复制") {
+            return PDMDesign.accentTint
+        }
+        return .secondaryLabelColor
+    }
+
+    private func applyFilterPopupAppearance(_ popup: NSPopUpButton) {
+        popup.contentTintColor = .secondaryLabelColor
+        popup.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+        popup.layer?.borderColor = PDMDesign.line.cgColor
+        popup.layer?.shadowColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        popup.layer?.shadowOpacity = 1
+        popup.layer?.shadowRadius = 6
+        popup.layer?.shadowOffset = CGSize(width: 0, height: 1)
+        popup.attributedTitle = NSAttributedString(
+            string: popup.title,
+            attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: popup.font ?? NSFont.systemFont(ofSize: 11.5)]
+        )
+    }
+
+    private func applyChipAppearance(_ button: NSButton) {
+        button.contentTintColor = .secondaryLabelColor
+        button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+        button.layer?.borderColor = PDMDesign.line.cgColor
+        applyButtonTitle(button, color: .secondaryLabelColor)
+    }
+
+    private func applySecondaryButtonAppearance(_ button: NSButton, controlSize: NSControl.ControlSize) {
+        button.contentTintColor = .secondaryLabelColor
+        button.layer?.cornerRadius = controlSize == .mini ? 10 : 13
+        button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+        button.layer?.borderColor = PDMDesign.line.cgColor
+        if !button.constraints.contains(where: {
+            $0.firstAttribute == .height && $0.relation == .greaterThanOrEqual && $0.constant == (controlSize == .mini ? 24 : 28)
+        }) {
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: controlSize == .mini ? 24 : 28).isActive = true
+        }
+        applyButtonTitle(button, color: .secondaryLabelColor)
+    }
+
+    private func applyPrimaryButtonAppearance(_ button: NSButton) {
+        button.contentTintColor = .white
+        button.alignment = .center
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+        button.layer?.borderColor = PDMDesign.accentTint.cgColor
+        button.layer?.cornerRadius = 13
+        applyButtonTitle(button, color: .white)
+    }
+
+    private func applyButtonTitle(_ button: NSButton, color: NSColor) {
+        button.attributedTitle = NSAttributedString(
+            string: button.title,
+            attributes: [.foregroundColor: color, .font: button.font ?? NSFont.systemFont(ofSize: 12)]
+        )
+    }
+
+    private func applyCardBoxAppearance(_ box: NSBox) {
+        box.cornerRadius = PDMDesign.cardRadius
+        box.borderColor = PDMDesign.line
+        box.fillColor = PDMDesign.surface
+        box.layer?.backgroundColor = PDMDesign.surface.cgColor
+        box.layer?.borderColor = PDMDesign.line.cgColor
+        box.layer?.shadowColor = PDMDesign.cardShadow.cgColor
+        box.layer?.shadowOpacity = 0.72
+    }
+
+    private func applyEvidenceCardAppearance(_ card: NSBox) {
+        card.cornerRadius = 11
+        card.borderColor = PDMDesign.line
+        card.fillColor = PDMDesign.mutedFill
+        card.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+        card.layer?.borderColor = PDMDesign.line.cgColor
+
+        func applyDescendants(of view: NSView) {
+            for child in view.subviews {
+                if let checkbox = child as? EvidenceCheckButton {
+                    checkbox.contentTintColor = .labelColor
+                    applyButtonTitle(checkbox, color: .labelColor)
+                } else if let action = child as? EvidenceActionButton {
+                    applySecondaryButtonAppearance(action, controlSize: action.controlSize)
+                } else if let label = child as? NSTextField {
+                    if label.stringValue.contains("⚠") {
+                        label.textColor = .systemOrange
+                    } else if label.stringValue.contains("✓") {
+                        label.textColor = PDMDesign.accentTint
+                    } else {
+                        label.textColor = .labelColor
+                    }
+                }
+                applyDescendants(of: child)
+            }
+        }
+        applyDescendants(of: card)
+    }
+
+    private func applyScrollViewAppearance(_ scrollView: NSScrollView) {
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = PDMDesign.surface
+        scrollView.layer?.backgroundColor = PDMDesign.surface.cgColor
+        scrollView.contentView.drawsBackground = true
+        scrollView.contentView.backgroundColor = PDMDesign.surface
+        scrollView.contentView.layer?.backgroundColor = PDMDesign.surface.cgColor
+    }
+
+    private func applyModelPickerAppearance() {
+        func visit(_ view: NSView) {
+            for child in view.subviews {
+                if let button = child as? NSButton {
+                    button.bezelStyle = .rounded
+                    button.isBordered = false
+                    button.contentTintColor = .secondaryLabelColor
+                    button.wantsLayer = true
+                    button.layer?.cornerRadius = 13
+                    button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+                    button.layer?.borderColor = PDMDesign.line.cgColor
+                    button.layer?.borderWidth = 0.6
+                    applyButtonTitle(button, color: .secondaryLabelColor)
+                    if !button.constraints.contains(where: {
+                        $0.firstAttribute == .height && $0.relation == .greaterThanOrEqual && $0.constant == 30
+                    }) {
+                        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
+                    }
+                }
+                visit(child)
+            }
+        }
+        visit(modelPicker)
     }
 }
 
@@ -1199,18 +1442,8 @@ private final class FlippedReviewContainerView: NSView {
 
 extension SmartReviewView {
     func applyStudioStyle(_ style: StudioStyle) {
-        gatherButton.bezelColor = PDMDesign.mutedFill
-        synthesizeButton.bezelColor = PDMDesign.accentTint
-        gatherButton.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
-        synthesizeButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
-        queryField.layer?.backgroundColor = PDMDesign.surface.cgColor
+        _ = style
         queryField.controlSize = .large
-        for case let panel as NSBox in splitView.arrangedSubviews {
-            panel.cornerRadius = PDMDesign.cardRadius
-            panel.borderColor = PDMDesign.line
-            panel.fillColor = PDMDesign.surface
-            panel.layer?.shadowColor = NSColor.black.cgColor
-            panel.layer?.shadowOpacity = 0.07
-        }
+        applyThemeAndAppearance()
     }
 }

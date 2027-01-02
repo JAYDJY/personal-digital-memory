@@ -171,7 +171,7 @@ struct CodexPetPack: Identifiable, Hashable {
 final class StudioStyle: ObservableObject {
     static let shared = StudioStyle()
     static let palettes = ["薰衣草紫","冰川蓝","薄荷绿","奶油杏","樱花粉","极简白","深空黑","自定义"]
-    static let colors = [0x0071e3,0x166cd0,0x3478f6,0xa1591b,0xc23e76,0x48586d,0x5e5ce6]
+    static let colors = [0x7741dd, 0x0071e3, 0x0d9473, 0xc26d27, 0xd44b84, 0x3a4656, 0x6ea8fe]
     static let symbols = ["circle.hexagongrid.fill","globe.asia.australia.fill","sparkles","cpu.fill","leaf.fill","moon.stars.fill"]
     static let names = ["琉璃结","星球","星光","机器人","新芽","月夜"]
 
@@ -247,15 +247,17 @@ final class StudioStyle: ObservableObject {
         if apply {
             refresh?()
             settingsRefresh?()
+            NotificationCenter.default.post(name: Notification.Name("PDMThemeDidChange"), object: nil)
         }
     }
 
     var appearance: NSAppearance? {
-        theme == 6 ? NSAppearance(named: .darkAqua) : theme == 5 ? NSAppearance(named: .aqua) : nil
+        theme == 6 ? NSAppearance(named: .darkAqua) : NSAppearance(named: .aqua)
     }
 
     func color(_ index: Int) -> NSColor {
-        let n = index == 7 ? custom : Self.colors[index]
+        let normalized = min(7, max(0, index))
+        let n = normalized == 7 ? custom : Self.colors[normalized]
         return NSColor(
             srgbRed: CGFloat((n >> 16) & 255) / 255,
             green: CGFloat((n >> 8) & 255) / 255,
@@ -264,8 +266,8 @@ final class StudioStyle: ObservableObject {
         )
     }
 
-    /// 工作区统一采用 Apple 蓝，主题色仍保留给外观设置中的预览与兼容数据。
-    var accent: NSColor { PDMDesign.accentTint }
+    /// 工作区统一跟随当前主题色。
+    var accent: NSColor { color(theme) }
 
     var hasCustomMedia: Bool {
         photo != nil || !animatedFrames.isEmpty
@@ -1307,7 +1309,9 @@ struct StudioHome: View {
                 HStack {
                     Text("最近记忆").font(.system(size: 18, weight: .bold))
                     Spacer()
-                    Button("查看全部") { state.select(0) }.buttonStyle(.link)
+                    Button("查看全部") { state.select(0) }
+                        .buttonStyle(.link)
+                        .foregroundStyle(color)
                 }.padding(.top, 8)
 
                 if state.recent.isEmpty {

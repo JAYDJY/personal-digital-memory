@@ -104,6 +104,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
     private let resultCardBox = NSBox()
     private let emptySourceCard = NSBox()
+    private var emptySourceTile: NSImageView?
+    private var emptySourceAddButton: NSButton?
     private let resultStack = NSStackView()
     private let statusHeaderStack = NSStackView()
     private let searchSpinner = NSProgressIndicator()
@@ -177,6 +179,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private var lastDiskScanWallTime: CFAbsoluteTime = 0
     private var cachedDiskBytes: UInt64 = 0
     private var cachedMonthlySpendCny: Double = 0.0
+    private var themeObserver: NSObjectProtocol?
 
     private var currentQuoteText: String = ""
 
@@ -204,6 +207,13 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
         super.init(window: window)
         window.delegate = self
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyStudioStyle()
+        }
 
         setupTitlebarResourceMonitor()
 
@@ -246,6 +256,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     }
 
     deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
         shutdownBackgroundServices()
     }
 
@@ -489,7 +500,19 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     // MARK: - UI Setup
 
     private func setupUI() {
-        guard let contentView = window?.contentView else { return }
+        guard let originalContentView = window?.contentView else { return }
+        let contentView: NSView
+        if let themedContentView = originalContentView as? PDMThemeContentView {
+            contentView = themedContentView
+        } else {
+            let themedContentView = PDMThemeContentView(frame: originalContentView.bounds)
+            themedContentView.autoresizingMask = originalContentView.autoresizingMask
+            themedContentView.onEffectiveAppearanceChanged = { [weak self] in
+                self?.applyStudioStyle()
+            }
+            window?.contentView = themedContentView
+            contentView = themedContentView
+        }
 
         studio.select = { [weak self] in self?.switchTab(index:$0) }
         studio.settings = { [weak self] in self?.openSettings(section:$0) }
@@ -534,7 +557,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         NSLayoutConstraint.activate([railWidth,rail.leadingAnchor.constraint(equalTo:contentView.leadingAnchor),
             rail.topAnchor.constraint(equalTo:contentView.topAnchor),rail.bottomAnchor.constraint(equalTo:contentView.bottomAnchor)])
         contentView.wantsLayer = true
-        contentView.layer?.backgroundColor = PDMDesign.canvas.cgColor
+        setLayerBackground(contentView, color: PDMDesign.canvas)
         let rootStack = NSStackView()
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
@@ -636,26 +659,43 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private func applyStudioStyle() {
         let style = StudioStyle.shared
         window?.appearance = style.appearance
-        window?.backgroundColor = PDMDesign.canvas
+        setWindowBackground(PDMDesign.canvas)
         if let contentView = window?.contentView {
-            contentView.layer?.backgroundColor = PDMDesign.canvas.cgColor
+            setLayerBackground(contentView, color: PDMDesign.canvas)
         }
+        setLayerBackground(searchTabContainer, color: PDMDesign.canvas)
         configureCard(searchBarBox, fill: PDMDesign.surface, radius: 20, shadowOpacity: 0.10)
         configureCard(resultCardBox, fill: PDMDesign.surface, radius: PDMDesign.cardRadius, shadowOpacity: 0.07)
         configureCard(emptySourceCard, fill: PDMDesign.surface, radius: PDMDesign.cardRadius, shadowOpacity: 0.06)
         configureCard(timelineBox, fill: PDMDesign.surface, radius: PDMDesign.cardRadius, shadowOpacity: 0.06)
         resultCardBox.borderColor = PDMDesign.line
         searchBarBox.borderColor = PDMDesign.line
-        searchBarBox.layer?.shadowColor = NSColor.black.withAlphaComponent(0.12).cgColor
-        searchBarBox.layer?.shadowOpacity = 1
+        setLayerShadow(searchBarBox, color: PDMDesign.cardShadow)
         searchField.controlSize = .regular
         pageTitle.textColor = .labelColor
         searchField.focusRingType = .none
-        searchButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+        setLayerBackground(searchButton, color: PDMDesign.accentTint)
         searchButton.contentTintColor = .white
         aiSummaryButton.contentTintColor = PDMDesign.accentTint
         deepAISearchButton.contentTintColor = PDMDesign.accentTint
         jumpToReviewButton.contentTintColor = PDMDesign.accentTint
+        modeBadge.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10)
+        modeBadge.textColor = PDMDesign.accentTint
+        if let emptySourceTile {
+            emptySourceTile.contentTintColor = PDMDesign.accentTint
+            setLayerBackground(emptySourceTile, color: PDMDesign.accentTint.withAlphaComponent(0.10))
+        }
+        if let emptySourceAddButton {
+            emptySourceAddButton.contentTintColor = .white
+            emptySourceAddButton.layer?.cornerRadius = 16
+            setLayerBackground(emptySourceAddButton, color: PDMDesign.accentTint)
+        }
+        bridgeConfigBox.borderColor = PDMDesign.line
+        bridgeConfigBox.fillColor = PDMDesign.surface
+        if let resourceMonitorPill {
+            setLayerBorder(resourceMonitorPill, color: PDMDesign.line)
+        }
+        if railWidth != nil { updateRail() }
         smartReviewView.applyStudioStyle(style)
         fileHistoryView.applyStudioStyle(style)
         cloudArchiveView.applyStudioStyle(style)
@@ -680,7 +720,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         railMaterialWidth.constant = railWidth.constant
         railMaterialView.isHidden = narrow
         if !narrow {
-            railMaterialView.layer?.backgroundColor = PDMDesign.railTint.withAlphaComponent(0.54).cgColor
+            setLayerBackground(railMaterialView, color: PDMDesign.railTint)
         }
         rail.isHidden = narrow
         narrowMenu.isHidden = !narrow
@@ -696,7 +736,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
     private func setupSearchTab() {
         searchTabContainer.translatesAutoresizingMaskIntoConstraints = false
         searchTabContainer.wantsLayer = true
-        searchTabContainer.layer?.backgroundColor = PDMDesign.canvas.cgColor
+        setLayerBackground(searchTabContainer, color: PDMDesign.canvas)
 
         // 1. Search bar. This intentionally follows the large rounded query box on the home page.
         let searchRow = NSStackView()
@@ -714,7 +754,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         searchBarBox.translatesAutoresizingMaskIntoConstraints = false
         searchBarBox.wantsLayer = true
         searchBarBox.layer?.masksToBounds = false
-        searchBarBox.layer?.shadowColor = NSColor.black.withAlphaComponent(0.12).cgColor
+        setLayerShadow(searchBarBox, color: PDMDesign.cardShadow)
         searchBarBox.layer?.shadowOpacity = 1
         searchBarBox.layer?.shadowRadius = 12
         searchBarBox.layer?.shadowOffset = CGSize(width: 0, height: 3)
@@ -739,7 +779,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         searchButton.contentTintColor = .white
         searchButton.wantsLayer = true
         searchButton.layer?.cornerRadius = 14
-        searchButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+        setLayerBackground(searchButton, color: PDMDesign.accentTint)
         searchButton.layer?.masksToBounds = true
 
         searchRow.addArrangedSubview(searchField)
@@ -827,7 +867,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             tile.imageScaling = .scaleProportionallyUpOrDown
             tile.wantsLayer = true
             tile.layer?.cornerRadius = 10
-            tile.layer?.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10).cgColor
+            setLayerBackground(tile, color: PDMDesign.accentTint.withAlphaComponent(0.10))
+            emptySourceTile = tile
             tile.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 tile.widthAnchor.constraint(equalToConstant: 48),
@@ -853,8 +894,10 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
             addButton.contentTintColor = .white
             addButton.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
             addButton.wantsLayer = true
-            addButton.layer?.cornerRadius = 8
-            addButton.layer?.backgroundColor = PDMDesign.accentTint.cgColor
+            addButton.layer?.cornerRadius = 16
+            setLayerBackground(addButton, color: PDMDesign.accentTint)
+            addButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            emptySourceAddButton = addButton
             addButton.setContentHuggingPriority(.required, for: .horizontal)
 
             emptyStack.addArrangedSubview(tile)
@@ -1139,7 +1182,7 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         timelineBox.contentViewMargins = NSSize(width: 16, height: 12)
         timelineBox.wantsLayer = true
         timelineBox.layer?.masksToBounds = false
-        timelineBox.layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
+        setLayerShadow(timelineBox, color: PDMDesign.cardShadow)
         timelineBox.layer?.shadowOpacity = 1
         timelineBox.layer?.shadowRadius = 10
         timelineBox.layer?.shadowOffset = CGSize(width: 0, height: 2)
@@ -1223,8 +1266,8 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         bridgeConfigBox.boxType = .custom
         bridgeConfigBox.cornerRadius = PDMDesign.cardRadius
         bridgeConfigBox.borderWidth = 1
-        bridgeConfigBox.borderColor = NSColor.separatorColor
-        bridgeConfigBox.fillColor = NSColor.windowBackgroundColor
+        bridgeConfigBox.borderColor = PDMDesign.line
+        bridgeConfigBox.fillColor = PDMDesign.surface
         bridgeConfigBox.contentViewMargins = NSSize(width: 16, height: 12)
 
         let stack = NSStackView()
@@ -2668,9 +2711,9 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         pill.translatesAutoresizingMaskIntoConstraints = false
         pill.wantsLayer = true
         pill.layer?.cornerRadius = 10
-        pill.layer?.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.08).cgColor
+        setLayerBackground(pill, color: PDMDesign.accentTint.withAlphaComponent(0.08))
         pill.layer?.borderWidth = 0.5
-        pill.layer?.borderColor = PDMDesign.line.cgColor
+        setLayerBorder(pill, color: PDMDesign.line)
         self.resourceMonitorPill = pill
 
         resourceMonitorLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -2747,11 +2790,14 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
 
         let withinTarget = (cpuPct < 5.0 && memMB < 500.0)
         resourceMonitorLabel.textColor = withinTarget ? .secondaryLabelColor : .systemOrange
-        resourceMonitorPill?.layer?.backgroundColor = (
-            withinTarget
-                ? NSColor.systemGreen.withAlphaComponent(0.09)
-                : NSColor.systemOrange.withAlphaComponent(0.14)
-        ).cgColor
+        if let resourceMonitorPill {
+            setLayerBackground(
+                resourceMonitorPill,
+                color: withinTarget
+                    ? NSColor.systemGreen.withAlphaComponent(0.09)
+                    : NSColor.systemOrange.withAlphaComponent(0.14)
+            )
+        }
 
         let statusText = (cpuPct < 1.0 && memMB < 500.0) ? "空闲达标" : (withinTarget ? "正常运行" : "偏高")
         resourceMonitorLabel.toolTip = """
@@ -2836,10 +2882,55 @@ public final class SearchWindowController: NSWindowController, NSTextFieldDelega
         box.fillColor = fill
         box.wantsLayer = true
         box.layer?.masksToBounds = false
-        box.layer?.shadowColor = NSColor.black.cgColor
+        setLayerShadow(box, color: PDMDesign.cardShadow)
         box.layer?.shadowOpacity = shadowOpacity
         box.layer?.shadowRadius = 12
         box.layer?.shadowOffset = CGSize(width: 0, height: 3)
+    }
+    private func performThemeDrawingAppearance(of view: NSView? = nil, _ body: () -> Void) {
+        let appearance = view?.effectiveAppearance ?? window?.effectiveAppearance
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance(body)
+        } else {
+            body()
+        }
+    }
+
+    private func setWindowBackground(_ color: NSColor) {
+        guard let window else { return }
+        performThemeDrawingAppearance {
+            window.backgroundColor = color
+        }
+    }
+
+    private func setLayerBackground(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        performThemeDrawingAppearance(of: view) {
+            view.layer?.backgroundColor = color.cgColor
+        }
+    }
+
+    private func setLayerBorder(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        performThemeDrawingAppearance(of: view) {
+            view.layer?.borderColor = color.cgColor
+        }
+    }
+
+    private func setLayerShadow(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        performThemeDrawingAppearance(of: view) {
+            view.layer?.shadowColor = color.cgColor
+        }
+    }
+}
+
+private final class PDMThemeContentView: NSView {
+    var onEffectiveAppearanceChanged: (() -> Void)?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onEffectiveAppearanceChanged?()
     }
 }
 

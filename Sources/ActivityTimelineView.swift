@@ -126,6 +126,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     private var sessions: [WorkflowSessionVM] = []
     private var selectedSessionId: String?
     private var isApplyingStateProgrammatically: Bool = false
+    private var themeObserver: NSObjectProtocol?
 
     private let dayFilterOptions: [(label: String, days: Int)] = [
         ("近 1 天", 1),
@@ -201,6 +202,67 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setupUI()
+        installThemeObserver()
+        renderSessions()
+        applyThemeAndAppearance()
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeAndAppearance()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { applyThemeAndAppearance() }
+    }
+
+    private func installThemeObserver() {
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"), object: nil, queue: .main
+        ) { [weak self] _ in self?.applyThemeAndAppearance() }
+    }
+
+    private func applySecondaryButtonStyle(_ button: NSButton?, alignment: NSTextAlignment = .center) {
+        guard let button else { return }
+        let title = button.title
+        let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let effectiveAppearance = self.effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let fg = isDark
+                ? NSColor(calibratedWhite: 0.93, alpha: button.isEnabled ? 1.0 : 0.42)
+                : NSColor(calibratedWhite: 0.14, alpha: button.isEnabled ? 1.0 : 0.42)
+            button.isBordered = false
+            button.wantsLayer = true
+            button.bezelColor = PDMDesign.mutedFill
+            button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+            button.layer?.cornerRadius = 8
+            button.layer?.masksToBounds = true
+            button.layer?.borderWidth = 0.8
+            button.layer?.borderColor = PDMDesign.line.cgColor
+            button.contentTintColor = fg
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: fg,
+                    .font: font,
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+    }
+
+    private func applyThemeAndAppearance() {
+        window?.appearance = StudioStyle.shared.appearance
+        setLayerBackgroundColor(self, color: PDMDesign.canvas)
+        applyStudioStyle(StudioStyle.shared)
         renderSessions()
     }
 
@@ -220,6 +282,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         privacySegment.setSelected(state.clipboardEnabled, forSegment: 1)
         privacySegment.setSelected(state.windowWatchEnabled, forSegment: 2)
         windowFilterModeButton.title = (state.windowFilterMode == "blacklist") ? "黑名单模式" : "白名单模式"
+        applySecondaryButtonStyle(windowFilterModeButton)
         if !state.lastSyncSummary.isEmpty {
             statusLabel.textColor = .secondaryLabelColor
             statusLabel.stringValue = state.lastSyncSummary
@@ -244,6 +307,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
 
     public func setSyncing(_ syncing: Bool, message: String? = nil) {
         syncBrowserButton.isEnabled = !syncing
+        applySecondaryButtonStyle(syncBrowserButton)
         if syncing {
             syncSpinner.isHidden = false
             syncSpinner.startAnimation(nil)
@@ -316,7 +380,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func buildTopControlCard() -> NSBox {
-        let box = makeCardBox(fillColor: NSColor.controlBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        let box = makeCardBox(fillColor: PDMDesign.surface, cornerRadius: PDMDesign.cardRadius)
 
         // 第一行：隐私总控分段控件 + 操作按钮
         for check in [browserSyncCheck, clipboardCheck, windowWatchCheck] {
@@ -469,7 +533,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func buildLeftSessionsPane() -> NSBox {
-        let box = makeCardBox(fillColor: NSColor.windowBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        let box = makeCardBox(fillColor: PDMDesign.surface, cornerRadius: PDMDesign.cardRadius)
         guard let content = box.contentView else { return box }
 
         let titleLabel = NSTextField(labelWithString: "工作流会话")
@@ -529,7 +593,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func buildRightTimelinePane() -> NSBox {
-        let box = makeCardBox(fillColor: NSColor.windowBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        let box = makeCardBox(fillColor: PDMDesign.surface, cornerRadius: PDMDesign.cardRadius)
         guard let content = box.contentView else { return box }
 
         detailTitleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
@@ -698,10 +762,10 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         for (sid, card) in sessionCardsById {
             let isSelected = (sid == selectedSessionId)
             card.borderWidth = isSelected ? 1.5 : 1.0
-            card.borderColor = isSelected ? NSColor.systemOrange : NSColor.separatorColor
+            card.borderColor = isSelected ? PDMDesign.accentTint : PDMDesign.line
             card.fillColor = isSelected
-                ? NSColor.systemYellow.withAlphaComponent(0.14)
-                : NSColor.controlBackgroundColor
+                ? PDMDesign.accentTint.withAlphaComponent(0.14)
+                : PDMDesign.surface
         }
         renderSelectedTimeline()
     }
@@ -765,10 +829,10 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         card.boxType = .custom
         card.cornerRadius = PDMDesign.cardRadius
         card.borderWidth = isSelected ? 1.5 : 1.0
-        card.borderColor = isSelected ? NSColor.systemOrange : NSColor.separatorColor
+        card.borderColor = isSelected ? PDMDesign.accentTint : PDMDesign.line
         card.fillColor = isSelected
-            ? NSColor.systemYellow.withAlphaComponent(0.14)
-            : NSColor.controlBackgroundColor
+            ? PDMDesign.accentTint.withAlphaComponent(0.14)
+            : PDMDesign.surface
         card.translatesAutoresizingMaskIntoConstraints = false
         card.onClicked = { [weak self] in
             self?.selectedSessionId = session.sessionId
@@ -839,7 +903,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func buildTimelineItemCard(item: WorkflowItemVM) -> NSView {
-        let card = makeCardBox(fillColor: NSColor.controlBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        let card = makeCardBox(fillColor: PDMDesign.surface, cornerRadius: PDMDesign.cardRadius)
         guard let content = card.contentView else { return card }
 
         // 顶部元信息行：彩色类型徽章 + 来源/时长 + 时间戳 + 删除按钮
@@ -879,6 +943,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
             copyBtn.controlSize = .mini
             copyBtn.font = NSFont.systemFont(ofSize: 10.5)
             copyBtn.setContentHuggingPriority(.required, for: .horizontal)
+            applySecondaryButtonStyle(copyBtn)
             headerViews.append(copyBtn)
         }
         if item.canDelete {
@@ -889,6 +954,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
             deleteBtn.controlSize = .mini
             deleteBtn.font = NSFont.systemFont(ofSize: 10.5)
             deleteBtn.contentTintColor = .systemRed
+            applySecondaryButtonStyle(deleteBtn)
             deleteBtn.setContentHuggingPriority(.required, for: .horizontal)
             headerViews.append(deleteBtn)
         }
@@ -1175,6 +1241,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
         commitCurrentChecks()
         privacyState.windowFilterMode = (modeSeg.selectedSegment == 1) ? "blacklist" : "whitelist"
         windowFilterModeButton.title = (privacyState.windowFilterMode == "blacklist") ? "黑名单模式" : "白名单模式"
+        applySecondaryButtonStyle(windowFilterModeButton)
         onPrivacyChanged?(privacyState)
     }
 
@@ -1233,12 +1300,14 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     @objc private func handleToggleSessionOrder() {
         sessionsDescending.toggle()
         sessionOrderButton.title = sessionsDescending ? "倒序 ↓" : "顺序 ↑"
+        applySecondaryButtonStyle(sessionOrderButton)
         renderSessions()
     }
 
     @objc private func handleToggleTimelineOrder() {
         timelineDescending.toggle()
         timelineOrderButton.title = timelineDescending ? "倒序 ↓" : "顺序 ↑"
+        applySecondaryButtonStyle(timelineOrderButton)
         renderSelectedTimeline()
     }
 
@@ -1282,12 +1351,19 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
 
     // MARK: - 样式与格式化辅助
 
+    private func setLayerBackgroundColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = color.cgColor
+        }
+    }
+
     private func makeCardBox(fillColor: NSColor, cornerRadius: CGFloat) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = cornerRadius
         box.borderWidth = 0.5
-        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
+        box.borderColor = PDMDesign.line.withAlphaComponent(0.55)
         box.fillColor = fillColor
         box.contentViewMargins = NSSize(width: 14, height: 12)
         box.translatesAutoresizingMaskIntoConstraints = false
@@ -1323,7 +1399,7 @@ public final class ActivityTimelineView: NSView, NSSplitViewDelegate {
     }
 
     private func makeEmptyHintView(title: String, subtitle: String) -> NSView {
-        let card = makeCardBox(fillColor: NSColor.controlBackgroundColor, cornerRadius: PDMDesign.cardRadius)
+        let card = makeCardBox(fillColor: PDMDesign.surface, cornerRadius: PDMDesign.cardRadius)
         guard let content = card.contentView else { return card }
 
         let titleLbl = NSTextField(labelWithString: title)
@@ -1551,6 +1627,19 @@ private final class ActivityClosureButton: NSButton {
 
 extension ActivityTimelineView {
     func applyStudioStyle(_ style: StudioStyle) {
-        quickNoteButton.bezelColor = style.accent
+        let accent = PDMDesign.accentTint
+        quickNoteButton.bezelColor = accent.withAlphaComponent(0.12)
+        quickNoteButton.contentTintColor = accent
+        for button in [syncBrowserButton, windowFilterModeButton, chromeGuideButton, refreshButton, sessionOrderButton, timelineOrderButton] {
+            button.bezelColor = PDMDesign.mutedFill
+            button.contentTintColor = .labelColor
+            applySecondaryButtonStyle(button)
+        }
+        syncBrowserButton.contentTintColor = accent
+        for card in sessionCardsById.values {
+            let active = card === sessionCardsById[selectedSessionId ?? ""]
+            card.borderColor = active ? accent : PDMDesign.line
+            card.fillColor = active ? accent.withAlphaComponent(0.14) : PDMDesign.surface
+        }
     }
 }

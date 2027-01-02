@@ -39,6 +39,8 @@ public final class SettingsWindowController: NSWindowController {
     private let contentHost = NSView()
     private var sectionViews: [Section: NSView] = [:]
     private var currentSection: Section?
+    private var secondaryButtons: [NSButton] = []
+    private var themeObserver: NSObjectProtocol?
 
     // 通用与路径控件
     private let showResourcePillSwitch = NSSwitch()
@@ -90,6 +92,10 @@ public final class SettingsWindowController: NSWindowController {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
     }
 
     public func updateBridgeConfig(_ newConfig: BridgeConfig) {
@@ -197,16 +203,87 @@ public final class SettingsWindowController: NSWindowController {
             contentHost.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
         ])
 
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"), object: nil, queue: .main
+        ) { [weak self] _ in self?.applyThemeAndAppearance() }
+
         StudioStyle.shared.settingsRefresh = { [weak self, weak sidebarBox] in
-            let style = StudioStyle.shared
-            self?.window?.appearance = style.appearance
             sidebarBox?.fillColor = NSColor.clear
-            guard let self else { return }
-            for (section, button) in self.sidebarButtons {
-                button.updateAppearance(active: section == self.currentSection, accent: style.accent)
-            }
+            self?.applyThemeAndAppearance()
+            NotificationCenter.default.post(name: Notification.Name("PDMThemeDidChange"), object: nil)
         }
-        StudioStyle.shared.settingsRefresh?()
+        applyThemeAndAppearance()
+    }
+
+    private func setLayerBackgroundColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = color.cgColor
+        }
+    }
+
+    private func applySecondaryButtonStyle(_ button: NSButton?, alignment: NSTextAlignment = .center) {
+        guard let button else { return }
+        let title = button.title
+        let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let effectiveAppearance = window?.effectiveAppearance ?? button.effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let fg = isDark
+                ? NSColor(calibratedWhite: 0.93, alpha: button.isEnabled ? 1.0 : 0.42)
+                : NSColor(calibratedWhite: 0.14, alpha: button.isEnabled ? 1.0 : 0.42)
+            button.isBordered = false
+            button.wantsLayer = true
+            button.bezelColor = PDMDesign.mutedFill
+            button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+            button.layer?.cornerRadius = 8
+            button.layer?.masksToBounds = true
+            button.layer?.borderWidth = 0.8
+            button.layer?.borderColor = PDMDesign.line.cgColor
+            button.contentTintColor = fg
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: fg,
+                    .font: font,
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+    }
+
+    private func refreshSecondaryButtons(in root: NSView) {
+        for subview in root.subviews {
+            if let button = subview as? NSButton, button.bezelStyle == .rounded, !(button is SettingsSidebarButton) {
+                applySecondaryButtonStyle(button)
+            }
+            refreshSecondaryButtons(in: subview)
+        }
+    }
+
+    private func applyThemeAndAppearance() {
+        let style = StudioStyle.shared
+        window?.appearance = style.appearance
+        window?.backgroundColor = PDMDesign.canvas
+        if let contentView = window?.contentView {
+            setLayerBackgroundColor(contentView, color: PDMDesign.canvas)
+        }
+        for (section, button) in sidebarButtons {
+            button.updateAppearance(active: section == currentSection, accent: PDMDesign.accentTint)
+        }
+        for button in secondaryButtons {
+            applySecondaryButtonStyle(button)
+        }
+        for view in sectionViews.values {
+            refreshSecondaryButtons(in: view)
+        }
+        if let currentSection, let view = sectionViews[currentSection] {
+            view.appearance = style.appearance
+            view.needsDisplay = true
+            view.needsLayout = true
+        }
     }
 
     private func getOrBuildSectionView(for section: Section) -> NSView {
@@ -404,6 +481,9 @@ public final class SettingsWindowController: NSWindowController {
         stylePillButton(accBtn)
         let refreshBtn = NSButton(title: "刷新状态", target: self, action: #selector(handleRefreshPermStatus))
         stylePillButton(refreshBtn)
+        for button in [fdaBtn, accBtn, refreshBtn] where !secondaryButtons.contains(where: { $0 === button }) {
+            secondaryButtons.append(button)
+        }
         btnRow.addArrangedSubview(fdaBtn)
         btnRow.addArrangedSubview(accBtn)
         btnRow.addArrangedSubview(refreshBtn)
@@ -452,6 +532,10 @@ public final class SettingsWindowController: NSWindowController {
         for (_, view) in sectionViews {
             view.isHidden = (view !== targetView)
         }
+        for button in secondaryButtons {
+            applySecondaryButtonStyle(button)
+        }
+        refreshSecondaryButtons(in: targetView)
         switch section {
         case .sources:
             importSettingsView.reloadFromBackend()
@@ -611,8 +695,8 @@ public final class SettingsWindowController: NSWindowController {
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 0.5
-        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
-        box.fillColor = NSColor.controlBackgroundColor
+        box.borderColor = PDMDesign.line.withAlphaComponent(0.55)
+        box.fillColor = PDMDesign.surface
         box.contentViewMargins = NSSize(width: 18, height: 14)
         box.translatesAutoresizingMaskIntoConstraints = false
         return box
@@ -634,7 +718,13 @@ public final class SettingsWindowController: NSWindowController {
         button.bezelStyle = .rounded
         button.controlSize = .small
         button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = emphasis ? NSColor.systemOrange : NSColor.labelColor
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+        button.bezelColor = emphasis ? PDMDesign.accentTint : PDMDesign.mutedFill
+        button.contentTintColor = emphasis ? NSColor.labelColor : NSColor.labelColor
+        if !emphasis {
+            if !secondaryButtons.contains(where: { $0 === button }) { secondaryButtons.append(button) }
+            applySecondaryButtonStyle(button)
+        }
     }
 
     private func makeToggleRow(title: String, subtitle: String, toggle: NSSwitch) -> NSView {
@@ -684,6 +774,11 @@ private final class SettingsSidebarButton: NSButton {
         applyVisuals()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyVisuals()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
@@ -710,15 +805,31 @@ private final class SettingsSidebarButton: NSButton {
     }
 
     private func applyVisuals() {
+        let title = self.title
+        let match = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
+        let activeAlpha: CGFloat = match == .darkAqua ? 0.24 : 0.14
+        let hoverAlpha: CGFloat = match == .darkAqua ? 0.12 : 0.07
+        let fill: NSColor
         if isActive {
-            layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.20).cgColor
-            contentTintColor = NSColor.systemOrange
+            fill = accentColor.withAlphaComponent(activeAlpha)
         } else if isHovered {
-            layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.10).cgColor
-            contentTintColor = .labelColor
+            fill = accentColor.withAlphaComponent(hoverAlpha)
         } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-            contentTintColor = .labelColor
+            fill = .clear
         }
+        let titleColor: NSColor = isActive ? accentColor : (isEnabled ? .labelColor : .tertiaryLabelColor)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        let titleFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = fill.cgColor
+            layer?.borderWidth = 0
+            layer?.borderColor = nil
+            attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [.foregroundColor: titleColor, .font: titleFont, .paragraphStyle: paragraph]
+            )
+        }
+        contentTintColor = isActive ? accentColor : .labelColor
     }
 }

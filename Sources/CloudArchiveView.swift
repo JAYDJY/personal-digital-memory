@@ -48,6 +48,7 @@ public final class CloudArchiveView: NSView {
     private let networkMonitorQueue = DispatchQueue(label: "com.pdm.cloudarchive.nwpath", qos: .utility)
     private var lastNetworkSatisfied: Bool?
     private var isNetworkMonitoringActive: Bool = false
+    private var themeObserver: NSObjectProtocol?
 
     // 四个主面板（严格硬约束定位，零重叠、零撑爆）
     private let targetStrip = NSStackView()
@@ -119,7 +120,9 @@ public final class CloudArchiveView: NSView {
         self.bridgeConfig = bridgeConfig
         super.init(frame: .zero)
         setupUI()
+        installThemeObserver()
         renderAll()
+        applyThemeAndAppearance()
     }
 
     required init?(coder: NSCoder) {
@@ -127,16 +130,68 @@ public final class CloudArchiveView: NSView {
     }
 
     deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
         stopPowerMonitoring()
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeAndAppearance()
     }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
             startPowerMonitoring()
+            applyThemeAndAppearance()
         } else {
             stopPowerMonitoring()
         }
+    }
+
+    private func installThemeObserver() {
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"), object: nil, queue: .main
+        ) { [weak self] _ in self?.applyThemeAndAppearance() }
+    }
+
+    private func applySecondaryButtonStyle(_ button: NSButton?, alignment: NSTextAlignment = .center) {
+        guard let button else { return }
+        let title = button.title
+        let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let effectiveAppearance = self.effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let fg = isDark
+                ? NSColor(calibratedWhite: 0.93, alpha: button.isEnabled ? 1.0 : 0.42)
+                : NSColor(calibratedWhite: 0.14, alpha: button.isEnabled ? 1.0 : 0.42)
+            button.isBordered = false
+            button.wantsLayer = true
+            button.bezelColor = PDMDesign.mutedFill
+            button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+            button.layer?.cornerRadius = 8
+            button.layer?.masksToBounds = true
+            button.layer?.borderWidth = 0.8
+            button.layer?.borderColor = PDMDesign.line.cgColor
+            button.contentTintColor = fg
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: fg,
+                    .font: font,
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+    }
+
+    private func applyThemeAndAppearance() {
+        window?.appearance = StudioStyle.shared.appearance
+        setLayerBackgroundColor(self, color: PDMDesign.canvas)
+        applyStudioStyle(StudioStyle.shared)
+        renderAll()
     }
 
     public func updateBridgeConfig(_ newConfig: BridgeConfig) {
@@ -736,7 +791,7 @@ public final class CloudArchiveView: NSView {
         targetStrip.translatesAutoresizingMaskIntoConstraints = false
         for label in targetLabels {
             let tile = NSBox()
-            configureCardBox(tile,fillColor:NSColor.controlBackgroundColor)
+            configureCardBox(tile,fillColor:PDMDesign.surface)
             tile.cornerRadius = PDMDesign.smallRadius
             label.font = .systemFont(ofSize:13,weight:.medium)
             label.textColor = .labelColor
@@ -786,7 +841,7 @@ public final class CloudArchiveView: NSView {
     }
 
     private func setupTopControlCard() {
-        configureCardBox(topControlBox, fillColor: NSColor.controlBackgroundColor)
+        configureCardBox(topControlBox, fillColor: PDMDesign.surface)
         topControlBox.contentViewMargins = NSSize(width: 10, height: 7)
 
         let stack = NSStackView()
@@ -886,7 +941,7 @@ public final class CloudArchiveView: NSView {
 
         authorizeGDriveButton.bezelStyle = .rounded
         authorizeGDriveButton.controlSize = .small
-        authorizeGDriveButton.contentTintColor = .controlAccentColor
+        authorizeGDriveButton.contentTintColor = PDMDesign.accentTint
         authorizeGDriveButton.target = self
         authorizeGDriveButton.action = #selector(handleAuthorizeGDriveClicked)
         authorizeGDriveButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -960,7 +1015,7 @@ public final class CloudArchiveView: NSView {
     }
 
     private func setupWhitelistBox() {
-        configureCardBox(whitelistBox, fillColor: NSColor.controlBackgroundColor)
+        configureCardBox(whitelistBox, fillColor: PDMDesign.surface)
         whitelistBox.contentViewMargins = NSSize(width: 9, height: 7)
 
         let container = NSView()
@@ -1055,7 +1110,7 @@ public final class CloudArchiveView: NSView {
     }
 
     private func setupStatsQueueBox() {
-        configureCardBox(statsQueueBox, fillColor: NSColor.controlBackgroundColor)
+        configureCardBox(statsQueueBox, fillColor: PDMDesign.surface)
         statsQueueBox.contentViewMargins = NSSize(width: 9, height: 7)
 
         let container = NSView()
@@ -1079,8 +1134,8 @@ public final class CloudArchiveView: NSView {
         freedSpaceBadge.layer?.masksToBounds = true
         freedSpaceBadge.usesSingleLineMode = true
         freedSpaceBadge.lineBreakMode = .byTruncatingTail
-        freedSpaceBadge.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10)
-        freedSpaceBadge.textColor = .controlAccentColor
+        freedSpaceBadge.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10)
+        freedSpaceBadge.textColor = PDMDesign.accentTint
         freedSpaceBadge.setContentHuggingPriority(.required, for: .horizontal)
         freedSpaceBadge.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
 
@@ -1145,7 +1200,7 @@ public final class CloudArchiveView: NSView {
         queueBadgeLabel.layer?.cornerRadius = 8
         queueBadgeLabel.layer?.masksToBounds = true
         queueBadgeLabel.alignment = .center
-        queueBadgeLabel.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.72)
+        queueBadgeLabel.backgroundColor = PDMDesign.surface.withAlphaComponent(0.72)
         queueBadgeLabel.usesSingleLineMode = true
         queueBadgeLabel.lineBreakMode = .byTruncatingTail
         queueBadgeLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1153,7 +1208,7 @@ public final class CloudArchiveView: NSView {
 
         syncQueueButton.bezelStyle = .rounded
         syncQueueButton.controlSize = .small
-        syncQueueButton.contentTintColor = .controlAccentColor
+        syncQueueButton.contentTintColor = PDMDesign.accentTint
         syncQueueButton.target = self
         syncQueueButton.action = #selector(handleSyncQueueClicked)
         syncQueueButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1209,7 +1264,7 @@ public final class CloudArchiveView: NSView {
     }
 
     private func setupArchivesBox() {
-        configureCardBox(archivesBox, fillColor: NSColor.controlBackgroundColor)
+        configureCardBox(archivesBox, fillColor: PDMDesign.surface)
         archivesBox.contentViewMargins = NSSize(width: 9, height: 7)
 
         let container = NSView()
@@ -1333,7 +1388,7 @@ public final class CloudArchiveView: NSView {
         rehydrateButton.action = #selector(handleRehydrateToLocalClicked)
         retrieveButton.target = self
         retrieveButton.action = #selector(handleRetrieveCloudVersionClicked)
-        retrieveButton.contentTintColor = .controlAccentColor
+        retrieveButton.contentTintColor = PDMDesign.accentTint
 
         verifySpinner.style = .spinning
         verifySpinner.controlSize = .small
@@ -1412,6 +1467,7 @@ public final class CloudArchiveView: NSView {
             authorizeGDriveButton.title = "一键授权网盘"
             authorizeGDriveButton.isEnabled = false
         }
+        applySecondaryButtonStyle(authorizeGDriveButton)
 
         renderPowerBadge()
     }
@@ -1423,8 +1479,8 @@ public final class CloudArchiveView: NSView {
             powerBadge.backgroundColor = NSColor.systemGray.withAlphaComponent(0.18)
             powerBadge.textColor = .secondaryLabelColor
         } else {
-            powerBadge.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.10)
-            powerBadge.textColor = .controlAccentColor
+            powerBadge.backgroundColor = PDMDesign.accentTint.withAlphaComponent(0.10)
+            powerBadge.textColor = PDMDesign.accentTint
         }
     }
 
@@ -1444,6 +1500,7 @@ public final class CloudArchiveView: NSView {
             whitelistStack.addArrangedSubview(emptyLabel)
             emptyLabel.widthAnchor.constraint(equalTo: whitelistStack.widthAnchor).isActive = true
             removeWhitelistButton.isEnabled = false
+            applySecondaryButtonStyle(removeWhitelistButton)
             return
         }
 
@@ -1462,14 +1519,15 @@ public final class CloudArchiveView: NSView {
             btn.toolTip = title
             btn.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
             let isSelected = (selectedWhitelistEntry?.kind == entry.kind && selectedWhitelistEntry?.value == entry.value)
-            btn.contentTintColor = isSelected ? .controlAccentColor : .labelColor
-            btn.layer?.backgroundColor = (isSelected
-                ? NSColor.controlAccentColor.withAlphaComponent(0.10)
-                : NSColor.windowBackgroundColor.withAlphaComponent(0.72)).cgColor
+            btn.contentTintColor = isSelected ? PDMDesign.accentTint : .labelColor
+            setLayerBackgroundColor(btn, color: isSelected
+                ? PDMDesign.accentTint.withAlphaComponent(0.10)
+                : PDMDesign.surface.withAlphaComponent(0.72))
             whitelistStack.addArrangedSubview(btn)
             btn.widthAnchor.constraint(equalTo: whitelistStack.widthAnchor).isActive = true
         }
         removeWhitelistButton.isEnabled = (selectedWhitelistEntry != nil)
+        applySecondaryButtonStyle(removeWhitelistButton)
     }
 
     private func renderStatsAndQueue() {
@@ -1482,13 +1540,14 @@ public final class CloudArchiveView: NSView {
         queueBadgeLabel.stringValue = cloudConfig.enabled
             ? "离线待上传队列：\(queuePendingCount) 项"
             : "上传已关闭 · 待传：\(queuePendingCount) 项"
-        queueBadgeLabel.textColor = queuePendingCount > 0 ? .controlAccentColor : .secondaryLabelColor
+        queueBadgeLabel.textColor = queuePendingCount > 0 ? PDMDesign.accentTint : .secondaryLabelColor
         queueBadgeLabel.backgroundColor = queuePendingCount > 0
-            ? NSColor.controlAccentColor.withAlphaComponent(0.10)
-            : NSColor.controlBackgroundColor.withAlphaComponent(0.72)
-        queueBadgeLabel.layer?.backgroundColor = queueBadgeLabel.backgroundColor?.cgColor
+            ? PDMDesign.accentTint.withAlphaComponent(0.10)
+            : PDMDesign.surface.withAlphaComponent(0.72)
+        setLayerBackgroundColor(queueBadgeLabel, color: queueBadgeLabel.backgroundColor ?? PDMDesign.mutedFill)
         syncQueueButton.isEnabled = cloudConfig.enabled && !isQueueSyncInFlight
         pauseQueueButton.isHidden = !isQueueSyncInFlight
+        applySecondaryButtonStyle(pauseQueueButton)
 
         let effectiveTargets = cloudConfig.syncTargets.isEmpty ? [cloudConfig.provider] : cloudConfig.syncTargets
         for (index,id) in ["baidu","quark","gdrive_rclone"].enumerated() {
@@ -1614,9 +1673,9 @@ public final class CloudArchiveView: NSView {
         btn.isBordered = false
         btn.wantsLayer = true
         btn.layer?.cornerRadius = 9
-        btn.layer?.backgroundColor = (item.versionId == selectedVersionId
-            ? NSColor.controlAccentColor.withAlphaComponent(0.10)
-            : NSColor.windowBackgroundColor.withAlphaComponent(0.72)).cgColor
+        setLayerBackgroundColor(btn, color: item.versionId == selectedVersionId
+            ? PDMDesign.accentTint.withAlphaComponent(0.10)
+            : PDMDesign.surface.withAlphaComponent(0.72))
         btn.alignment = .left
         btn.lineBreakMode = .byTruncatingMiddle
         btn.font = NSFont.systemFont(ofSize: 11.5)
@@ -1625,7 +1684,7 @@ public final class CloudArchiveView: NSView {
         btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
 
         if item.versionId == selectedVersionId {
-            btn.contentTintColor = .controlAccentColor
+            btn.contentTintColor = PDMDesign.accentTint
         } else {
             btn.contentTintColor = .labelColor
         }
@@ -1642,6 +1701,9 @@ public final class CloudArchiveView: NSView {
             releaseButton.isEnabled = false
             rehydrateButton.isEnabled = false
             retrieveButton.isEnabled = false
+            for button in [verifyButton, releaseButton, rehydrateButton, retrieveButton] {
+                applySecondaryButtonStyle(button)
+            }
             return
         }
 
@@ -1661,6 +1723,9 @@ public final class CloudArchiveView: NSView {
         releaseButton.isEnabled = canSafelyRelease(selected)
         rehydrateButton.isEnabled = (selected.storageTier == "cold_cloud" && selected.canRetrieveFromCloud)
         retrieveButton.isEnabled = selected.canRetrieveFromCloud
+        for button in [verifyButton, releaseButton, rehydrateButton, retrieveButton] {
+            applySecondaryButtonStyle(button)
+        }
     }
 
     private static func normalizePath(_ raw: String) -> String {
@@ -1948,6 +2013,7 @@ public final class CloudArchiveView: NSView {
         let rcloneBin = rcloneCandidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/env"
 
         authorizeGDriveButton.isEnabled = false
+        applySecondaryButtonStyle(authorizeGDriveButton)
         setStatusBanner("正在拉起浏览器进行 Google Drive 授权（\(remoteName)），请在浏览器中完成登录…", color: .systemBlue)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2016,6 +2082,7 @@ public final class CloudArchiveView: NSView {
             if authCode == -2 {
                 DispatchQueue.main.async {
                     self?.authorizeGDriveButton.isEnabled = true
+                    self?.applySecondaryButtonStyle(self?.authorizeGDriveButton)
                     self?.setStatusBanner("Google Drive 浏览器授权超时（超过 3 分钟未完成），可重新点击授权。", color: .systemOrange)
                 }
                 return
@@ -2043,6 +2110,7 @@ public final class CloudArchiveView: NSView {
                 let detail = (authErr.isEmpty ? authOut : authErr).trimmingCharacters(in: .whitespacesAndNewlines)
                 DispatchQueue.main.async {
                     self?.authorizeGDriveButton.isEnabled = true
+                    self?.applySecondaryButtonStyle(self?.authorizeGDriveButton)
                     let hint = detail.contains("rate_limit") || detail.contains("403")
                         ? "遇到 Google 403 限流：请重新点击「一键授权 Google Drive」并填入自建 OAuth Client ID/Secret。"
                         : "授权未完成：\(detail.isEmpty ? "未获取到 OAuth Token" : String(detail.prefix(160)))"
@@ -2069,6 +2137,7 @@ public final class CloudArchiveView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.authorizeGDriveButton.isEnabled = true
+                self.applySecondaryButtonStyle(self.authorizeGDriveButton)
                 if createCode == 0 {
                     if let idx = self.adapters.firstIndex(where: { $0.id == "gdrive_rclone" }) {
                         self.adapterPopup.selectItem(at: idx)
@@ -2125,6 +2194,7 @@ public final class CloudArchiveView: NSView {
         }
 
         authorizeGDriveButton.isEnabled = false
+        applySecondaryButtonStyle(authorizeGDriveButton)
         setStatusBanner("正在打开浏览器进行百度网盘 OAuth 授权，请在浏览器中点击同意授权…", color: .systemBlue)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2135,6 +2205,7 @@ public final class CloudArchiveView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.authorizeGDriveButton.isEnabled = true
+                self.applySecondaryButtonStyle(self.authorizeGDriveButton)
                 if resp.ok {
                     self.setStatusBanner(resp.message.isEmpty ? "百度网盘授权成功！正在验证连通性…" : resp.message, color: .systemGreen)
                     self.handleTestRemoteClicked()
@@ -2189,12 +2260,14 @@ public final class CloudArchiveView: NSView {
             authRequestSeq += 1
             let reqSeq = authRequestSeq
             authorizeGDriveButton.isEnabled = false
+            applySecondaryButtonStyle(authorizeGDriveButton)
             setStatusBanner("正在清除夸克网盘本机授权凭据…", color: .secondaryLabelColor)
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let clearResp = backend.clearQuarkAuth()
                 DispatchQueue.main.async {
                     guard let self, reqSeq == self.authRequestSeq else { return }
                     self.authorizeGDriveButton.isEnabled = true
+                    self.applySecondaryButtonStyle(self.authorizeGDriveButton)
                     if clearResp.ok {
                         self.cancelAutoRetryTimer()
                         self.setStatusBanner(clearResp.message.isEmpty ? "已清除夸克网盘授权凭据。" : clearResp.message, color: .systemOrange)
@@ -2217,6 +2290,7 @@ public final class CloudArchiveView: NSView {
         authRequestSeq += 1
         let reqSeq = authRequestSeq
         authorizeGDriveButton.isEnabled = false
+        applySecondaryButtonStyle(authorizeGDriveButton)
         setStatusBanner("正在用临时凭据校验夸克网盘新 Cookie（校验通过才替换旧凭据）…", color: .systemBlue)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2224,6 +2298,7 @@ public final class CloudArchiveView: NSView {
             DispatchQueue.main.async {
                 guard let self, reqSeq == self.authRequestSeq else { return }
                 self.authorizeGDriveButton.isEnabled = true
+                self.applySecondaryButtonStyle(self.authorizeGDriveButton)
                 if resp.ok {
                     self.setStatusBanner(resp.message.isEmpty ? "夸克网盘 Cookie 校验通过并已原子更新！" : resp.message, color: .systemGreen)
                     self.handleTestRemoteClicked()
@@ -2315,6 +2390,7 @@ public final class CloudArchiveView: NSView {
     @objc private func handlePauseQueueClicked() {
         shouldPauseQueueSync = true
         pauseQueueButton.isEnabled = false
+        applySecondaryButtonStyle(pauseQueueButton)
         setStatusBanner("已请求暂停：将在当前项上传完成后停止，不再领取下一项…", color: .systemOrange)
     }
 
@@ -2342,6 +2418,7 @@ public final class CloudArchiveView: NSView {
         syncQueueButton.title = "同步中…"
         pauseQueueButton.isHidden = false
         pauseQueueButton.isEnabled = true
+        applySecondaryButtonStyle(pauseQueueButton)
         beginBackgroundTask(key: "queue_sync", label: "队列同步中")
         setStatusBanner("正在快速筛选白名单待归档版本…", color: .secondaryLabelColor)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2609,10 +2686,12 @@ public final class CloudArchiveView: NSView {
         verifySpinner.isHidden = false
         verifySpinner.startAnimation(nil)
         verifyButton.title = "校验中 0.0s"
+        applySecondaryButtonStyle(verifyButton)
         verifyTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self else { return }
             let elapsed = CFAbsoluteTimeGetCurrent() - self.verifyStartTime
             self.verifyButton.title = String(format: "校验中 %.1fs", elapsed)
+            self.applySecondaryButtonStyle(self.verifyButton)
             self.selectedDetailLabel.stringValue = String(format: "%@（已耗时 %.1fs）", self.verifyCurrentStepLabel, elapsed)
         }
     }
@@ -2623,12 +2702,14 @@ public final class CloudArchiveView: NSView {
         verifySpinner.stopAnimation(nil)
         verifySpinner.isHidden = true
         verifyButton.title = "逐云校验"
+        applySecondaryButtonStyle(verifyButton)
     }
 
     private func triggerCloudVerify(for item: CloudArchiveItem, providers: [String]) {
         guard !verifyingVersionIds.contains(item.versionId) else { return }
         verifyingVersionIds.insert(item.versionId)
         verifyButton.isEnabled = false
+        applySecondaryButtonStyle(verifyButton)
         let backend = PythonBridgeBackend(config: bridgeConfig)
         let targetNames = providers.map { Self.shortProviderName($0) }.joined(separator: " / ")
         beginBackgroundTask(key: "verify_\(item.versionId)", label: "逐云校验(\(targetNames))")
@@ -2761,6 +2842,7 @@ public final class CloudArchiveView: NSView {
                     self.onCloudArchiveMutated?()
                 } else {
                     self.rehydrateButton.isEnabled = true
+                    self.applySecondaryButtonStyle(self.rehydrateButton)
                     self.setStatusBanner("云端同步回本地失败：\(resp.error ?? resp.message)", color: .systemRed)
                 }
             }
@@ -2794,6 +2876,20 @@ public final class CloudArchiveView: NSView {
 
     // MARK: - 通用辅助
 
+    private func setLayerBackgroundColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = color.cgColor
+        }
+    }
+
+    private func setLayerShadowColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.shadowColor = color.cgColor
+        }
+    }
+
     private func configureCardBox(_ box: NSBox, fillColor: NSColor) {
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
@@ -2803,7 +2899,7 @@ public final class CloudArchiveView: NSView {
         box.translatesAutoresizingMaskIntoConstraints = false
         box.wantsLayer = true
         box.layer?.masksToBounds = false
-        box.layer?.shadowColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        setLayerShadowColor(box, color: NSColor.black.withAlphaComponent(0.08))
         box.layer?.shadowOpacity = 1
         box.layer?.shadowRadius = 8
         box.layer?.shadowOffset = NSSize(width: 0, height: -2)
@@ -2839,14 +2935,21 @@ extension CloudArchiveView {
     }
 
     func applyStudioStyle(_ style: StudioStyle) {
-        syncQueueButton.bezelColor = style.accent
-        for box in [topControlBox,whitelistBox,statsQueueBox,archivesBox] {
-            box.cornerRadius = 13
-            box.borderColor = PDMDesign.line.withAlphaComponent(0.48)
+        let accent = PDMDesign.accentTint
+        syncQueueButton.bezelColor = accent.withAlphaComponent(0.12)
+        syncQueueButton.contentTintColor = accent
+        for button in [refreshButton, authorizeGDriveButton, testRemoteButton, addProjectButton, addDirButton, removeWhitelistButton, pauseQueueButton, queueRefreshButton, tierSearchButton, verifyButton, releaseButton, rehydrateButton, retrieveButton] {
+            button.bezelColor = PDMDesign.mutedFill
+            button.contentTintColor = .labelColor
+            applySecondaryButtonStyle(button)
         }
-        topControlBox.fillColor = .controlBackgroundColor
-        statsQueueBox.fillColor = .controlBackgroundColor
-        whitelistBox.fillColor = .controlBackgroundColor
-        archivesBox.fillColor = .controlBackgroundColor
+        for box in [topControlBox,whitelistBox,statsQueueBox,archivesBox] {
+            box.cornerRadius = PDMDesign.cardRadius
+            box.borderColor = PDMDesign.line.withAlphaComponent(0.48)
+            box.fillColor = PDMDesign.surface
+        }
+        for label in targetLabels { label.textColor = .labelColor }
+        renderPowerBadge()
+        renderStatsAndQueue()
     }
 }

@@ -10,6 +10,7 @@ public final class ModelBudgetSettingsView: NSView {
     private var bridgeConfig: BridgeConfig
     private var modelConfig = ModelBudgetConfig()
     private var usageStats = ModelUsageStats()
+    private var themeObserver: NSObjectProtocol?
 
     // 1. 运行模式（默认无感自动兜底：平时纯本地秒搜，仅 UNKNOWN 时自动兜底）
     private let modeSegment = NSSegmentedControl(
@@ -69,7 +70,81 @@ public final class ModelBudgetSettingsView: NSView {
         self.bridgeConfig = bridgeConfig
         super.init(frame: .zero)
         setupUI()
+        installThemeObserver()
         reloadFromBackend()
+        applyThemeAndAppearance()
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeAndAppearance()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { applyThemeAndAppearance() }
+    }
+
+    private func installThemeObserver() {
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"), object: nil, queue: .main
+        ) { [weak self] _ in self?.applyThemeAndAppearance() }
+    }
+
+    private func setLayerBackgroundColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = color.cgColor
+        }
+    }
+
+    private func applySecondaryButtonStyle(_ button: NSButton?, alignment: NSTextAlignment = .center) {
+        guard let button else { return }
+        let title = button.title
+        let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let effectiveAppearance = self.effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let fg = isDark
+                ? NSColor(calibratedWhite: 0.93, alpha: button.isEnabled ? 1.0 : 0.42)
+                : NSColor(calibratedWhite: 0.14, alpha: button.isEnabled ? 1.0 : 0.42)
+            button.isBordered = false
+            button.wantsLayer = true
+            button.bezelColor = PDMDesign.mutedFill
+            button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+            button.layer?.cornerRadius = 8
+            button.layer?.masksToBounds = true
+            button.layer?.borderWidth = 0.8
+            button.layer?.borderColor = PDMDesign.line.cgColor
+            button.contentTintColor = fg
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: fg,
+                    .font: font,
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+    }
+
+    private func refreshSecondaryButtons() {
+        for button in [testOllamaButton, fetchCloudModelsButton, saveKeyButton, testCloudButton, clearKeyButton, simulateOverBudgetButton, resetUsageButton] {
+            applySecondaryButtonStyle(button)
+        }
+    }
+
+    private func applyThemeAndAppearance() {
+        window?.appearance = StudioStyle.shared.appearance
+        setLayerBackgroundColor(self, color: PDMDesign.canvas)
+        applyStudioStyle(StudioStyle.shared)
+        renderState()
     }
 
     required init?(coder: NSCoder) {
@@ -320,7 +395,7 @@ public final class ModelBudgetSettingsView: NSView {
         actionRow.spacing = 8
 
         stylePillButton(saveAllButton, emphasis: true)
-        saveAllButton.contentTintColor = .controlAccentColor
+        saveAllButton.contentTintColor = PDMDesign.accentTint
         saveAllButton.target = self
         saveAllButton.action = #selector(handleSaveAllConfig)
 
@@ -407,6 +482,7 @@ public final class ModelBudgetSettingsView: NSView {
         saveKeyButton.isEnabled = on
         testCloudButton.isEnabled = on
         clearKeyButton.isEnabled = on
+        refreshSecondaryButtons()
     }
 
     private func updateKeyStatusLabel() {
@@ -516,6 +592,7 @@ public final class ModelBudgetSettingsView: NSView {
         }
 
         testCloudButton.isEnabled = false
+        applySecondaryButtonStyle(testCloudButton)
         cloudStatusLabel.textColor = .secondaryLabelColor
         cloudStatusLabel.stringValue = "正在测试云端 \(provider) 连接（\(targetUrlStr)）..."
 
@@ -534,6 +611,7 @@ public final class ModelBudgetSettingsView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.testCloudButton.isEnabled = (self.cloudEnabledSwitch.state == .on)
+                self.applySecondaryButtonStyle(self.testCloudButton)
                 if let error {
                     self.cloudStatusLabel.textColor = .systemOrange
                     self.cloudStatusLabel.stringValue = "连接失败（\(ms) ms）：\(error.localizedDescription)（不影响本地离线检索）"
@@ -670,6 +748,7 @@ public final class ModelBudgetSettingsView: NSView {
             }
         }
         testOllamaButton.isEnabled = false
+        applySecondaryButtonStyle(testOllamaButton)
         ollamaStatusLabel.textColor = .secondaryLabelColor
         ollamaStatusLabel.stringValue = "正在检测本地 Ollama 服务（\(url)）..."
 
@@ -679,6 +758,7 @@ public final class ModelBudgetSettingsView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.testOllamaButton.isEnabled = true
+                self.applySecondaryButtonStyle(self.testOllamaButton)
                 if res.fetchedLive {
                     self.ollamaStatusLabel.textColor = .systemGreen
                     self.ollamaStatusLabel.stringValue = res.message
@@ -723,6 +803,7 @@ public final class ModelBudgetSettingsView: NSView {
         let draft = collectConfigFromUI()
         let overCost = max(draft.budget.perCallLimitCny + 0.10, 0.20)
         simulateOverBudgetButton.isEnabled = false
+        applySecondaryButtonStyle(simulateOverBudgetButton)
         let backend = PythonBridgeBackend(config: bridgeConfig)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // 先保存当前配置再校验超预算
@@ -731,6 +812,7 @@ public final class ModelBudgetSettingsView: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.simulateOverBudgetButton.isEnabled = true
+                self.applySecondaryButtonStyle(self.simulateOverBudgetButton)
                 self.usageStats = check.usage
                 self.renderState()
                 if check.intercepted && check.fallbackToOffline {
@@ -762,12 +844,12 @@ public final class ModelBudgetSettingsView: NSView {
 
     // MARK: - 布局辅助
 
-    private func makeCardBox(fillColor: NSColor = NSColor.controlBackgroundColor) -> NSBox {
+    private func makeCardBox(fillColor: NSColor = PDMDesign.surface) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 0.5
-        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
+        box.borderColor = PDMDesign.line.withAlphaComponent(0.55)
         box.fillColor = fillColor
         box.contentViewMargins = NSSize(width: 16, height: 14)
         return box
@@ -777,7 +859,9 @@ public final class ModelBudgetSettingsView: NSView {
         button.bezelStyle = .rounded
         button.controlSize = .small
         button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = emphasis ? NSColor.systemOrange : NSColor.labelColor
+        button.bezelColor = emphasis ? PDMDesign.accentTint : PDMDesign.mutedFill
+        button.contentTintColor = emphasis ? NSColor.labelColor : NSColor.labelColor
+        if !emphasis { applySecondaryButtonStyle(button) }
     }
 
     private func makeSectionStack(title: String, subtitle: String) -> NSStackView {
@@ -841,4 +925,18 @@ public final class ModelBudgetSettingsView: NSView {
 
 private final class FlippedSettingsContainerView: NSView {
     override var isFlipped: Bool { true }
+}
+
+
+extension ModelBudgetSettingsView {
+    func applyStudioStyle(_ style: StudioStyle) {
+        let accent = PDMDesign.accentTint
+        for button in [testOllamaButton, fetchCloudModelsButton, saveKeyButton, testCloudButton, clearKeyButton, simulateOverBudgetButton, resetUsageButton] {
+            button.bezelColor = PDMDesign.mutedFill
+            button.contentTintColor = .labelColor
+            applySecondaryButtonStyle(button)
+        }
+        saveAllButton.bezelColor = accent
+        saveAllButton.contentTintColor = NSColor.labelColor
+    }
 }

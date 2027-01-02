@@ -10,6 +10,7 @@ public final class MCPSettingsView: NSView {
     private var mcpConfig = MCPConfig()
     private var availableProjects: [String] = []
     private var snippets = MCPClientSnippets()
+    private var themeObserver: NSObjectProtocol?
 
     private let enableSwitch = NSSwitch()
     private let enableStatusLabel = NSTextField(labelWithString: "")
@@ -32,7 +33,85 @@ public final class MCPSettingsView: NSView {
         self.bridgeConfig = bridgeConfig
         super.init(frame: .zero)
         setupUI()
+        installThemeObserver()
         reloadFromBackend()
+        applyThemeAndAppearance()
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeAndAppearance()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { applyThemeAndAppearance() }
+    }
+
+    private func installThemeObserver() {
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"), object: nil, queue: .main
+        ) { [weak self] _ in self?.applyThemeAndAppearance() }
+    }
+
+    private func setLayerBackgroundColor(_ view: NSView, color: NSColor) {
+        view.wantsLayer = true
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = color.cgColor
+        }
+    }
+
+    private func applySecondaryButtonStyle(_ button: NSButton?, alignment: NSTextAlignment = .center) {
+        guard let button else { return }
+        let title = button.title
+        let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let effectiveAppearance = self.effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let fg = isDark
+                ? NSColor(calibratedWhite: 0.93, alpha: button.isEnabled ? 1.0 : 0.42)
+                : NSColor(calibratedWhite: 0.14, alpha: button.isEnabled ? 1.0 : 0.42)
+            button.isBordered = false
+            button.wantsLayer = true
+            button.bezelColor = PDMDesign.mutedFill
+            button.layer?.backgroundColor = PDMDesign.mutedFill.cgColor
+            button.layer?.cornerRadius = 8
+            button.layer?.masksToBounds = true
+            button.layer?.borderWidth = 0.8
+            button.layer?.borderColor = PDMDesign.line.cgColor
+            button.contentTintColor = fg
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: fg,
+                    .font: font,
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+    }
+
+    private func refreshSecondaryButtons(in root: NSView) {
+        for subview in root.subviews {
+            if let button = subview as? NSButton, button.bezelStyle == .rounded, button !== copyJsonButton {
+                applySecondaryButtonStyle(button)
+            }
+            refreshSecondaryButtons(in: subview)
+        }
+    }
+
+    private func applyThemeAndAppearance() {
+        window?.appearance = StudioStyle.shared.appearance
+        setLayerBackgroundColor(self, color: PDMDesign.canvas)
+        refreshSecondaryButtons(in: self)
+        applyStudioStyle(StudioStyle.shared)
+        renderState()
     }
 
     required init?(coder: NSCoder) {
@@ -258,7 +337,7 @@ public final class MCPSettingsView: NSView {
         copyRow.spacing = 8
 
         stylePillButton(copyJsonButton, emphasis: true)
-        copyJsonButton.contentTintColor = .controlAccentColor
+        copyJsonButton.contentTintColor = PDMDesign.accentTint
         copyJsonButton.target = self
         copyJsonButton.action = #selector(handleCopyJsonSnippet)
 
@@ -412,12 +491,12 @@ public final class MCPSettingsView: NSView {
 
     // MARK: - 布局辅助
 
-    private func makeCardBox(fillColor: NSColor = NSColor.controlBackgroundColor) -> NSBox {
+    private func makeCardBox(fillColor: NSColor = PDMDesign.surface) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = PDMDesign.cardRadius
         box.borderWidth = 0.5
-        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
+        box.borderColor = PDMDesign.line.withAlphaComponent(0.55)
         box.fillColor = fillColor
         box.contentViewMargins = NSSize(width: 16, height: 14)
         return box
@@ -427,7 +506,9 @@ public final class MCPSettingsView: NSView {
         button.bezelStyle = .rounded
         button.controlSize = .small
         button.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = emphasis ? NSColor.systemOrange : NSColor.labelColor
+        button.bezelColor = emphasis ? PDMDesign.accentTint : PDMDesign.mutedFill
+        button.contentTintColor = emphasis ? NSColor.labelColor : NSColor.labelColor
+        if !emphasis { applySecondaryButtonStyle(button) }
     }
 
     private func embed(_ child: NSView, in box: NSBox) {
@@ -445,4 +526,18 @@ public final class MCPSettingsView: NSView {
 
 private final class FlippedMCPContainerView: NSView {
     override var isFlipped: Bool { true }
+}
+
+
+extension MCPSettingsView {
+    func applyStudioStyle(_ style: StudioStyle) {
+        let accent = PDMDesign.accentTint
+        for button in [copyCommandButton] {
+            button.bezelColor = PDMDesign.mutedFill
+            button.contentTintColor = .labelColor
+            applySecondaryButtonStyle(button)
+        }
+        copyJsonButton.bezelColor = accent
+        copyJsonButton.contentTintColor = NSColor.labelColor
+    }
 }

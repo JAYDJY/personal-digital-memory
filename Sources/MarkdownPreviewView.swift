@@ -11,6 +11,10 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
     private let rawScrollView = NSScrollView()
     private let rawTextView = NSTextView()
     private var currentMarkdown: String = ""
+    private var currentThinking: String?
+    private var currentThinkingTitle: String?
+    private var currentThinkingExpanded = false
+    private var themeObserver: NSObjectProtocol?
 
     public private(set) var isPreviewMode: Bool = true
 
@@ -21,19 +25,40 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
         self.webView = WKWebView(frame: .zero, configuration: cfg)
         super.init(frame: frameRect)
         setupViews()
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyThemeAndAppearance()
+        }
+        applyThemeAndAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        if let themeObserver {
+            NotificationCenter.default.removeObserver(themeObserver)
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyThemeAndAppearance()
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeAndAppearance()
+    }
+
     private func setupViews() {
         wantsLayer = true
         layer?.cornerRadius = PDMDesign.cardRadius
         layer?.borderWidth = 0.8
-        layer?.borderColor = PDMDesign.line.cgColor
-        layer?.backgroundColor = PDMDesign.surface.cgColor
-        layer?.shadowColor = NSColor.black.withAlphaComponent(0.10).cgColor
         layer?.shadowOpacity = 1
         layer?.shadowRadius = 12
         layer?.shadowOffset = CGSize(width: 0, height: 3)
@@ -50,7 +75,6 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
         rawScrollView.hasVerticalScroller = true
         rawScrollView.borderType = .noBorder
         rawScrollView.drawsBackground = true
-        rawScrollView.backgroundColor = PDMDesign.surface
         rawScrollView.translatesAutoresizingMaskIntoConstraints = false
         rawScrollView.isHidden = true
 
@@ -58,8 +82,6 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
         rawTextView.isSelectable = true
         rawTextView.isRichText = false
         rawTextView.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        rawTextView.textColor = .labelColor
-        rawTextView.backgroundColor = PDMDesign.surface
         rawTextView.textContainerInset = NSSize(width: 22, height: 18)
         rawTextView.isVerticallyResizable = true
         rawTextView.isHorizontallyResizable = false
@@ -84,6 +106,31 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
         ])
     }
 
+    /// 在当前外观中重新解析 AppKit 动态色，并用相同令牌重载 WebKit HTML。
+    /// 这样系统深浅色、应用主题色和源码视图可以同步切换。
+    func applyThemeAndAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            wantsLayer = true
+            layer?.backgroundColor = PDMDesign.surface.cgColor
+            layer?.borderColor = PDMDesign.line.cgColor
+            layer?.shadowColor = PDMDesign.cardShadow.cgColor
+
+            webView.wantsLayer = true
+            webView.layer?.backgroundColor = PDMDesign.surface.cgColor
+            webView.layer?.borderColor = PDMDesign.line.cgColor
+            rawScrollView.backgroundColor = PDMDesign.surface
+            rawScrollView.layer?.backgroundColor = PDMDesign.surface.cgColor
+            rawScrollView.contentView.backgroundColor = PDMDesign.surface
+            rawScrollView.contentView.layer?.backgroundColor = PDMDesign.surface.cgColor
+            rawTextView.backgroundColor = PDMDesign.surface
+            rawTextView.textColor = .labelColor
+
+            if !currentMarkdown.isEmpty {
+                webView.loadHTMLString(renderCurrentHTML(), baseURL: nil)
+            }
+        }
+    }
+
     public func setMarkdown(
         _ markdown: String,
         thinking: String? = nil,
@@ -91,18 +138,36 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
         thinkingExpanded: Bool = false
     ) {
         currentMarkdown = markdown
+        currentThinking = thinking
+        currentThinkingTitle = thinkingTitle
+        currentThinkingExpanded = thinkingExpanded
         rawTextView.string = markdown
-        let html = Self.renderGitHubHTML(
-            markdown: markdown,
-            thinking: thinking,
-            thinkingTitle: thinkingTitle,
-            thinkingExpanded: thinkingExpanded
-        )
-        webView.loadHTMLString(html, baseURL: nil)
+        webView.loadHTMLString(renderCurrentHTML(), baseURL: nil)
     }
 
     public var markdownString: String {
         currentMarkdown
+    }
+
+    private func renderCurrentHTML() -> String {
+        var html = ""
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            html = Self.renderGitHubHTML(
+                markdown: currentMarkdown,
+                thinking: currentThinking,
+                thinkingTitle: currentThinkingTitle,
+                thinkingExpanded: currentThinkingExpanded,
+                foregroundCSS: Self.cssColor(.labelColor),
+                mutedForegroundCSS: Self.cssColor(.secondaryLabelColor),
+                accentCSS: Self.cssColor(PDMDesign.accentTint),
+                backgroundCSS: Self.cssColor(PDMDesign.surface),
+                subtleBackgroundCSS: Self.cssColor(PDMDesign.mutedFill),
+                borderCSS: Self.cssColor(PDMDesign.line),
+                accentBackgroundCSS: Self.cssColor(PDMDesign.accentTint, alpha: 0.16),
+                quoteBorderCSS: Self.cssColor(PDMDesign.accentTint, alpha: 0.48)
+            )
+        }
+        return html
     }
 
     public func setPreviewMode(_ preview: Bool) {
@@ -130,7 +195,15 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
         markdown: String,
         thinking: String? = nil,
         thinkingTitle: String? = nil,
-        thinkingExpanded: Bool = false
+        thinkingExpanded: Bool = false,
+        foregroundCSS: String = "#1d1d1f",
+        mutedForegroundCSS: String = "#6e6e73",
+        accentCSS: String = "#0071e3",
+        backgroundCSS: String = "#ffffff",
+        subtleBackgroundCSS: String = "#f4f5f8",
+        borderCSS: String = "rgba(15, 23, 42, 0.10)",
+        accentBackgroundCSS: String = "rgba(0, 113, 227, 0.10)",
+        quoteBorderCSS: String = "rgba(0, 113, 227, 0.36)"
     ) -> String {
         var thinkingBlock = ""
         if let thinkRaw = thinking?.trimmingCharacters(in: .whitespacesAndNewlines), !thinkRaw.isEmpty {
@@ -153,26 +226,14 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
         <style>
           :root {
             color-scheme: light dark;
-            --fg: #1d1d1f;
-            --fg-muted: #6e6e73;
-            --bg: #ffffff;
-            --bg-subtle: #f4f5f8;
-            --border: rgba(15, 23, 42, 0.10);
-            --accent: #0071e3;
-            --accent-bg: rgba(0, 113, 227, 0.10);
-            --quote-border: rgba(0, 113, 227, 0.36);
-          }
-          @media (prefers-color-scheme: dark) {
-            :root {
-              --fg: #f5f5f7;
-              --fg-muted: #a1a1a6;
-              --bg: #242528;
-              --bg-subtle: #2d2f33;
-              --border: rgba(255, 255, 255, 0.12);
-              --accent: #2997ff;
-              --accent-bg: rgba(41, 151, 255, 0.16);
-              --quote-border: rgba(41, 151, 255, 0.45);
-            }
+            --fg: \(foregroundCSS);
+            --fg-muted: \(mutedForegroundCSS);
+            --bg: \(backgroundCSS);
+            --bg-subtle: \(subtleBackgroundCSS);
+            --border: \(borderCSS);
+            --accent: \(accentCSS);
+            --accent-bg: \(accentBackgroundCSS);
+            --quote-border: \(quoteBorderCSS);
           }
           * { box-sizing: border-box; }
           body {
@@ -314,6 +375,18 @@ public final class MarkdownPreviewView: NSView, WKNavigationDelegate {
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private static func cssColor(_ color: NSColor, alpha: CGFloat? = nil) -> String {
+        let resolved = color.usingColorSpace(.sRGB) ?? color
+        let effectiveAlpha = alpha ?? resolved.alphaComponent
+        return String(
+            format: "rgba(%.0f, %.0f, %.0f, %.3f)",
+            resolved.redComponent * 255,
+            resolved.greenComponent * 255,
+            resolved.blueComponent * 255,
+            effectiveAlpha
+        )
     }
 
     private static func formatInline(_ raw: String) -> String {

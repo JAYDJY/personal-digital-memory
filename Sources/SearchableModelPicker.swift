@@ -15,6 +15,7 @@ public final class SearchableModelPicker: NSView {
     public private(set) var options: [ModelOptionItem] = []
     public private(set) var statusText: String = "点击右侧「刷新」可实时拉取最新模型列表"
     public private(set) var isRefreshing: Bool = false
+    private var themeObserver: NSObjectProtocol?
 
     public var isEnabled: Bool = true {
         didSet {
@@ -30,8 +31,25 @@ public final class SearchableModelPicker: NSView {
         self.selectedModelId = initialModel
         self.options = options
         super.init(frame: .zero)
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyStudioTheme()
+        }
         setupTrigger()
         updateTriggerTitle()
+        applyStudioTheme()
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+
+    override public func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyStudioTheme()
     }
 
     required init?(coder: NSCoder) {
@@ -58,6 +76,13 @@ public final class SearchableModelPicker: NSView {
 
         popover.behavior = .transient
         popover.animates = true
+    }
+
+    private func applyStudioTheme() {
+        triggerButton.appearance = StudioStyle.shared.appearance
+        triggerButton.contentTintColor = PDMDesign.accentTint
+        popover.appearance = StudioStyle.shared.appearance
+        popoverController?.applyStudioTheme()
     }
 
     public func setSelectedModel(_ modelId: String) {
@@ -139,6 +164,7 @@ public final class SearchableModelPicker: NSView {
         }
 
         popoverController = vc
+        popover.appearance = StudioStyle.shared.appearance
         popover.contentViewController = vc
         popover.contentSize = NSSize(width: 400, height: 396)
         vc.onPreferredWidthChanged = { [weak self] newWidth in
@@ -228,6 +254,7 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
     private let refreshButton = NSButton(title: "刷新列表", target: nil, action: nil)
     private let scrollView = NSScrollView()
     private let listStack = NSStackView()
+    private weak var listDocumentView: NSView?
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
 
     // 右侧二级推理档位侧拉栏
@@ -237,6 +264,7 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
     private let sideStack = NSStackView()
     private var sideWidthConstraint: NSLayoutConstraint?
     private var expandedEffortItem: ModelOptionItem?
+    private var themeObserver: NSObjectProtocol?
 
     private var selectedId: String
     private var allOptions: [ModelOptionItem]
@@ -253,6 +281,17 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
         self.statusText = status
         self.isRefreshing = refreshing
         super.init(nibName: nil, bundle: nil)
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PDMThemeDidChange"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyStudioTheme()
+        }
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
     }
 
     required init?(coder: NSCoder) {
@@ -264,7 +303,10 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
     }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 396))
+        let root = PDMThemePickerRootView(frame: NSRect(x: 0, y: 0, width: 400, height: 396))
+        root.onEffectiveAppearanceChanged = { [weak self] in
+            self?.applyStudioTheme()
+        }
         self.view = root
 
         let hContainer = NSStackView()
@@ -311,6 +353,9 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
         searchField.delegate = self
         searchField.sendsSearchStringImmediately = true
         searchField.font = NSFont.systemFont(ofSize: 12)
+        searchField.bezelStyle = .squareBezel
+        searchField.isBordered = false
+        searchField.drawsBackground = true
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         refreshButton.bezelStyle = .rounded
@@ -328,11 +373,14 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
         scrollView.hasVerticalScroller = true
         scrollView.borderType = .bezelBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor.controlBackgroundColor
+        scrollView.backgroundColor = PDMDesign.mutedFill
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = FlippedPickerContainerView()
         docView.translatesAutoresizingMaskIntoConstraints = false
+        docView.wantsLayer = true
+        setLayerBackground(docView, color: PDMDesign.mutedFill)
+        listDocumentView = docView
         scrollView.documentView = docView
 
         listStack.orientation = .vertical
@@ -367,7 +415,7 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
         // 右侧二级推理档位侧拉栏
         sidePanel.translatesAutoresizingMaskIntoConstraints = false
         sidePanel.wantsLayer = true
-        sidePanel.layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.55).cgColor
+        setLayerBackground(sidePanel, color: PDMDesign.surface.withAlphaComponent(0.96))
         sidePanel.isHidden = true
 
         let sideOuter = NSStackView()
@@ -412,6 +460,41 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
 
         rebuildList()
         renderStatus()
+        applyStudioTheme()
+    }
+
+    func applyStudioTheme() {
+        guard isViewLoaded else { return }
+        view.appearance = StudioStyle.shared.appearance
+        setLayerBackground(view, color: PDMDesign.surface)
+        scrollView.backgroundColor = PDMDesign.mutedFill
+        if let listDocumentView {
+            setLayerBackground(listDocumentView, color: PDMDesign.mutedFill)
+        }
+        setLayerBackground(sidePanel, color: PDMDesign.surface.withAlphaComponent(0.96))
+        searchField.backgroundColor = PDMDesign.mutedFill
+        searchField.textColor = .labelColor
+        refreshButton.contentTintColor = PDMDesign.accentTint
+        sideTitleLabel.textColor = .labelColor
+        rebuildList()
+        if let expandedEffortItem { showSideEffortPanel(for: expandedEffortItem) }
+    }
+
+    private func performCurrentAppearance(_ body: () -> Void) {
+        view.effectiveAppearance.performAsCurrentDrawingAppearance(body)
+    }
+
+    private func setLayerBackground(_ target: NSView, color: NSColor) {
+        target.wantsLayer = true
+        performCurrentAppearance {
+            target.layer?.backgroundColor = color.cgColor
+        }
+    }
+
+    private func setAttributedTitle(_ button: NSButton, _ title: NSAttributedString) {
+        performCurrentAppearance {
+            button.attributedTitle = title
+        }
     }
 
     private func showSideEffortPanel(for item: ModelOptionItem) {
@@ -433,9 +516,12 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
             btn.alignment = .left
             btn.wantsLayer = true
             btn.layer?.cornerRadius = 6
-            btn.layer?.backgroundColor = isCurrent
-                ? NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
-                : NSColor.controlBackgroundColor.cgColor
+            setLayerBackground(
+                btn,
+                color: isCurrent
+                    ? PDMDesign.accentTint.withAlphaComponent(0.16)
+                    : PDMDesign.mutedFill
+            )
             btn.target = self
             btn.action = #selector(handleSideEffortClicked(_:))
 
@@ -448,13 +534,13 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
             let attr = NSMutableAttributedString(string: full)
             attr.addAttributes([
                 .font: NSFont.systemFont(ofSize: 12, weight: isCurrent ? .semibold : .medium),
-                .foregroundColor: isCurrent ? NSColor.controlAccentColor : NSColor.labelColor
+                .foregroundColor: isCurrent ? PDMDesign.accentTint : NSColor.labelColor
             ], range: NSRange(location: 0, length: firstLine.utf16.count))
             attr.addAttributes([
                 .font: NSFont.systemFont(ofSize: 10),
                 .foregroundColor: NSColor.secondaryLabelColor
             ], range: NSRange(location: firstLine.utf16.count, length: secondLine.utf16.count))
-            btn.attributedTitle = attr
+            setAttributedTitle(btn, attr)
             btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
             sideStack.addArrangedSubview(btn)
             btn.widthAnchor.constraint(equalTo: sideStack.widthAnchor).isActive = true
@@ -605,9 +691,12 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
         let row = NSView()
         row.wantsLayer = true
         row.layer?.cornerRadius = 6
-        row.layer?.backgroundColor = isSelected
-            ? NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
-            : NSColor.clear.cgColor
+        setLayerBackground(
+            row,
+            color: isSelected
+                ? PDMDesign.accentTint.withAlphaComponent(0.14)
+                : .clear
+        )
 
         let btn = ModelPickerRowButton(item: item)
         btn.isBordered = false
@@ -624,7 +713,7 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
         let firstLineLen = (mainTitle + tagPart).utf16.count
         attr.addAttributes([
             .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: isSelected ? .semibold : .regular),
-            .foregroundColor: isSelected ? NSColor.controlAccentColor : NSColor.labelColor
+            .foregroundColor: isSelected ? PDMDesign.accentTint : NSColor.labelColor
         ], range: NSRange(location: 0, length: firstLineLen))
 
         if !subtitle.isEmpty {
@@ -633,7 +722,7 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
                 .foregroundColor: NSColor.secondaryLabelColor
             ], range: NSRange(location: firstLineLen, length: fullText.utf16.count - firstLineLen))
         }
-        btn.attributedTitle = attr
+        setAttributedTitle(btn, attr)
         row.addSubview(btn)
 
         if !item.efforts.isEmpty {
@@ -641,7 +730,7 @@ private final class ModelPickerPopoverViewController: NSViewController, NSSearch
                 ?? (item.defaultEffort.isEmpty ? "档位" : "\(ModelEffortHelper.shortTitle(item.defaultEffort))")
             let arrowLbl = NSTextField(labelWithString: "\(effText) ▸")
             arrowLbl.font = NSFont.systemFont(ofSize: 11, weight: isSelected ? .semibold : .regular)
-            arrowLbl.textColor = isSelected ? .controlAccentColor : .secondaryLabelColor
+            arrowLbl.textColor = isSelected ? PDMDesign.accentTint : .secondaryLabelColor
             arrowLbl.alignment = .right
             arrowLbl.translatesAutoresizingMaskIntoConstraints = false
             row.addSubview(arrowLbl)
@@ -699,6 +788,15 @@ private final class EffortOptionButton: NSButton {
     }
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private final class PDMThemePickerRootView: NSView {
+    var onEffectiveAppearanceChanged: (() -> Void)?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onEffectiveAppearanceChanged?()
     }
 }
 
